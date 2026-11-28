@@ -235,3 +235,46 @@ async def test_robot_a_takes_a_signal_below_30_on_its_demo_in_learning_mode(
         assert await _decide(h) == [f"{m}:WAIT"]
         *_, buy = await _decisions(h)
         assert buy.reasons[-1] == "WAIT — Robot A holds one trade at a time, and one is open"
+
+
+async def test_a_forward_outcome_neither_reached_is_never_counted_as_a_loss(db: Database) -> None:
+    """S126 (the owner's directive of 2026-11-28): "happened" is the take-profit's share of the
+    decided outcomes; NONE (neither level within the horizon) is counted apart."""
+    from datetime import timedelta
+
+    from cosmic.db.schema_gold import gold_prediction_outcomes, gold_predictions
+    from cosmic.gold import predictions
+
+    bar = datetime(2026, 11, 25, 10, 0, tzinfo=UTC)
+    async with db.transaction() as conn:
+        for k, outcome in enumerate(("TP", "SL", "SL", "NONE")):
+            pid = uuid.uuid4()
+            at = bar + timedelta(minutes=k)
+            await conn.execute(
+                gold_predictions.insert().values(
+                    id=pid,
+                    bar=at,
+                    model="m1-prob-1",
+                    at=at,
+                    bid=D("4100.00"),
+                    ask=D("4100.30"),
+                    p_buy=D("0.30"),
+                    p_sell=D("0.30"),
+                    setup="BUY",
+                    features={},
+                )
+            )
+            await conn.execute(
+                gold_prediction_outcomes.insert().values(
+                    prediction_id=pid,
+                    side="BUY",
+                    outcome=outcome,
+                    resolved_at=at + timedelta(minutes=5),
+                    minutes=5,
+                )
+            )
+    async with db.connect() as conn:
+        acc = await predictions.accuracy(conn)
+    assert (acc.scored, acc.undecided) == (3, 1)
+    assert acc.happened == D("0.3333")  # 1 TP of 3 decided, not 1 of 4
+    assert acc.predicted == D("0.3000")

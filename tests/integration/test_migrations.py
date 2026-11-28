@@ -1515,3 +1515,51 @@ async def test_both_robots_exness_demos_and_robot_bs_start_and_block_downgrade(
         await asyncio.to_thread(upgrade, settings, "head", name)
     finally:
         await bootstrap.drop_database(settings, name)
+
+
+async def test_a_venues_newest_status_is_read_on_its_own_index(settings: Settings) -> None:
+    """S126. Production, 2026-11-28: each risk check's "the venue's newest status" read and
+    sorted every status row of the venue (110,000 of HFM's; 130 ms, two or three times an
+    order, most of the 0.75 s from a robot's decision to its order). Read by the venue's id,
+    it is one backward step on ``venue_status_latest``, whatever the plan cache settles on
+    (what it answers: ``tests/integration/test_ingestion.py``, ``tests/e2e/test_bridge_sync.py``)."""
+    from cosmic.market import data as md
+
+    name = f"cosmic_migr_{secrets.token_hex(3)}"
+    await bootstrap.bootstrap(settings, name)
+    try:
+        await asyncio.to_thread(upgrade, settings, "head", name)
+        conn = await _superuser(settings, name)
+        try:
+            await conn.execute("SET session_replication_role = replica")
+            venue, other, source = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+            for vid, key in ((venue, "HFM"), (other, "EXNESS")):
+                await conn.execute(
+                    "INSERT INTO venues (id, key, name, kind, timezone, session, created_at) "
+                    "VALUES ($1, $2, $2, 'BROKER', 'UTC', 'weekdays', now())",
+                    vid,
+                    key,
+                )
+            await conn.execute(
+                "INSERT INTO venue_status (id, venue_id, source_id, status, indicator, "
+                "description, ingested_at) SELECT gen_random_uuid(), "
+                "CASE WHEN n % 5 = 0 THEN $2::uuid ELSE $1 END, $3, "
+                "CASE WHEN n = 1 THEN 'OPERATIONAL' ELSE 'DEGRADED' END, 'x', 'x', "
+                "now() - n * interval '5 seconds' FROM generate_series(1, 50000) AS n",
+                venue,
+                other,
+                source,
+            )
+            await conn.execute("SET session_replication_role = origin")
+            await conn.execute("ANALYZE")
+            await conn.execute("SET plan_cache_mode = force_generic_plan")
+            sql, args = _prepared(md.latest_venue_status_statement(venue))
+            plan = _reads(await (await conn.prepare(sql)).explain(*args))
+            assert ("Index Scan", "venue_status", "venue_status_latest") in plan, plan
+            assert all(
+                how.startswith("Index") for how, table, _ in plan if table == "venue_status"
+            ), plan
+        finally:
+            await conn.close()
+    finally:
+        await bootstrap.drop_database(settings, name)

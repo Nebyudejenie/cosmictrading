@@ -327,21 +327,32 @@ async def complete_bars(
     return out
 
 
+def latest_venue_status_statement(venue_id: uuid.UUID) -> Select[Any]:
+    """The venue's newest status row (any of its sources), read backwards on its own index."""
+    newest = (
+        select(venue_status.c.status, venue_status.c.ingested_at, venue_status.c.source_id)
+        .where(venue_status.c.venue_id == venue_id)
+        .order_by(desc(venue_status.c.ingested_at))
+        .limit(1)
+        .subquery()
+    )
+    return (
+        select(newest.c.status, newest.c.ingested_at, sources.c.freshness_limit_seconds)
+        .select_from(newest)
+        .join(sources, sources.c.id == newest.c.source_id)
+    )
+
+
 async def latest_venue_status(
     conn: AsyncConnection, venue_key: str, now: datetime
 ) -> tuple[str, DataLabel]:
-    row = (
-        await conn.execute(
-            select(
-                venue_status.c.status, venue_status.c.ingested_at, sources.c.freshness_limit_seconds
-            )
-            .join(venues, venues.c.id == venue_status.c.venue_id)
-            .join(sources, sources.c.id == venue_status.c.source_id)
-            .where(venues.c.key == venue_key)
-            .order_by(desc(venue_status.c.ingested_at))
-            .limit(1)
-        )
-    ).first()
+    # S126: the venue's id first, then its newest row read backwards on its own index. Joined by
+    # the venue's key, the planner read and sorted every status row of the venue (110,000 for
+    # HFM: 130 ms on each risk check, two or three times an order); now 0.3 ms.
+    venue_id = await conn.scalar(select(venues.c.id).where(venues.c.key == venue_key))
+    row = None
+    if venue_id is not None:
+        row = (await conn.execute(latest_venue_status_statement(venue_id))).first()
     if row is None:
         has_source = (
             await conn.execute(select(venues.c.status_source_key).where(venues.c.key == venue_key))

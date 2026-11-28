@@ -214,7 +214,9 @@ async def tick(db: Database, now: datetime, model: Model | None = None) -> None:
 
 @dataclass(frozen=True)
 class Accuracy:
-    """Predicted against happened, over every scored prediction and over the robot's setups."""
+    """Predicted against happened, over every scored prediction and over the robot's setups.
+    "Happened" is the take-profit's share of the decided outcomes (TP or SL); an outcome
+    neither reached within the horizon (NONE) is counted apart, never as a loss (S126)."""
 
     scored: int
     predicted: Decimal | None
@@ -222,6 +224,7 @@ class Accuracy:
     setups: int
     setups_predicted: Decimal | None
     setups_happened: Decimal | None
+    undecided: int = 0  # NONE: neither level within the horizon
 
 
 async def accuracy(
@@ -231,9 +234,15 @@ async def accuracy(
     model = model or probability.MODEL
     o, p = gold_prediction_outcomes, gold_predictions
     said = case((o.c.side == BUY, p.c.p_buy), else_=p.c.p_sell)
-    won = case((o.c.outcome == TP, 1.0), else_=0.0)
+    decided = o.c.outcome != NONE
+    won = case((o.c.outcome == TP, 1.0), (o.c.outcome == SL, 0.0), else_=None)
     base = (
-        select(func.count(), func.avg(said), func.avg(won))
+        select(
+            func.count().filter(decided),
+            func.avg(said).filter(decided),
+            func.avg(won),
+            func.count().filter(~decided),
+        )
         .select_from(o.join(p, p.c.id == o.c.prediction_id))
         .where(p.c.model == model.version)
     )
@@ -246,7 +255,13 @@ async def accuracy(
     every = (await conn.execute(base)).one()
     setups = (await conn.execute(base.where(p.c.setup == o.c.side))).one()
     return Accuracy(
-        int(every[0]), pct(every[1]), pct(every[2]), int(setups[0]), pct(setups[1]), pct(setups[2])
+        int(every[0]),
+        pct(every[1]),
+        pct(every[2]),
+        int(setups[0]),
+        pct(setups[1]),
+        pct(setups[2]),
+        int(every[3]),
     )
 
 

@@ -3367,3 +3367,29 @@ The owner asked to trade their real account from the dashboard now. That stays l
   - `fp-task.ps1 -Terminal N` reads the demo's fingerprint.
   - `rebind.ps1 -Terminal N -BridgeHash …` installs bridge 17, renames the bridge and binds it. Everything replaced is backed up.
   - `undo-rebind.ps1 -Terminal N` restores the earlier setup.
+
+## S126 — Prediction audit, the robots' order path 0.3 s faster, NONE never counted as a loss (2026-11-28)
+
+- **The request:** the owner's directive of 2026-11-28. Finish the automated robots; audit the probability model and the forward test; improve prediction quality only with out-of-sample evidence; measure the whole execution timeline.
+- **The audit of m1-prob-1** (production's forward test, 28,144 scored outcomes, 2026-11-11 to 11-28):
+  - Calibrated: 26.8 % predicted, 26.2 % happened.
+  - **No discrimination:** AUC 0.49; the Brier score equals a constant guess.
+  - The 240-minute horizon never binds: NONE 0 %, TP after a median of 5 minutes, SL after 2.
+  - 26.2 % is what a driftless random walk gives for +4.35 before −1.55 at HFM's spread (26.3 %).
+- **The lab's Run 9** (pre-registered; 4 years of HFM M1; walk-forward 2024, 2025, 2026; trial 25):
+  - LightGBM against the logistic baseline on richer features: AUC 0.49–0.53.
+  - No top decile with a positive EV after costs, even at Exness's spread (best −0.02 an ounce).
+  - **Not adopted; the baseline stays.**
+- **NONE counted apart** (`predictions.accuracy`): "happened" is TP ÷ (TP + SL); `undecided` counts NONE. A prediction neither reached within the horizon is never a loss.
+- **The order path** (production, read-only, Robot B's last orders of 2026-11-18):
+  - From candle close: the decision at +0.24–0.59 s; MT5 asked 0.72–0.77 s after it, 0.71–0.75 s of that on the server; the broker's answer at +1.2–1.5 s.
+  - Each entry EXPIRED: the price moved past its 0.10 allowance.
+  - The cause of most of the server time: `market.data.latest_venue_status` (each risk check, two or three an order) read and sorted every status row of the venue (110,000 for HFM: 130 ms).
+  - Now the venue's newest row is read backwards on its own index: 0.3 ms on production's data, the same row (`latest_venue_status_statement`).
+  - Expected saving: about 0.3 s of the 0.75 s.
+  - The portal's Exness demo orders: accepted 0.6–1.0 s after creation, filled 0.1–0.2 s later, the stop and target seen held at the broker 1.1–1.7 s after the fill.
+- **S125 follow-up:** the robots' own Exness gold is exempt from the stored-signal-series check (`mandates.ROBOT_OWN_SERIES`); the auto-trader's history job is unchanged.
+- **Tests:**
+  - `test_a_forward_outcome_neither_reached_is_never_counted_as_a_loss`;
+  - `test_a_venues_newest_status_is_read_on_its_own_index` (the plan at 50,000 rows);
+  - the ingestion and bridge-sync tests of the venue status.
