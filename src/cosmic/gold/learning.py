@@ -20,20 +20,22 @@ percentage of losing and winning and probability… learn… it is demo money". 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.core.money import ZERO
-from cosmic.db.schema_execution import post_trade_reviews, trade_intents
+from cosmic.db.schema_execution import orders, post_trade_reviews, trade_intents
 from cosmic.notify.outbox import notify_owners
 from cosmic.trading import mandates
 from cosmic.trading.accounts import Account
 
 KINDS = frozenset({"SANDBOX"})  # demo accounts only: virtual money
+UNSENT = frozenset({"CREATED", "VALIDATED", "AUTHORIZED"})  # orders that never left for the broker
 WEIGHT = 30  # the tested record counts as this many trades
 MEASURED_AT = 30  # demo trades before the card says MEASURED instead of LEARNING
 TOLD_WITHIN = timedelta(hours=6)  # a closed trade is told once, while it is this recent
@@ -96,6 +98,12 @@ class Card:
     won: int
     lost: int
     net: Decimal
+    # S127: its learning orders at the broker: sent, filled, and not filled (expired: the price
+    # moved past the entry's allowance before the order arrived; rejected: refused there).
+    sent: int = 0
+    filled: int = 0
+    expired: int = 0
+    rejected: int = 0
 
     @property
     def even(self) -> int:
@@ -126,10 +134,17 @@ class Card:
     def line(self) -> str:
         """One sentence, for the owner's messages and the page."""
         start = f"tested record {pct(self.record.p_win)} ({self.record.where})"
+        orders_line = (
+            f"; orders sent {self.sent}: filled {self.filled}, not filled {self.expired}"
+            + (f", refused {self.rejected}" if self.rejected else "")
+            if self.sent
+            else ""
+        )
         if not self.trades:
             return (
                 f"{self.record.robot}: no demo trade closed yet; chance of winning "
                 f"{pct(self.chance)}, its {start}; break-even {pct(self.record.break_even)}"
+                f"{orders_line}"
             )
         low, high = self.range or (ZERO, Decimal(1))
         assert self.win_rate is not None and self.loss_rate is not None
@@ -138,7 +153,7 @@ class Card:
             f"({pct(self.win_rate)}), lost {self.lost} ({pct(self.loss_rate)}), net "
             f"{self.net:+,.2f} USD; its win rate is between {pct(low)} and {pct(high)} (95 %); "
             f"chance of winning now {pct(self.chance)}, learned from its {start}; break-even "
-            f"{pct(self.record.break_even)} [{self.label}]"
+            f"{pct(self.record.break_even)}{orders_line} [{self.label}]"
         )
 
 
@@ -177,12 +192,39 @@ def _card(record: Record, nets: list[Decimal]) -> Card:
     )
 
 
+async def _entries(conn: AsyncConnection, m: mandates.Mandate) -> Counter[str]:
+    """Its learning entries at the broker, by the order's status (S127): what was sent, and what
+    came of it. Not filled is never counted as a trade, won or lost."""
+    rows = await conn.execute(
+        select(orders.c.status, func.count())
+        .select_from(orders)
+        .join(trade_intents, trade_intents.c.id == orders.c.intent_id)
+        .where(
+            orders.c.purpose == "ENTRY",
+            trade_intents.c.account_id == m.account_id,
+            trade_intents.c.details["mandate_id"].astext == str(m.id),
+            trade_intents.c.details["learning"].astext == "true",
+        )
+        .group_by(orders.c.status)
+    )
+    return Counter({r[0]: int(r[1]) for r in rows})
+
+
 async def card(conn: AsyncConnection, m: mandates.Mandate) -> Card | None:
     """The robot's learning card, or None for a rule learning mode does not cover."""
     record = RECORDS.get(m.strategy_key or "")
     if record is None:
         return None
-    return _card(record, [net for _, net, _, _ in await _closed(conn, m)])
+    base = _card(record, [net for _, net, _, _ in await _closed(conn, m)])
+    entries = await _entries(conn, m)
+    sent = sum(n for status, n in entries.items() if status not in UNSENT)
+    return replace(
+        base,
+        sent=sent,
+        filled=entries["FILLED"] + entries["PARTIALLY_FILLED"],
+        expired=entries["EXPIRED"],
+        rejected=entries["REJECTED"],
+    )
 
 
 async def tell_closed(conn: AsyncConnection, m: mandates.Mandate, now: datetime) -> int:

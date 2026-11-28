@@ -3393,3 +3393,17 @@ The owner asked to trade their real account from the dashboard now. That stays l
   - `test_a_forward_outcome_neither_reached_is_never_counted_as_a_loss`;
   - `test_a_venues_newest_status_is_read_on_its_own_index` (the plan at 50,000 rows);
   - the ingestion and bridge-sync tests of the venue status.
+
+## S127 — Each robot's card counts its orders: sent, filled, not filled (2026-11-28)
+
+- **The request:** the owner's direction of 2026-11-28: investigate why Robot B's three entries expired, and improve execution only without weakening price protection; never chase a missed price, never widen the allowed deviation.
+- **Why the three expired** (production, read-only):
+  - All three were SELLs decided as the 1-minute momentum turned down, the limit at the bid − 0.10.
+  - The bid fell through the limit before the order arrived (0.72–0.77 s after the decision). At 08:37 the new minute had already opened below the limit.
+  - The broker correctly filled nothing.
+  - Such an entry fills only when the price turns back, so filled trades are biased towards reversals. The fill rate must therefore be seen beside the results.
+  - The improvement within the rules is speed: S126 removes about 0.3 s from the server's part.
+- **The learning card (`gold.learning.Card`):** orders sent, filled, not filled (expired) and refused, from the robot's learning entries. A not-filled entry is never a trade, won or lost. Shown on the home page and the gold page, and in each closed trade's message.
+- **Tests:**
+  - `test_an_entry_the_price_has_left_is_not_filled_never_chased_and_never_a_trade`: on Exness's emulated demo the price moves 0.40 past the BUY's limit. Nothing fills, the one order keeps its limit, and the card counts sent 1, filled 0.
+  - Robot B's Exness test counts sent 1, filled 1.

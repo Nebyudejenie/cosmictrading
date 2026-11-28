@@ -29,7 +29,7 @@ from sqlalchemy import select
 
 from cosmic.core.config import Settings
 from cosmic.db.engine import Database
-from cosmic.db.schema_execution import trade_intents, trading_mandates
+from cosmic.db.schema_execution import orders, trade_intents, trading_mandates
 from cosmic.db.schema_gold import robot_starts
 from cosmic.db.schema_market import bars, instruments, sources
 from cosmic.db.schema_trading import accounts, bridge_state
@@ -398,6 +398,44 @@ async def test_robot_b_sets_up_its_own_exness_demo_and_takes_a_setup_there_by_it
         assert intent.details["learning"] is True
         assert intent.plain_summary.startswith("Exness demo 1: buy 1 ounce of gold. LEARNING")
         assert card is not None and card.record.robot == "Robot B" and card.trades == 0
+        assert (card.sent, card.filled, card.expired) == (1, 1, 0)  # S127: its orders at Exness
+
+
+async def test_an_entry_the_price_has_left_is_not_filled_never_chased_and_never_a_trade(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """S127 (Robot B's three entries of 2026-11-18 expired): gold moves past the entry's 0.10
+    allowance between the decision and the order. Exness fills nothing; the order is not sent
+    again at the new price; the card counts it as sent and not filled, never as a trade."""
+    h, emus, adapters, w = await _exness_world(settings, db)
+    t1 = emus[BRIDGE_EXNESS_1]
+    async with _terminals(h, emus, tmp_path):
+        m = await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
+        await _setup(w)
+        await _later(h, emus, 1)
+        assert await hfm_demo.decide(db, h.env.clock.now()) == [f"{m.id}:PROPOSED"]
+        t1.move("XAUUSD", "4100.50", "4100.80")  # the ask 0.40 past the BUY's limit of 4100.40
+        await _reported(t1)
+        for _ in range(4):
+            await h.env.svc.execution.run_cycle()
+        assert not t1.positions
+        async with db.connect() as conn:
+            entries = list(
+                await conn.execute(
+                    select(orders.c.status, orders.c.limit_price)
+                    .join(trade_intents, trade_intents.c.id == orders.c.intent_id)
+                    .where(
+                        orders.c.purpose == "ENTRY",
+                        trade_intents.c.details["mandate_id"].astext == str(m.id),
+                    )
+                )
+            )
+            card = await learning.card(conn, m)
+        assert len(entries) == 1 and entries[0].limit_price == D("4100.40")  # never chased
+        assert entries[0].status in ("EXPIRED", "REJECTED")
+        assert card is not None and card.trades == 0 and (card.sent, card.filled) == (1, 0)
+        assert card.expired + card.rejected == 1
+        assert "orders sent 1: filled 0, not filled" in card.line()
 
 
 async def test_robot_a_sets_up_its_own_exness_demo_and_trades_a_signal_there_by_itself(
