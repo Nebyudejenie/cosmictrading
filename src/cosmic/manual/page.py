@@ -31,6 +31,7 @@ from cosmic.manual.calc import (
     swap_per_lot,
     triple_night,
 )
+from cosmic.market import hfm_candles
 
 PREVIEW_EQUITY = Decimal(100)
 
@@ -281,7 +282,7 @@ async def build(
         equity = preview_equity or PREVIEW_EQUITY
         margin_free, currency = equity, "USD"
         commission = commission_of(demo.deals)
-        contract_from = "terminal 1 (HFM demo)" + (
+        contract_from = f"the {hfm_candles.FEED.broker} demo whose prices are the market data" + (
             f", reported {demo.reported_at:%Y-%m-%d %H:%M:%S} UTC" if demo.reported_at else ""
         )
     else:

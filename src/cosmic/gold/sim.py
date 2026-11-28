@@ -53,6 +53,7 @@ from cosmic.market import hfm_candles
 from cosmic.notify.outbox import notify_owners
 from cosmic.trading import venue_terms
 from cosmic.trading.authority import get_state
+from cosmic.trading.brokers.mt5_bridge import BRIDGES, market_bridge, market_bridges, market_symbol
 from cosmic.trading.modes import Mode
 
 STEP = Decimal("0.01")  # ounces
@@ -240,27 +241,52 @@ FEED_WORDS = {
 }
 
 
-async def price_now(conn: AsyncConnection, now: datetime) -> Price | None:
-    """HFM's gold price from the bridge's latest report, or None when there is no current one:
-    the bridge silent for 15 s, or the market closed or stalled (no new tick for 5 minutes)."""
-    return (await feed(conn, now))[0]
+async def price_now(
+    conn: AsyncConnection,
+    now: datetime,
+    *,
+    bridge: str | None = None,
+    symbol: str | None = None,
+) -> Price | None:
+    """Gold's market price from the bridge's latest report, or None when there is no current one:
+    the bridge silent for 15 s, or the market closed or stalled (no new tick for 5 minutes).
+    The bridge that feeds the market data now (S125: Exness's), unless ``bridge`` and ``symbol``
+    name another demo terminal's own gold (a robot's own demo)."""
+    return (await feed(conn, now, bridge=bridge, symbol=symbol))[0]
 
 
-async def feed(conn: AsyncConnection, now: datetime) -> tuple[Price | None, str]:
-    """HFM's gold price now, or why there is none (one of ``FEED_WORDS``)."""
-    row = await _report(conn)
+async def feed(
+    conn: AsyncConnection,
+    now: datetime,
+    *,
+    bridge: str | None = None,
+    symbol: str | None = None,
+) -> tuple[Price | None, str]:
+    """Gold's market price now, or why there is none (one of ``FEED_WORDS``)."""
+    if bridge is None:
+        bridge = await market_bridge(conn, now)
+    if symbol is None:
+        spec = BRIDGES.get(bridge)
+        symbol = market_symbol(spec) if spec is not None else hfm_candles.SYMBOL
+    row = await _report(conn, bridge)
     if row is None or now - row.received_at > FRESH:
         return None, BRIDGE_SILENT
-    price, why = _price_in(row.snapshot or {})
+    price, why = _price_in(row.snapshot or {}, symbol)
     if price is None:
         return None, why
-    price = await _newest(conn, price, now)
+    price = await _newest(conn, price, now, bridge, symbol)
     if now - price.at > MARKET_MOVING:
         return None, MARKET_CLOSED
     return price, FEED_OK
 
 
-async def _newest(conn: AsyncConnection, price: Price, now: datetime) -> Price:
+async def _newest(
+    conn: AsyncConnection,
+    price: Price,
+    now: datetime,
+    bridge: str = BRIDGE,
+    symbol: str = "XAUUSD",
+) -> Price:
     """The report's price, or the fast lane's when that is newer (S87, bridge 8: HFM's price a
     few times a second, beside a report that arrives every two to three seconds). Only ever
     beside a fresh report of the demo account: the report says whose prices these are."""
@@ -268,12 +294,12 @@ async def _newest(conn: AsyncConnection, price: Price, now: datetime) -> Price:
         await conn.execute(
             select(
                 bridge_fast.c.received_at, bridge_fast.c.ticks, bridge_fast.c.server_utc_offset_ms
-            ).where(bridge_fast.c.bridge == BRIDGE)
+            ).where(bridge_fast.c.bridge == bridge)
         )
     ).first()
     if row is None or now - row.received_at > FAST_FRESH or row.server_utc_offset_ms is None:
         return price
-    tick = (row.ticks or {}).get(hfm_candles.SYMBOL) or {}
+    tick = (row.ticks or {}).get(symbol) or {}
     if tick.get("bid") is None or tick.get("ask") is None or tick.get("time_msc") is None:
         return price
     at = datetime.fromtimestamp((int(tick["time_msc"]) - int(row.server_utc_offset_ms)) / 1000, UTC)
@@ -285,26 +311,31 @@ async def _newest(conn: AsyncConnection, price: Price, now: datetime) -> Price:
 async def last_price(conn: AsyncConnection) -> Price | None:
     """HFM's last gold price however old (the weekend, or the bridge quiet), from the demo
     account only: to tell whether an amount carries HFM's smallest trade while the market is
-    closed (S72), never to trade on."""
-    row = await _report(conn)
-    return None if row is None else _price_in(row.snapshot or {})[0]
+    closed (S72), never to trade on. S125: the market data's bridge that reported last."""
+    row, symbol = None, hfm_candles.SYMBOL
+    for name in market_bridges():
+        found = await _report(conn, name)
+        if found is not None and (row is None or found.received_at > row.received_at):
+            spec = BRIDGES.get(name)
+            row, symbol = found, (market_symbol(spec) if spec else hfm_candles.SYMBOL)
+    return None if row is None else _price_in(row.snapshot or {}, symbol)[0]
 
 
-async def _report(conn: AsyncConnection) -> Any | None:
+async def _report(conn: AsyncConnection, bridge: str = BRIDGE) -> Any | None:
     return (
         await conn.execute(
             select(bridge_state.c.received_at, bridge_state.c.snapshot).where(
-                bridge_state.c.bridge == BRIDGE
+                bridge_state.c.bridge == bridge
             )
         )
     ).first()
 
 
-def _price_in(snap: dict[str, Any]) -> tuple[Price | None, str]:
+def _price_in(snap: dict[str, Any], symbol: str = "XAUUSD") -> tuple[Price | None, str]:
     account = snap.get("account") or {}
     if account.get("trade_mode") not in ("DEMO",):
         return None, NOT_DEMO  # prices are read only from the demo account the server trusts
-    tick = (snap.get("ticks") or {}).get(hfm_candles.SYMBOL) or {}
+    tick = (snap.get("ticks") or {}).get(symbol) or {}
     offset = snap.get("server_utc_offset_ms")
     if tick.get("bid") is None or tick.get("ask") is None or offset is None:
         return None, NO_PRICE
@@ -316,7 +347,7 @@ def _price_in(snap: dict[str, Any]) -> tuple[Price | None, str]:
             Decimal(str(tick["ask"])),
             at,
             leverage,
-            dict((snap.get("symbols") or {}).get(hfm_candles.SYMBOL) or {}),
+            dict((snap.get("symbols") or {}).get(symbol) or {}),
         ),
         FEED_OK,
     )

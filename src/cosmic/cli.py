@@ -738,7 +738,8 @@ def build_parser() -> argparse.ArgumentParser:
     live_check.set_defaults(func=cmd_broker_binance_live_check)
     hfm_bridges = ["hfm-demo", "hfm-demo-2"]  # mt5_bridge.BRIDGES (S74), without importing it
     # The broker contract also runs on the Exness demo's bridge (S119); the trade check is HFM's.
-    contract_bridges = [*hfm_bridges, "exness-demo"]
+    # S125: the robots' own Exness demos on terminals 1 and 2 too.
+    contract_bridges = [*hfm_bridges, "exness-demo", "exness-demo-1", "exness-demo-2"]
     hfm_check = broker.add_parser(
         "hfm-check",
         help="contract run through the HFM MetaTrader 5 bridge (demo account), recorded",

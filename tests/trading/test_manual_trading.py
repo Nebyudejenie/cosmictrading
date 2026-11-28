@@ -32,7 +32,7 @@ pytestmark = pytest.mark.keeps_binance_paused
 WEDNESDAY = datetime(2026, 10, 14, 10, 0, tzinfo=UTC)
 SERVER = "HFMarketsGlobal-Live3"
 REAL_FP = account_fingerprint(7000123, SERVER)
-OFFSET = hfm_candles.server_offset_ms(WEDNESDAY)  # HFM's clock: New York + 7 h (UTC + 3 h)
+OFFSET = hfm_candles.hfm_server_offset_ms(WEDNESDAY)  # HFM's clock: New York + 7 h (UTC + 3 h)
 GOLD = {
     "contract_size": 100.0,
     "volume_min": 0.01,

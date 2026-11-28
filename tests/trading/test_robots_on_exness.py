@@ -1,0 +1,486 @@
+"""Both robots on their own Exness demos, with gold's market data from Exness (S125, the owner's
+directive of 2026-11-28, ADR-046), end to end through the real bridge program against emulated
+MT5 terminals, as the product ships:
+
+- gold's candles come from one Exness demo bridge at a time, terminal 1's first;
+- each robot's own demo sets itself up (its safety check, its account) and starts with the
+  owner's START when ready;
+- Robot B (terminal 1) and Robot A (terminal 2) each trade only their own demo, in learning
+  mode, the stop and target held by Exness;
+- once a robot's Exness account is open, its run on its earlier HFM demo ends and that HFM
+  account is disabled, while nothing of it is open there.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import time
+from collections.abc import AsyncIterator
+from datetime import timedelta
+from decimal import Decimal as D
+from pathlib import Path
+from typing import Any
+
+import pytest
+from bridge.cosmic_mt5_bridge import Bridge, Config, Journal, _fingerprint
+from sqlalchemy import select
+
+from cosmic.core.config import Settings
+from cosmic.db.engine import Database
+from cosmic.db.schema_execution import trade_intents, trading_mandates
+from cosmic.db.schema_gold import robot_starts
+from cosmic.db.schema_market import bars, instruments, sources
+from cosmic.db.schema_trading import accounts, bridge_state
+from cosmic.gold import hfm_demo, learning, robot_setup, sim, trend_test
+from cosmic.market import hfm_candles
+from cosmic.trading import mandates
+from cosmic.trading.bridge_fast import BridgeFast, apply_fast
+from cosmic.trading.bridge_sync import BridgeSync, apply_sync
+from cosmic.trading.brokers.mt5_bridge import (
+    ADAPTER_EXNESS_1,
+    ADAPTER_EXNESS_2,
+    BRIDGE_EXNESS,
+    BRIDGE_EXNESS_1,
+    BRIDGE_EXNESS_2,
+    BRIDGES,
+    HfmBridgeAdapter,
+    feeds_market,
+    market_bridge,
+    symbols_of,
+)
+from cosmic.trading.policy import active_policy, change_policy
+from cosmic.trading.services import TradingServices
+from tests.helpers import principal_for
+from tests.mt5_emulator import MT5Emulator
+from tests.trading.test_gold_m1 import _setup
+from tests.trading.test_gold_sim import World
+from tests.trading.test_gold_trend_test import RISING_HOURS, TURN_UP
+from tests.trading.test_hfm import (
+    WEDNESDAY,
+    Hfm,
+    bridge_running,
+    build,
+    open_account,
+    paxg,
+)
+
+pytestmark = [pytest.mark.keeps_binance_paused, pytest.mark.exness_market]
+EXNESS_GOLD = "CFD:XAU/USD@EXNESS"
+# Production's risk policy as it stood on 2026-11-28 (version 8, read-only probe), value for
+# value: the robots' trades on their Exness demos are checked by exactly these limits.
+PRODUCTION_V8: dict[str, Any] = {
+    "allowed_instruments": [
+        "SPOT:BTC/USDT@BINANCE",
+        "SPOT:PAXG/USDT@BINANCE",
+        "SPOT:BTC/USDT@BINANCE_TESTNET",
+        "CFD:XAU/USD@HFM",
+        "CFD:BTC/USD@HFM",
+        "CFD:XAU/USD@HFM_CENT",
+        "CFD:XAU/USD@EXNESS",
+    ],
+    "allowed_venues": ["BINANCE", "BINANCE_TESTNET", "HFM", "HFM_CENT", "EXNESS"],
+    "allowed_quote_currencies": ["USDT", "USD"],
+    "allowed_order_types": ["LIMIT"],
+    "allowed_time_in_force": ["GTC", "GTD", "IOC"],
+    "allow_short": False,
+    "max_leverage": "1",
+    "max_order_notional": "5000",
+    "max_position_notional": "10000",
+    "max_gross_exposure": "20000",
+    "max_concentration_pct": "50",
+    "max_daily_loss": "100",
+    "max_drawdown_pct": "20",
+    "max_loss_streak": 10,
+    "max_open_orders": 10,
+    "max_open_positions": 3,
+    "max_open_risk_pct": "4",
+    "max_price_age_seconds": 120,
+    "allow_delayed_data": True,
+    "max_spread_bps": "25",
+    "require_cross_source_check": True,
+    "max_cross_source_deviation_bps": "50",
+    "require_venue_status": True,
+    "max_slippage_bps": "20",
+    "max_cost_bps": "100",
+    "rounding_tolerance_bps": "10",
+    "fee_bps_assumption": "60",
+    "venue_fees": [
+        {"venue": "BINANCE", "bps": "10"},
+        {"venue": "EXNESS", "bps": "0"},
+        {"venue": "HFM", "bps": "0"},
+        {"venue": "HFM_CENT", "bps": "0"},
+    ],
+    "short_venues": ["EXNESS", "HFM"],
+    "margin_venues": [
+        {"venue": "EXNESS", "max_leverage": "50"},
+        {"venue": "HFM", "max_leverage": "50"},
+    ],
+    "account_limits": [
+        {"account": "exness-demo", "max_drawdown_pct": "60", "max_open_risk_pct": "20"},
+        {"account": "hfm-demo-2", "max_drawdown_pct": "60", "max_open_risk_pct": "75"},
+    ],
+    "approval_ttl_seconds": 900,
+    "intent_ttl_seconds": 3600,
+    "reconciliation_max_age_seconds": 900,
+    "blackout_windows": [],
+    "risk_per_trade_pct": "1",
+    "uncertainty_haircut_pct": "25",
+    "protective_retry_max": 2,
+    "emergency": {
+        "cancel_unfilled_entries": True,
+        "cancel_protective_orders": False,
+        "liquidate_positions": False,
+    },
+}
+
+
+def _exness(number: int) -> MT5Emulator:
+    """A robot's own Exness demo as MT5 reports it: a Pro account (gold is XAUUSD), 100 USD."""
+    emu = MT5Emulator(
+        number=number,
+        server="Exness-MT5Trial9",
+        company="Exness Technologies Ltd",
+        balance=D(100),
+        instant={"XAUUSD"},  # Exness Pro: instant execution
+    )
+    emu.server_offset_ms = 1_000  # as test_exness_demo: a price a second old confirms the clock
+    return emu
+
+
+def _adapter(h: Hfm, name: str) -> HfmBridgeAdapter:
+    return HfmBridgeAdapter(
+        h.env.db,
+        h.env.clock,
+        symbols_of(BRIDGES[name]),
+        bridge=name,
+        wait=timedelta(seconds=10),
+        poll_seconds=0.02,
+        slow_wait=0.2,
+    )
+
+
+@contextlib.asynccontextmanager
+async def _terminals(
+    h: Hfm, emus: dict[str, MT5Emulator], tmp: Path
+) -> AsyncIterator[tuple[dict[str, Bridge], set[str]]]:
+    """Each robot's terminal bridge, bound in its own config to its own demo (bridge 17), its
+    report and its fast lane in process every 20 ms; and the names the test silences."""
+    made = {
+        name: Bridge(
+            emu,
+            Config(
+                "https://x.invalid",
+                name,
+                "terminal64.exe",
+                ("XAUUSD",),
+                "t",
+                only_account=_fingerprint(emu.number, emu.server),
+            ),
+            lambda p: {},
+            Journal(tmp / f"{name}.jsonl"),
+            clock=lambda: h.env.clock.now(),
+        )
+        for name, emu in emus.items()
+    }
+    silent: set[str] = set()
+
+    async def loop(name: str, emu: MT5Emulator) -> None:
+        bridge = made[name]
+        while True:
+            if name not in silent and bridge.on_own_account():
+                payload = bridge.snapshot()
+                payload["results"] = bridge.journal.waiting()
+                sync = BridgeSync.model_validate(json.loads(json.dumps(payload)))
+                commands = await apply_sync(h.env.db, h.env.clock, sync)
+                bridge.journal.delivered(payload["results"])
+                for c in commands:
+                    bridge.journal.record(bridge.run_command(c))
+                emu.reports += 1
+            await asyncio.sleep(0.02)
+
+    async def lane(name: str, emu: MT5Emulator) -> None:
+        bridge = made[name]
+        bridge.fast_offer = {"hold_ms": 0}
+        while True:
+            if name not in silent and bridge.on_own_account():
+                payload = bridge.fast_request()
+                started = time.monotonic()
+                asked = BridgeFast.model_validate(json.loads(json.dumps(payload)))
+                commands = await apply_fast(h.env.db, h.env.clock, asked)
+                bridge.fast_answer(payload, {"commands": commands}, started, time.monotonic())
+                emu.lane_rounds += 1
+            await asyncio.sleep(0.02)
+
+    tasks = [asyncio.create_task(loop(n, e)) for n, e in emus.items()]
+    tasks += [asyncio.create_task(lane(n, e)) for n, e in emus.items()]
+    try:
+        for emu in emus.values():
+            await _reported(emu)
+        yield made, silent
+    finally:
+        for t in tasks:
+            t.cancel()
+        for t in tasks:
+            with contextlib.suppress(asyncio.CancelledError):
+                await t
+
+
+async def _reported(emu: MT5Emulator, rounds: int = 3) -> None:
+    start = emu.reports
+    for _ in range(1000):
+        if emu.reports >= start + rounds:
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("a terminal never reported")
+
+
+async def _exness_world(
+    settings: Settings, db: Database
+) -> tuple[Hfm, dict[str, MT5Emulator], dict[str, HfmBridgeAdapter], World]:
+    """Production as it ships: its own risk policy (version 8, value for value), the robots'
+    two Exness demos of 100 USD each, a Wednesday morning in New York (gold trades)."""
+    h = await build(settings, db, MT5Emulator())
+    emus = {BRIDGE_EXNESS_1: _exness(11_110_001), BRIDGE_EXNESS_2: _exness(22_220_002)}
+    adapters = {name: _adapter(h, name) for name in emus}
+    svc = TradingServices.build(
+        db,
+        h.env.clock,
+        settings,
+        hfm=h.adapter,
+        hfm_more={
+            ADAPTER_EXNESS_1: adapters[BRIDGE_EXNESS_1],
+            ADAPTER_EXNESS_2: adapters[BRIDGE_EXNESS_2],
+        },
+    )
+    h.env.svc = svc
+    h.ctx.services["trading"] = svc
+    h.env.clock.set(WEDNESDAY)
+    for e in (*emus.values(), h.emu):
+        e.now_ms = int(WEDNESDAY.timestamp() * 1000)
+    await paxg(db, h.env.clock, "4100.10", "4100.40")
+    async with db.transaction() as conn:
+        version, _ = await active_policy(conn)
+        await change_policy(
+            conn,
+            principal=principal_for(h.env.owner, h.env.clock),
+            new_params=PRODUCTION_V8,
+            reason="as production (version 8)",
+            now=h.env.clock.now(),
+            settings=settings,
+            expected_version=version,
+        )
+    return h, emus, adapters, World(db, h.env.clock, h.env.owner.user_id)
+
+
+async def _later(h: Hfm, emus: dict[str, MT5Emulator], seconds: int) -> None:
+    h.env.clock.advance(seconds=seconds)
+    for e in emus.values():
+        e.now_ms += seconds * 1000
+    for e in emus.values():
+        await _reported(e)
+
+
+async def _start(
+    h: Hfm, spec: robot_setup.Spec, adapter: HfmBridgeAdapter, settings: Settings
+) -> mandates.Mandate:
+    """The owner's START when ready (their code is checked by the page), then the robot's own
+    setup step: its safety check on its own demo, its account, and its start."""
+    p = principal_for(h.env.owner, h.env.clock)
+    async with h.env.db.transaction() as conn:
+        if spec.rule == mandates.GOLD_TREND_BUY:
+            await trend_test.own_limits(
+                conn, principal=p, alias=spec.alias, now=h.env.clock.now(), settings=settings
+            )
+        await robot_setup.arm(conn, principal=p, now=h.env.clock.now(), spec=spec)
+    done = await robot_setup.tick(h.env.db, h.env.clock, settings, adapter, spec)
+    if done != "started":
+        async with h.env.db.connect() as conn:
+            why = await conn.scalar(
+                select(robot_starts.c.reason).order_by(robot_starts.c.armed_at.desc()).limit(1)
+            )
+        raise AssertionError(f"{done}: {why}")
+    async with h.env.db.connect() as conn:
+        (m,) = await robot_setup.running(conn, h.env.clock.now(), spec)
+        account = (await conn.execute(select(accounts).where(accounts.c.alias == spec.alias))).one()
+    assert account.broker_adapter == spec.adapter and account.kind == "SANDBOX"
+    assert m.instruments == (EXNESS_GOLD,) and m.strategy_key == spec.rule
+    await h.env.svc.reconciler.reconcile(account.id, trigger="opened")
+    return m
+
+
+async def _bars(db: Database, tf: str = "1m") -> int:
+    async with db.connect() as conn:
+        inst = await conn.scalar(
+            select(instruments.c.id).where(instruments.c.canonical_key == EXNESS_GOLD)
+        )
+        src = await conn.scalar(select(sources.c.id).where(sources.c.key == "exness_mt5_bridge"))
+        rows = await conn.execute(
+            select(bars.c.volume).where(
+                bars.c.instrument_id == inst, bars.c.source_id == src, bars.c.timeframe == tf
+            )
+        )
+        return int(sum(r.volume for r in rows))
+
+
+def test_the_market_data_is_exness_as_the_product_ships() -> None:
+    assert hfm_candles.FEED is hfm_candles.EXNESS
+    assert (hfm_candles.INSTRUMENT, hfm_candles.SOURCE) == (EXNESS_GOLD, "exness_mt5_bridge")
+    assert hfm_candles.server_offset_ms(WEDNESDAY) == 0  # Exness's server clock is UTC
+    assert robot_setup.robots() == (robot_setup.ROBOT_A, robot_setup.ROBOT_B)
+    assert (robot_setup.ROBOT_B.bridge, robot_setup.ROBOT_A.bridge) == (
+        BRIDGE_EXNESS_1,
+        BRIDGE_EXNESS_2,
+    )
+
+
+async def test_gold_candles_come_from_one_exness_demo_at_a_time_terminal_1_first(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    h, emus, _, _ = await _exness_world(settings, db)
+    async with _terminals(h, emus, tmp_path) as (_, silent):
+        await _later(h, emus, 1)
+        async with db.connect() as conn:
+            now = h.env.clock.now()
+            assert await feeds_market(conn, BRIDGE_EXNESS_1, now)
+            assert not await feeds_market(conn, BRIDGE_EXNESS_2, now)  # one feed at a time
+            assert not await feeds_market(conn, BRIDGE_EXNESS, now)
+            assert await market_bridge(conn, now) == BRIDGE_EXNESS_1
+            price = await sim.price_now(conn, now)
+        assert price is not None and (price.bid, price.ask) == (D("4100.00"), D("4100.30"))
+        assert await _bars(db) > 0
+        # Terminal 1 silent for more than 15 s: terminal 2's prices make the candles.
+        silent.add(BRIDGE_EXNESS_1)
+        h.env.clock.advance(seconds=20)
+        emus[BRIDGE_EXNESS_2].now_ms += 20_000
+        emus[BRIDGE_EXNESS_2].move("XAUUSD", "4101.00", "4101.30")
+        await _reported(emus[BRIDGE_EXNESS_2])
+        async with db.connect() as conn:
+            now = h.env.clock.now()
+            assert await feeds_market(conn, BRIDGE_EXNESS_2, now)
+            assert await market_bridge(conn, now) == BRIDGE_EXNESS_2
+            price = await sim.price_now(conn, now)
+            closes = await hfm_candles.candles(conn, "1m", 5, complete_only=False)
+        assert price is not None and price.bid == D("4101.00")
+        assert closes and closes[-1].close == D("4101.00")
+
+
+async def test_robot_b_sets_up_its_own_exness_demo_and_takes_a_setup_there_by_itself(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    h, emus, adapters, w = await _exness_world(settings, db)
+    t1, t2 = emus[BRIDGE_EXNESS_1], emus[BRIDGE_EXNESS_2]
+    async with _terminals(h, emus, tmp_path):
+        async with db.connect() as conn:
+            setup = await robot_setup.status(conn, h.env.clock.now(), robot_setup.ROBOT_B)
+        assert setup.stage == "CHECKING"
+        m = await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
+        assert (m.capital, m.max_loss_per_trade, m.daily_loss_limit) == (D(100), D(2), D(6))
+        # A 1-minute setup at about 27 %: learning mode on the demo takes it by itself.
+        await _setup(w)
+        await _later(h, emus, 1)
+        assert await hfm_demo.decide(db, h.env.clock.now()) == [f"{m.id}:PROPOSED"]
+        for _ in range(4):
+            await h.env.svc.execution.run_cycle()
+        (pos,) = t1.positions.values()
+        assert pos.volume == D("0.01") and pos.sl is not None and pos.tp is not None
+        assert not t2.positions  # Robot A's terminal is never touched
+        async with db.connect() as conn:
+            (intent,) = list(
+                await conn.execute(
+                    select(trade_intents).where(
+                        trade_intents.c.details["mandate_id"].astext == str(m.id)
+                    )
+                )
+            )
+            card = await learning.card(conn, m)
+        assert intent.details["learning"] is True
+        assert intent.plain_summary.startswith("Exness demo 1: buy 1 ounce of gold. LEARNING")
+        assert card is not None and card.record.robot == "Robot B" and card.trades == 0
+
+
+async def test_robot_a_sets_up_its_own_exness_demo_and_trades_a_signal_there_by_itself(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    h, emus, adapters, w = await _exness_world(settings, db)
+    t1, t2 = emus[BRIDGE_EXNESS_1], emus[BRIDGE_EXNESS_2]
+    async with _terminals(h, emus, tmp_path):
+        m = await _start(h, robot_setup.ROBOT_A, adapters[BRIDGE_EXNESS_2], settings)
+        await w.candles("1h", RISING_HOURS, 3.0)
+        await w.candles("15m", TURN_UP, 3.0)
+        await _later(h, emus, 1)
+        decided: list[str] = []
+        for _ in range(50):
+            decided = await trend_test.decide(db, h.env.clock.now())
+            if decided:
+                break
+            await asyncio.sleep(0.05)
+        assert decided == [f"{m.id}:PROPOSED"]
+        for _ in range(4):
+            await h.env.svc.execution.run_cycle()
+        (pos,) = t2.positions.values()
+        assert pos.volume == D("0.01") and pos.sl is not None and pos.tp is not None
+        assert not t1.positions  # Robot B's terminal is never touched
+        async with db.connect() as conn:
+            (intent,) = list(
+                await conn.execute(
+                    select(trade_intents).where(
+                        trade_intents.c.details["mandate_id"].astext == str(m.id)
+                    )
+                )
+            )
+        assert intent.details["learning"] is True
+        assert intent.plain_summary.startswith("Exness demo 2 (Robot A): buy 1 ounce")
+
+
+async def test_the_move_ends_robot_bs_run_on_its_hfm_demo_and_closes_that_account(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """Robot B ran on its HFM demo before the move, with nothing open there. The moment its own
+    Exness account opens, that run ends and the HFM account is disabled; its books stay."""
+    h, emus, adapters, _ = await _exness_world(settings, db)
+    async with bridge_running(db, h.env.clock, h.emu, tmp_path):
+        await open_account(h, "100")
+        async with db.transaction() as conn:
+            old = await mandates.grant(
+                conn,
+                principal=principal_for(h.env.owner, h.env.clock),
+                terms=hfm_demo.robot_b_terms("hfm-demo", hfm_demo.GOLD),
+                now=h.env.clock.now(),
+                settings=settings,
+            )
+    async with _terminals(h, emus, tmp_path):
+        await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
+    async with db.connect() as conn:
+        status = await conn.scalar(
+            select(trading_mandates.c.status).where(trading_mandates.c.id == old)
+        )
+        hfm = (await conn.execute(select(accounts).where(accounts.c.alias == "hfm-demo"))).one()
+    assert status == "REVOKED"
+    assert hfm.status == "DISABLED"
+
+
+async def test_a_terminal_signed_in_to_another_account_reports_nothing_and_trades_nothing(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """Fail closed: terminal 1's bridge is bound to Robot B's own demo; signed in to another
+    account it reports nothing, so no candle, no setup and no order comes from it."""
+    h, emus, _, _ = await _exness_world(settings, db)
+    t1 = emus[BRIDGE_EXNESS_1]
+    async with _terminals(h, {BRIDGE_EXNESS_1: t1}, tmp_path) as (made, _):
+        bridge = made[BRIDGE_EXNESS_1]
+        t1.number = 99_999_999  # another account signed in on terminal 1
+        assert not bridge.on_own_account()
+        before = t1.reports
+        await asyncio.sleep(0.3)
+        assert t1.reports == before
+    async with db.connect() as conn:
+        setup = await robot_setup.status(
+            conn, h.env.clock.now() + timedelta(seconds=90), robot_setup.ROBOT_B
+        )
+        received = await conn.scalar(
+            select(bridge_state.c.received_at).where(bridge_state.c.bridge == BRIDGE_EXNESS_1)
+        )
+    assert setup.stage == "WAITING" and "not reporting" in setup.text
+    assert received is not None

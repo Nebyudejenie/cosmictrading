@@ -58,8 +58,18 @@ ROBOT_NAMES = {
 }
 
 
+# S125 (ADR-046): each robot on its own Exness demo, terminal 1 (Robot B) and 2 (Robot A).
+EXNESS_NAMES = {
+    mandates.GOLD_TREND_BUY: "Robot A (Exness demo 2)",
+    mandates.GOLD_M1: "Robot B (Exness demo 1)",
+}
+
+
 def robot_name(strategy: str | None) -> str:
-    return ROBOT_NAMES.get(strategy or "", "HFM DEMO robot")
+    from cosmic.market import hfm_candles
+
+    names = ROBOT_NAMES if hfm_candles.FEED.broker == "HFM" else EXNESS_NAMES
+    return names.get(strategy or "", "demo robot")
 
 
 @dataclass(frozen=True)

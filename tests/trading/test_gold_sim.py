@@ -70,15 +70,20 @@ class World:
             )
 
     async def candles(self, tf: str, closes: Sequence[float], half: float) -> None:
-        """Complete candles of HFM gold, the last one just closed."""
+        """Complete candles of the market data's gold (HFM's, or Exness's since S125), the
+        last one just closed."""
         now = self.clock.now()
         last = hfm_candles.open_of(now, tf) - timedelta(seconds=hfm_candles.TIMEFRAMES[tf])
         step = timedelta(seconds=hfm_candles.TIMEFRAMES[tf])
         async with self.db.transaction() as conn:
             inst = await conn.scalar(
-                select(instruments.c.id).where(instruments.c.canonical_key == "CFD:XAU/USD@HFM")
+                select(instruments.c.id).where(
+                    instruments.c.canonical_key == hfm_candles.FEED.instrument
+                )
             )
-            src = await conn.scalar(select(sources.c.id).where(sources.c.key == "hfm_mt5_bridge"))
+            src = await conn.scalar(
+                select(sources.c.id).where(sources.c.key == hfm_candles.FEED.source)
+            )
             await conn.execute(
                 text("DELETE FROM bars WHERE instrument_id = :i AND timeframe = :tf"),
                 {"i": inst, "tf": tf},

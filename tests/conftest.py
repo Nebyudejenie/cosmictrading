@@ -173,3 +173,15 @@ def _binance_machinery_unpaused(
     from cosmic.trading import mandates
 
     monkeypatch.setattr(mandates, "PAUSED_VENUES", frozenset())
+
+
+@pytest.fixture(autouse=True)
+def _hfm_market_data(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gold's market data is Exness's in the product since S125 (ADR-046); the tests written for
+    HFM's terminal 1 as the market data run with HFM's, except those marked ``exness_market``,
+    which test the product as it ships."""
+    if "exness_market" in request.keywords:
+        return
+    from cosmic.market import hfm_candles
+
+    monkeypatch.setattr(hfm_candles, "FEED", hfm_candles.HFM)

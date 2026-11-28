@@ -9,12 +9,14 @@ from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse, Response
+from sqlalchemy import select
 
 from cosmic.ai.admin import provider_overview
 from cosmic.core.errors import ConflictError, NotFoundError, ValidationFailedError
 from cosmic.core.logs import get_logger
 from cosmic.core.redaction import scrub_text
 from cosmic.db.migrate import head_revision
+from cosmic.db.schema_trading import accounts
 from cosmic.identity.capabilities import Capability
 from cosmic.notify import inbox
 from cosmic.ops import metrics
@@ -82,7 +84,12 @@ async def home(request: Request) -> Response:
         # The HFM gold account first (S55): HFM's own report and the five answers, for whoever
         # may read the account; as the panel below, it never stops the page.
         hfm, hfm_failed = None, False
-        if principal.has(Capability.READ_ACCOUNT):
+        # S125 (ADR-046): once the robots moved to their own Exness demos, the HFM demo account
+        # is disabled and its sections are not shown (its books are kept).
+        hfm_status = await conn.scalar(
+            select(accounts.c.status).where(accounts.c.alias == hfm_home.ACCOUNT)
+        )
+        if principal.has(Capability.READ_ACCOUNT) and hfm_status != "DISABLED":
             try:
                 async with conn.begin_nested():
                     hfm = await hfm_home.build(conn, now, unread=unread)

@@ -28,6 +28,8 @@ from cosmic.trading.brokers.mt5_bridge import (
     BRIDGE,
     BRIDGE_2,
     BRIDGE_EXNESS,
+    BRIDGE_EXNESS_1,
+    BRIDGE_EXNESS_2,
     BRIDGE_REAL,
     BRIDGES,
 )
@@ -37,28 +39,34 @@ router = APIRouter()
 MAX_BODY = 2_000_000
 
 
-def _tokens(settings: Settings) -> dict[str, SecretStr]:
-    """Each configured bridge's token (S74: one per MT5 terminal, so a bridge can only ever sync
-    as itself)."""
-    found = {
-        BRIDGE: settings.hfm_bridge_token,
-        BRIDGE_2: settings.hfm_bridge2_token,
-        BRIDGE_REAL: settings.hfm_bridge3_token,  # S83: the read-only terminal (REAL account)
-        BRIDGE_EXNESS: settings.exness_demo_token,  # S119: terminal 3's Exness demo bridge
-    }
-    return {name: t for name, t in found.items() if t is not None and t.get_secret_value()}
+# Each terminal's token, and the bridges it may sync as (S74: one token per MT5 terminal). S125
+# (ADR-046): terminals 1 and 2 hold the robots' own Exness demos now, each through a bridge bound
+# to its demo; until a terminal's bridge is set up so, it is still the HFM demo's bridge it was.
+# Either way the token is that one terminal's.
+TERMINALS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("hfm_bridge_token", (BRIDGE_EXNESS_1, BRIDGE)),  # terminal 1: Robot B
+    ("hfm_bridge2_token", (BRIDGE_EXNESS_2, BRIDGE_2)),  # terminal 2: Robot A
+    ("hfm_bridge3_token", (BRIDGE_REAL,)),  # S83: the read-only terminal (the real account)
+    ("exness_demo_token", (BRIDGE_EXNESS,)),  # S119: terminal 3's Exness demo bridge
+)
 
 
-async def _bridge(request: Request) -> tuple[str, bytes]:
-    """The bridge this request's token belongs to, and its body."""
+def _tokens(settings: Settings) -> list[tuple[tuple[str, ...], SecretStr]]:
+    """Each configured terminal's token, with the bridges it may sync as."""
+    found = [(names, getattr(settings, key)) for key, names in TERMINALS]
+    return [(names, t) for names, t in found if t is not None and t.get_secret_value()]
+
+
+async def _bridge(request: Request) -> tuple[tuple[str, ...], bytes]:
+    """The bridges this request's token may sync as (one terminal's), and its body."""
     tokens = _tokens(state(request).settings)
     if not tokens:
         raise NotFoundError("no bridge is configured")
     given = request.headers.get("authorization", "").encode()
-    matched = None
-    for name, token in tokens.items():  # every comparison runs, in constant time each
+    matched: tuple[str, ...] | None = None
+    for names, token in tokens:  # every comparison runs, in constant time each
         if hmac.compare_digest(given, f"Bearer {token.get_secret_value()}".encode()):
-            matched = name
+            matched = names
     if matched is None:
         raise AuthenticationError("bridge token required")
     body = await request.body()
@@ -75,14 +83,14 @@ async def bridge_sync(request: Request) -> Response:
         sync = BridgeSync.model_validate_json(body)
     except ValidationError as exc:
         raise ValidationFailedError(f"invalid sync: {exc.error_count()} problem(s)") from None
-    if sync.bridge != matched:  # a token is one bridge's, never another's
+    if sync.bridge not in matched:  # a token is one terminal's, never another's
         raise PermissionDeniedError("this token belongs to another bridge")
     commands = await apply_sync(st.db, st.clock, sync, st.settings)
     answer: dict[str, object] = {
         "commands": commands,
         "server_time_ms": int(st.clock.now().timestamp() * 1000),
     }
-    if matched in BRIDGES:
+    if sync.bridge in BRIDGES:
         # This server has the fast lane (S87), for the terminals that trade; a bridge before
         # version 8 ignores it. The read-only terminal is never offered it.
         answer["fast"] = OFFER
@@ -101,7 +109,7 @@ async def bridge_fast(request: Request) -> Response:
         fast = BridgeFast.model_validate_json(body)
     except ValidationError as exc:
         raise ValidationFailedError(f"invalid request: {exc.error_count()} problem(s)") from None
-    if fast.bridge != matched:
+    if fast.bridge not in matched:
         raise PermissionDeniedError("this token belongs to another bridge")
     commands = await apply_fast(st.db, st.clock, fast, st.settings)
     replied_ms = int(st.clock.now().timestamp() * 1000)

@@ -293,7 +293,7 @@ async def test_robot_a_is_only_for_the_second_demo_automatic_and_at_most_30_perc
                 open_positions=1,
             )
             async with h.env.db.transaction() as conn:
-                with pytest.raises(ConflictError, match="second HFM demo account only"):
+                with pytest.raises(ConflictError, match="its own demo account on terminal 2 only"):
                     await mandates.grant(
                         conn,
                         principal=principal_for(h.env.owner, h.env.clock),

@@ -48,6 +48,8 @@ from cosmic.trading.brokers.mt5_bridge import (
     STATUS_SOURCE,
     VENUE,
     HfmBridge,
+    feeds_market,
+    market_symbol,
     opened_on,
 )
 from cosmic.trading.mt5_brokers import REAL_TRADING_PASSWORD_OK
@@ -180,6 +182,19 @@ async def _ingest_own(
         log.warning("bridge_ingest_failed", bridge=sync.bridge, error=scrub_text(str(exc))[:300])
 
 
+async def _candles(db: Database, sync: BridgeSync, bridge: HfmBridge, now: datetime) -> None:
+    """The market data's candles from this report's price, when this bridge is its feed now
+    (``mt5_bridge.feeds_market``); never able to stop the sync."""
+    try:
+        async with db.transaction() as conn:
+            if not await feeds_market(conn, bridge.name, now):
+                return
+            tick = (sync.ticks or {}).get(market_symbol(bridge))
+            await hfm_candles.record(conn, now, tick, sync.server_utc_offset_ms)
+    except Exception as exc:
+        log.warning("hfm_candles_failed", error=scrub_text(str(exc))[:300])
+
+
 async def apply_sync(
     db: Database, clock: Clock, sync: BridgeSync, settings: Settings | None = None
 ) -> list[dict[str, Any]]:
@@ -281,16 +296,12 @@ async def apply_sync(
         # Exness) feeds its own market, only while it is the account opened on it.
         if demo:
             await _ingest_own(db, clock, sync, bridge, now)
+            await _candles(db, sync, bridge, now)  # S125: Exness's candles, from one bridge
         leave = FAST_KINDS if await _lane_up(db, sync.bridge, now) else None
         return await _claim(db, sync.bridge, now, settings, trading=demo, leave=leave)
     offset = sync.server_utc_offset_ms
-    if demo:  # HFM's own candles, from this report's price (S61); never stops the sync
-        try:
-            async with db.transaction() as conn:
-                tick = (sync.ticks or {}).get(hfm_candles.SYMBOL)
-                await hfm_candles.record(conn, now, tick, offset)
-        except Exception as exc:
-            log.warning("hfm_candles_failed", error=scrub_text(str(exc))[:300])
+    if demo:  # HFM's own candles, while they are the market data (S61, S125)
+        await _candles(db, sync, bridge, now)
     ingest = IngestService(
         db,
         clock,

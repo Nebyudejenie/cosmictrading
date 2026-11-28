@@ -27,7 +27,9 @@ from cosmic.db.schema_gold import (
 )
 from cosmic.db.schema_trading import accounts, bridge_state
 from cosmic.gold import controls, hfm_demo, hfm_selftest, sim, trend_sim, trend_test
+from cosmic.gold.home import of as home_of
 from cosmic.market import data as md
+from cosmic.market import hfm_candles
 from cosmic.reporting.command_center import attention_items, connections, strategy_status
 from cosmic.reporting.hfm_home import today_split
 from cosmic.trading import ledger, mandates, queries
@@ -361,10 +363,11 @@ async def robot_lines(conn: AsyncConnection, now: datetime) -> list[str]:
             ).where(gold_predictions.c.at >= now - DAY)
         )
         sent = sum(n for a, n in decisions if a == "PROPOSED")
+        where = "HFM demo" if hfm_candles.FEED.broker == "HFM" else "Exness demo 1"
         out.append(
-            f"Robot B (1-minute, HFM demo): {sum(n for _, n in decisions)} decisions; its best "
+            f"Robot B (1-minute, {where}): {sum(n for _, n in decisions)} decisions; its best "
             + (f"chance {Decimal(best) * 100:.1f} %" if best is not None else "chance unknown")
-            + " (your rules: 30 % asks you, 50 % trades by itself)"
+            + " (learning mode on the demo: every setup by itself)"
             + (f"; {sent} order(s) sent" if sent else "; no order sent")
         )
     return out
@@ -374,11 +377,12 @@ async def _robot_a_demo(conn: AsyncConnection, m: mandates.Mandate, now: datetim
     """Robot A on its own HFM demo (S110): HFM's own balance and equity for that account, its
     signals of the last 24 hours and what it sent, its net results, and what is open."""
     account = await get_account(conn, account_id=m.account_id)
+    home = home_of(account)  # S125: its own Exness demo on terminal 2
     report = await hfm_selftest._report(conn, account.id)
     acct = report.get("account") or {}
-    inst = await md.instrument_by_key(conn, hfm_demo.GOLD)
+    inst = await md.instrument_by_key(conn, home.gold)
     held = await hfm_demo._held_entries(conn, account, inst.id, {str(m.id)})
-    price = await sim.price_now(conn, now)
+    price = await sim.price_now(conn, now, bridge=home.prices, symbol=home.symbol)
     ctl = await controls.get(conn, m.id)
     res = (
         await controls.results(conn, m, ctl, now, held, price.bid, price.ask)
@@ -401,12 +405,13 @@ async def _robot_a_demo(conn: AsyncConnection, m: mandates.Mandate, now: datetim
         return money(Decimal(str(value))) if value is not None else "unknown"
 
     status = ctl.status.replace("_", " ") if ctl is not None else "RUNNING"
+    b = home.broker
     return [
-        f"Robot A (HFM demo 2) [DEMO · real orders, virtual money] {status}: balance "
-        f"{usd('balance')}, equity {usd('equity')} USD at HFM",
-        f"  last 24 h: {len(decided)} signal(s), {sent} sent to HFM"
+        f"Robot A ({home.word}) [DEMO · real orders, virtual money] {status}: balance "
+        f"{usd('balance')}, equity {usd('equity')} USD at {b}",
+        f"  last 24 h: {len(decided)} signal(s), {sent} sent to {b}"
         + (f"; net today {signed(res.today)}, since START {signed(res.total)}" if res else "")
-        + ("; open: 1 trade, its stop and target held by HFM" if held else "; nothing open"),
+        + (f"; open: 1 trade, its stop and target held by {b}" if held else "; nothing open"),
     ]
 
 

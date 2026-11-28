@@ -224,12 +224,13 @@
 {% if b.test %}{% set tt = b.test %}{% set tst, tmeaning = tt.status %}{% set tm = tt.mandate %}{% set tr = tt.reading %}
 <section class="card{% if tst == 'NEEDS ATTENTION' %} card-attention{% endif %}" aria-labelledby="test-h">
   <div class="hero-head">
-    <h2 id="test-h">Robot A on its own HFM demo <span class="tag tag-sim">HFM DEMO 2 · real orders · virtual money</span></h2>
+    {% set bk = tt.broker %}
+    <h2 id="test-h">Robot A on its own {{ bk }} demo <span class="tag tag-sim">{{ bk|upper }} DEMO 2 · real orders · virtual money</span></h2>
     <span class="pill {{ {'RUNNING': 'pill-on', 'WAITING': 'pill-on', 'READY': 'pill-on', 'NEEDS ATTENTION': 'pill-bad'}[tst] }}"><span class="dot" aria-hidden="true"></span>{{ tst }}</span>
   </div>
   <p role="status"><strong>{{ tst }}</strong> — {{ tmeaning }}.</p>
-  {% if request.query_params.get("started") == "test" and tm %}<p class="pos">✓ Robot A started on its own HFM demo: real orders at HFM's smallest gold trade (1 ounce), each risking at most {{ tm.max_loss_per_trade|dec(2) }} of its {{ tm.capital|dec(2) }} USD, at most {{ tm.daily_loss_limit|dec(2) }} lost a day, paused after three losses in a row, stopped for good after {{ tm.total_limit|dec(2) }} lost. It decides by itself every 15 minutes, BUY or SELL; every order goes through the risk checks with its stop-loss and target held by HFM. Its simulation is off.</p>{% endif %}
-  <p>The best idea the gold lab found in 24 tests on 4 years of HFM's prices: it <strong>buys</strong> when gold's 4-hour and 1-hour trends both point up and the 15-minute momentum has just turned up, and <strong>sells</strong> in the mirror case. HFM holds its stop-loss at 2 × the 15-minute average range and its target at twice that distance (1:2); it closes after 24 hours at the latest. Before each trade it weighs its record in markets as volatile as now: below 30 % it rejects; it opens by itself only where that record made money, and tells you either way. It is <strong>not a proven edge</strong> (it did not beat random timing; its buys lost in 2026): on virtual money, this is how it earns that name or loses it.</p>
+  {% if request.query_params.get("started") == "test" and tm %}<p class="pos">✓ Robot A started on its own {{ bk }} demo: real orders at {{ bk }}'s smallest gold trade (1 ounce), each risking at most {{ tm.max_loss_per_trade|dec(2) }} of its {{ tm.capital|dec(2) }} USD, at most {{ tm.daily_loss_limit|dec(2) }} lost a day, paused after three losses in a row, stopped for good after {{ tm.total_limit|dec(2) }} lost. It decides by itself every 15 minutes, BUY or SELL; every order goes through the risk checks with its stop-loss and target held by {{ bk }}. Its simulation is off.</p>{% endif %}
+  <p>The best idea the gold lab found in 24 tests on 4 years of HFM's prices: it <strong>buys</strong> when gold's 4-hour and 1-hour trends both point up and the 15-minute momentum has just turned up, and <strong>sells</strong> in the mirror case. {{ bk }} holds its stop-loss at 2 × the 15-minute average range and its target at twice that distance (1:2); it closes after 24 hours at the latest. {% if tt.learning or bk == "Exness" %}<strong>Learning mode on the demo</strong> (your choice of 28 Nov): it takes every signal by itself, below 30 % too, within its loss limits, and its chance of winning learns from each closed trade.{% else %}Before each trade it weighs its record in markets as volatile as now: below 30 % it rejects; it opens by itself only where that record made money, and tells you either way.{% endif %} It is <strong>not a proven edge</strong> (it did not beat random timing; its buys lost in 2026): on virtual money, this is how it earns that name or loses it.</p>
   <div class="hero-grid">
     <div><span class="k">4-hour · 1-hour trend</span><span class="v">{{ tr.h4 or "—" }} · {{ tr.h1 or "—" }}</span><span class="s">it buys when both are UP and sells when both are DOWN{% if tr.bar %}; 15-minute candle of {{ tr.bar.strftime("%H:%M") }} UTC{% endif %}</span></div>
     <div><span class="k">15-minute momentum</span><span class="v">{% if tr.rsi is not none %}{{ "%.1f"|format(tr.rsi) }}{% else %}—{% endif %}</span><span class="s">RSI(14); a trade needs it to cross 50 with the trend{% if tr.rsi_before is not none %} (it was {{ "%.1f"|format(tr.rsi_before) }}){% endif %}</span></div>
@@ -243,11 +244,14 @@
     <div><span class="k">A day may lose</span><span class="v">{{ tm.daily_loss_limit|dec(2) }}</span><span class="s">then it waits for tomorrow</span></div>
     <div><span class="k">Stops for good</span><span class="v">{{ tm.total_limit|dec(2) }}</span><span class="s">lost in all; and 60 % below the demo's best</span></div>
     <div><span class="k">Trades open</span><span class="v">{{ tt.held }}</span><span class="s">one at a time</span></div>
+    {% if tt.learning %}{% set lc = tt.learning %}
+    <div><span class="k">Learning · chance of winning <span class="tag tag-sim">{{ lc.label }}</span></span><span class="v">{{ (lc.chance * 100)|dec(1) }} %</span><span class="s">{% if lc.trades %}{{ lc.trades }} demo trade(s): won {{ lc.won }} ({{ (lc.win_rate * 100)|dec(1) }} %), lost {{ lc.lost }} ({{ (lc.loss_rate * 100)|dec(1) }} %), net {{ lc.net|signed }}; its real win rate is between {{ (lc.range[0] * 100)|dec(1) }} % and {{ (lc.range[1] * 100)|dec(1) }} % (95 %).{% else %}no demo trade closed yet.{% endif %} Started from its tested record, {{ (lc.record.p_win * 100)|dec(1) }} %, and moved by each demo trade; break-even {{ (lc.record.break_even * 100)|dec(1) }} %.</span></div>
+    {% endif %}
   </div>
   {% if principal.has("APPROVE_TRADE") %}
   <form method="post" action="/gold/test/off" class="hero-actions">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit" class="secondary">Robot A OFF (an open trade keeps HFM's stop-loss and target)</button>
+    <button type="submit" class="secondary">Robot A OFF (an open trade keeps {{ bk }}'s stop-loss and target)</button>
   </form>
   {% endif %}
   {% elif not tt.account and tt.setup and principal.has("APPROVE_TRADE") %}
@@ -261,7 +265,7 @@
   {% else %}
   <form method="post" action="/gold/test/arm" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <p class="muted">Its demo sets itself up: when gold's market opens, terminal 2's safety check runs and its account opens by themselves. Approve now, with your code, that Robot A then starts by itself, even at night: real orders on its own demo at HFM's smallest gold trade (1 ounce), at most 30 USD of its 100 a trade, one losing trade's worth a day, a pause after three losses in a row, a stop after 60 USD lost and 60 % below the demo's best; it opens by itself only where its record made money. Used once; it lapses after 3 days; you can cancel it. Robot B's demo is never touched.</p>
+    <p class="muted">Its demo sets itself up: when gold's market opens, terminal 2's safety check runs and its account opens by themselves. Approve now, with your code, that Robot A then starts by itself, even at night: real orders on its own {{ bk }} demo at its smallest gold trade (1 ounce), at most 30 USD of its 100 a trade, one losing trade's worth a day, a stop for the day after three losses in a row, a stop after 60 USD lost and 60 % below the demo's best; in learning mode it takes every signal by itself. Used once; it lapses after 3 days; you can cancel it. Robot B's demo is never touched.</p>
     {{ code_field(mfa_fresh, "code-arm") }}
     <button type="submit">START Robot A as soon as its demo is ready</button>
   </form>
@@ -271,7 +275,7 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <p class="muted">Your choice of 20 Nov: real orders on this demo at HFM's smallest gold trade (1 ounce), at most 30 USD of its 100 a trade (about 10 to 25 at today's volatility), one losing trade's worth a day, a pause after three losses in a row, a stop after 60 USD lost and 60 % below the demo's best. Your approval here lets its trades open by themselves where its record made money. Anything else running on this demo is replaced, and Robot A's simulation stops.</p>
     {{ code_field(mfa_fresh, "code-test") }}
-    <button type="submit">START Robot A on its HFM demo</button>
+    <button type="submit">START Robot A on its {{ bk }} demo</button>
   </form>
   {% endif %}
   {% if tt.decisions %}
@@ -281,6 +285,33 @@
     <tbody>{% for x in tt.decisions %}<tr><td>{{ x.bar.strftime("%d %b %H:%M") }}</td><td>{{ x.action }}</td><td>{{ x.reasons[-1] }}</td></tr>{% endfor %}</tbody>
   </table></div>
   </details>
+  {% endif %}
+</section>
+{% endif %}
+{% if b.robot_b %}{% set rb = b.robot_b %}
+<section class="card" aria-labelledby="robot-b-h">
+  <div class="hero-head">
+    <h2 id="robot-b-h">Robot B on its own Exness demo <span class="tag tag-sim">EXNESS DEMO 1 · real orders · virtual money</span></h2>
+    <span class="pill pill-on"><span class="dot" aria-hidden="true"></span>{{ rb.setup.stage }}</span>
+  </div>
+  <p role="status"><strong>{{ rb.setup.stage }}</strong> — {{ rb.setup.text }}.</p>
+  <p>The 1-minute rule: when gold's 15- and 5-minute trends agree and the 1-minute momentum turns with them, it buys or sells 1 ounce with a stop-loss 1.90 and a target 4.00 from the price, both held by Exness. Learning mode on the demo: it takes every setup by itself; its tested record says the target comes first about 27 times in 100 (33.3 needed to break even), so expect it to lose a little on average until its own trades show otherwise. Its results are on the home page.</p>
+  {% if not rb.running and principal.has("APPROVE_TRADE") %}
+  {% if request.query_params.get("armed") == "robot-b" %}<p class="pos" role="status">✓ START when ready approved with your code.</p>{% endif %}
+  {% if rb.setup.armed %}
+  <p><strong>START when ready is approved</strong> (with your code, {{ rb.setup.armed.armed_at.strftime("%d %b %H:%M") }} UTC): Robot B starts by itself the moment its own Exness demo is ready, with 1 ounce a trade, at most 2 USD at risk, 6 a day and a stop after 20 lost; until {{ rb.setup.armed.expires_at.strftime("%d %b %H:%M") }} UTC. You are told on Telegram.</p>
+  <form method="post" action="/gold/robot-b/disarm" class="hero-actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="secondary">Cancel START when ready</button>
+  </form>
+  {% else %}
+  <form method="post" action="/gold/robot-b/arm" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <p class="muted">Its Exness demo on terminal 1 sets itself up: when gold's market opens, terminal 1's safety check runs and its account opens by themselves. Approve now, with your code, that Robot B then starts by itself: real orders on its own demo at 1 ounce, at most 2 USD of its 100 a trade, 6 a day, a stop for the day after three losses in a row, a stop after 20 USD lost; learning mode: every setup by itself. Used once; it lapses after 3 days; you can cancel it. Robot A's demo is never touched.</p>
+    {{ code_field(mfa_fresh, "code-arm-b") }}
+    <button type="submit">START Robot B as soon as its Exness demo is ready</button>
+  </form>
+  {% endif %}
   {% endif %}
 </section>
 {% endif %}

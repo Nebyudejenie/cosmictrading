@@ -82,6 +82,20 @@ SANDBOX_TEXT = {
         "example": "exness-demo",
         "fingerprint_label": "account",
     },
+    "exness_mt5_demo_1": {  # S125: terminal 1's bridge, bound to Robot B's own Exness demo
+        "note": "Robot B's own Exness demo account on terminal 1, through its own bridge (it "
+        "works only while that demo is signed in); virtual funds. It sets itself up.",
+        "quote": "USD",
+        "example": "exness-demo-1",
+        "fingerprint_label": "account",
+    },
+    "exness_mt5_demo_2": {  # S125: terminal 2's bridge, bound to Robot A's own Exness demo
+        "note": "Robot A's own Exness demo account on terminal 2, through its own bridge (it "
+        "works only while that demo is signed in); virtual funds. It sets itself up.",
+        "quote": "USD",
+        "example": "exness-demo-2",
+        "fingerprint_label": "account",
+    },
 }
 
 

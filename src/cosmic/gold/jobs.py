@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from cosmic.core.logs import get_logger
@@ -25,11 +25,12 @@ from cosmic.trading import mandates
 from cosmic.trading.accounts import get_account
 from cosmic.trading.brokers.base import BrokerUnavailableError
 from cosmic.trading.brokers.mt5_bridge import (
-    ADAPTER_2,
+    BRIDGES,
     HISTORY_VERSION,
     HfmBridgeAdapter,
     bridge_version,
-    hfm_symbols,
+    market_bridge,
+    symbols_of,
 )
 from cosmic.worker.context import WorkerContext
 from cosmic.worker.queue import PRIORITY_BACKGROUND, PRIORITY_TRADING
@@ -50,6 +51,9 @@ HISTORY = (("1d", 1000), ("1h", 2000), ("15m", 1000), ("5m", 1000), ("1m", 1500)
 # version 6), back to DEEP_FROM; read-only, in the background, one page per timeframe a run.
 DEEP_FROM = datetime(2022, 11, 1, tzinfo=UTC)
 DEEP_PAGE = 2000
+HISTORY_AT = "gold.hfm_history.at"  # when the history was last asked (this worker's run)
+HISTORY_EVERY = timedelta(minutes=55)
+HISTORY_BEHIND = timedelta(minutes=30)
 DEEP = ("1d", "1h", "15m", "5m", "1m")
 _deep_done: set[str] = set()  # timeframes MT5 holds nothing older of (this worker's run)
 
@@ -113,35 +117,54 @@ async def test_now(ctx: WorkerContext, now: datetime) -> list[str]:
     return decided
 
 
-async def setup_now(ctx: WorkerContext) -> str | None:
-    """Robot A's own HFM demo sets itself up, and START when ready (S111). The account it opens
-    is checked against HFM at once (S112): until its first reconciliation the risk checks
-    refuse every new trade on it (R03), and the scheduled one comes only every 5 minutes, so a
-    signal in between would be refused."""
+async def setup_now(ctx: WorkerContext) -> list[str | None]:
+    """Each robot's own demo sets itself up, and START when ready (S111; S125: both robots, each
+    on its own Exness demo), apart from each other. The account it opens is checked against its
+    broker at once (S112): until its first reconciliation the risk checks refuse every new
+    trade on it (R03), and the scheduled one comes only every 5 minutes, so a signal in between
+    would be refused."""
     trading = ctx.services.get("trading")
-    try:
-        hfms = getattr(getattr(trading, "brokers", None), "hfms", {}) or {}
-        adapter = hfms.get(ADAPTER_2)
-        done = await robot_setup.tick(
-            ctx.db,
-            ctx.clock,
-            ctx.settings,
-            adapter if isinstance(adapter, HfmBridgeAdapter) else None,
-        )
-    except Exception as exc:  # the next minute tries again
-        log.error("robot_setup_failed", error=type(exc).__name__, detail=str(exc)[:200])
-        return None
-    if done and done not in ("waiting", "market closed"):
-        log.info("robot_setup", done=done)
-    if done in ("account opened", "started") and trading is not None:
+    hfms = getattr(getattr(trading, "brokers", None), "hfms", {}) or {}
+    out: list[str | None] = []
+    for spec in robot_setup.robots():
         try:
-            async with ctx.db.connect() as conn:
-                opened = await robot_setup.own_account(conn)
-            if opened is not None:
-                await trading.reconciler.reconcile(opened, trigger="opened")
-        except Exception as exc:  # the scheduled reconciliation follows within 5 minutes
-            log.error("robot_setup_reconcile_failed", error=type(exc).__name__)
-    return done
+            adapter = hfms.get(spec.adapter)
+            done = await robot_setup.tick(
+                ctx.db,
+                ctx.clock,
+                ctx.settings,
+                adapter if isinstance(adapter, HfmBridgeAdapter) else None,
+                spec,
+            )
+        except Exception as exc:  # the next minute tries again; the other robot goes on
+            log.error(
+                "robot_setup_failed",
+                robot=spec.key,
+                error=type(exc).__name__,
+                detail=str(exc)[:200],
+            )
+            out.append(None)
+            continue
+        if done and done not in ("waiting", "market closed"):
+            log.info("robot_setup", robot=spec.key, done=done)
+        if done in ("account opened", "started") and trading is not None:
+            try:
+                async with ctx.db.connect() as conn:
+                    opened = await robot_setup.own_account(conn, spec)
+                if opened is not None:
+                    await trading.reconciler.reconcile(opened, trigger="opened")
+            except Exception as exc:  # the scheduled reconciliation follows within 5 minutes
+                log.error("robot_setup_reconcile_failed", robot=spec.key, error=type(exc).__name__)
+        out.append(done)
+    return out
+
+
+async def market_adapter(ctx: WorkerContext) -> HfmBridgeAdapter:
+    """The adapter of the bridge that feeds gold's market data now (S125: the first Exness demo
+    bridge that reports), for its candle history."""
+    async with ctx.db.connect() as conn:
+        name = await market_bridge(conn, ctx.clock.now())
+    return HfmBridgeAdapter(ctx.db, ctx.clock, symbols_of(BRIDGES[name]), bridge=name)
 
 
 async def tell_learning(ctx: WorkerContext, now: datetime) -> int:
@@ -275,14 +298,27 @@ def register(registry: Registry, ctx: WorkerContext) -> None:
 
     @registry.handler("gold.hfm_history")
     async def hfm_history(ctx: WorkerContext, payload: dict[str, Any]) -> None:
-        """HFM's own candles from MT5 (bridge version 4), replacing the rebuilt ones."""
-        adapter = HfmBridgeAdapter(ctx.db, ctx.clock, hfm_symbols())
+        """The market data's own candles from MT5 (bridge version 4), replacing the rebuilt ones
+        (S125: Exness's, from the bridge that feeds them now). Every 10 minutes while the newest
+        stored 15-minute candle is over half an hour old (a robot's history right after the
+        move to Exness), else once an hour: a page of candles holds the terminal's one MT5
+        thread a second or so, which an order also needs."""
+        now = ctx.clock.now()
+        async with ctx.db.connect() as conn:
+            newest = await hfm_candles.newest_complete(conn, "15m")
+        behind = newest is None or now - newest > HISTORY_BEHIND
+        last = ctx.services.get(HISTORY_AT)
+        if not behind and last is not None and now - last < HISTORY_EVERY:
+            return
+        ctx.services[HISTORY_AT] = now
+        adapter = await market_adapter(ctx)
         stored: dict[str, int] = {}
         try:
             offset = (await adapter.report()).get("server_utc_offset_ms")
             expected = hfm_candles.server_offset_ms(ctx.clock.now())
             if offset is None or abs(int(offset) - expected) > 60_000:
-                # Not New York + 7 hours: MT5's times would be placed wrongly; store nothing.
+                # Not the broker's clock (HFM: New York + 7 hours; Exness: UTC): MT5's times
+                # would be placed wrongly; store nothing.
                 log.warning("hfm_history_clock", reported=offset, expected=expected)
                 return
             for tf, count in HISTORY:
@@ -298,10 +334,12 @@ def register(registry: Registry, ctx: WorkerContext) -> None:
 
     @registry.handler("gold.hfm_deep_history")
     async def hfm_deep_history(ctx: WorkerContext, payload: dict[str, Any]) -> None:
-        """HFM's older candles for the test lab (S73), a page per timeframe a run."""
-        if len(_deep_done) == len(DEEP):
+        """HFM's older candles for the test lab (S73), a page per timeframe a run. Only while the
+        market data is HFM's (S125: Exness's terminals carry the robots' orders; the lab's
+        years of HFM's candles are stored)."""
+        if len(_deep_done) == len(DEEP) or hfm_candles.FEED.broker != "HFM":
             return
-        adapter = HfmBridgeAdapter(ctx.db, ctx.clock, hfm_symbols())
+        adapter = await market_adapter(ctx)
         try:
             stored = await deep_history(adapter, ctx)
         except BrokerUnavailableError as exc:
@@ -321,5 +359,5 @@ def register(registry: Registry, ctx: WorkerContext) -> None:
     registry.every(Periodic("gold.sim_tick", 5, PRIORITY_TRADING))
     registry.every(Periodic("gold.robot_setup", 60, PRIORITY_BACKGROUND))
     registry.every(Periodic("gold.hfm_deep_history", 20, PRIORITY_BACKGROUND))
-    registry.every(Periodic("gold.hfm_history", 3600, PRIORITY_BACKGROUND))
+    registry.every(Periodic("gold.hfm_history", 600, PRIORITY_BACKGROUND))
     registry.every(Periodic("gold.candles_backfill", 24 * 3600, PRIORITY_BACKGROUND))

@@ -50,6 +50,8 @@ PROTECTION: dict[str, ProtectionTerms] = {
     "hfm_mt5_demo": _HFM_STOP,
     "hfm_mt5_demo_2": _HFM_STOP,  # the second HFM demo account (S74): the same broker stops
     "exness_mt5_demo": _EXNESS_STOP,
+    "exness_mt5_demo_1": _EXNESS_STOP,  # Robot B's own Exness demo (S125)
+    "exness_mt5_demo_2": _EXNESS_STOP,  # Robot A's own Exness demo (S125)
 }
 
 

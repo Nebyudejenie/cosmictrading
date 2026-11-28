@@ -90,6 +90,18 @@ VENUE_EXNESS = "EXNESS"
 QUOTE_SOURCE_EXNESS = "exness_mt5_bridge"
 STATUS_SOURCE_EXNESS = "exness_mt5_status"
 
+# Robot A's own Exness demo on terminal 2 (S125, the owner's choice of 2026-11-28, ADR-046):
+# terminal 2's bridge, bound in its own config.json to that one demo (bridge 17), with terminal
+# 2's own token. Exness's gold prices, as the owner's demo reports them. Terminal 2's HFM demo
+# bridge (``BRIDGE_2``) is kept for the account opened on it before (the same token, until the
+# terminal's bridge is set up for the Exness demo).
+BRIDGE_EXNESS_2 = "exness-demo-2"
+ADAPTER_EXNESS_2 = "exness_mt5_demo_2"
+# Robot B's own Exness demo on terminal 1 (S125, the same directive): terminal 1's bridge, bound
+# to that demo, with terminal 1's own token.
+BRIDGE_EXNESS_1 = "exness-demo-1"
+ADAPTER_EXNESS_1 = "exness_mt5_demo_1"
+
 BRIDGES: dict[str, HfmBridge] = {
     BRIDGE: HfmBridge(BRIDGE, ADAPTER, True),
     BRIDGE_2: HfmBridge(BRIDGE_2, ADAPTER_2, False),
@@ -101,7 +113,86 @@ BRIDGES: dict[str, HfmBridge] = {
         QUOTE_SOURCE_EXNESS,
         STATUS_SOURCE_EXNESS,
     ),
+    BRIDGE_EXNESS_1: HfmBridge(
+        BRIDGE_EXNESS_1,
+        ADAPTER_EXNESS_1,
+        False,
+        VENUE_EXNESS,
+        QUOTE_SOURCE_EXNESS,
+        STATUS_SOURCE_EXNESS,
+    ),
+    BRIDGE_EXNESS_2: HfmBridge(
+        BRIDGE_EXNESS_2,
+        ADAPTER_EXNESS_2,
+        False,
+        VENUE_EXNESS,
+        QUOTE_SOURCE_EXNESS,
+        STATUS_SOURCE_EXNESS,
+    ),
 }
+# The bridges bound to one Exness demo each: the owner's (terminal 3), Robot B's (terminal 1) and
+# Robot A's (terminal 2).
+EXNESS_DEMOS = frozenset({BRIDGE_EXNESS, BRIDGE_EXNESS_1, BRIDGE_EXNESS_2})
+# S125 (ADR-046): Exness's gold candles come from one of these at a time, the first that reports
+# (each reports only while its own demo is signed in): the robots' terminals first, the owner's
+# demo on terminal 3 last. HFM's came from its primary bridge alone.
+MARKET_BRIDGES = (BRIDGE_EXNESS_1, BRIDGE_EXNESS_2, BRIDGE_EXNESS)
+MARKET_FRESH = timedelta(seconds=15)
+
+
+async def feeds_market(conn: AsyncConnection, name: str, now: datetime) -> bool:
+    """Whether this bridge's prices make the market data's candles now (``hfm_candles.FEED``):
+    HFM's primary bridge while the market data is HFM's; while it is Exness's, the first bridge
+    of ``MARKET_BRIDGES`` that has reported within ``MARKET_FRESH``. One feed at a time."""
+    from cosmic.market import hfm_candles
+
+    spec = BRIDGES.get(name)
+    if spec is None or spec.venue.upper() != hfm_candles.FEED.broker.upper():
+        return False
+    if spec.primary:
+        return True
+    if name not in MARKET_BRIDGES:
+        return False
+    for other in MARKET_BRIDGES:
+        if other == name:
+            return True
+        at = await conn.scalar(
+            select(bridge_state.c.received_at).where(bridge_state.c.bridge == other)
+        )
+        if at is not None and now - at <= MARKET_FRESH:
+            return False
+    return False
+
+
+def market_bridges() -> tuple[str, ...]:
+    """The bridges whose prices are the market data: HFM's primary while it is HFM's."""
+    from cosmic.market import hfm_candles
+
+    if hfm_candles.FEED.broker.upper() == VENUE:
+        return (BRIDGE,)
+    return MARKET_BRIDGES
+
+
+async def market_bridge(conn: AsyncConnection, now: datetime) -> str:
+    """The bridge whose price is gold's market price now: the first of ``market_bridges`` that
+    has reported within ``MARKET_FRESH`` (the first when none has)."""
+    names = market_bridges()
+    for name in names:
+        at = await conn.scalar(
+            select(bridge_state.c.received_at).where(bridge_state.c.bridge == name)
+        )
+        if at is not None and now - at <= MARKET_FRESH:
+            return name
+    return names[0]
+
+
+def market_symbol(bridge: HfmBridge) -> str:
+    """The market data's gold as this bridge's broker lists it (Exness's Pro demo: XAUUSD)."""
+    from cosmic.market import hfm_candles
+
+    return symbols_of(bridge).get(hfm_candles.FEED.instrument, hfm_candles.FEED.symbol)
+
+
 BY_ADAPTER: dict[str, HfmBridge] = {b.adapter: b for b in BRIDGES.values()}
 ADAPTERS = frozenset(BY_ADAPTER)  # every HFM demo adapter
 
@@ -124,11 +215,29 @@ class Slot:
 
 
 SLOTS: dict[str, Slot] = {
-    BRIDGE: Slot(BRIDGE, "DEMO", ADAPTER, "Terminal 1 · demo · HFM's prices"),
-    BRIDGE_2: Slot(BRIDGE_2, "DEMO", ADAPTER_2, "Terminal 2 · demo"),
+    # S125: terminal 1 holds Robot B's own Exness demo now, not an HFM one.
+    BRIDGE_EXNESS_1: Slot(
+        BRIDGE_EXNESS_1,
+        "DEMO",
+        ADAPTER_EXNESS_1,
+        "Terminal 1 · Exness demo (Robot B)",
+        frozenset({"EXNESS"}),
+    ),
+    # S125: terminal 2 holds Robot A's own Exness demo now, not an HFM one.
+    BRIDGE_EXNESS_2: Slot(
+        BRIDGE_EXNESS_2,
+        "DEMO",
+        ADAPTER_EXNESS_2,
+        "Terminal 2 · Exness demo (Robot A)",
+        frozenset({"EXNESS"}),
+    ),
     BRIDGE_REAL: Slot(
         BRIDGE_REAL, "REAL", None, "Terminal 3 · real · read-only", frozenset({"HFM", "EXNESS"})
     ),
+    # The HFM demos the robots had before S125, on the same terminals: kept for the connections
+    # saved on them. A terminal set up for its Exness demo no longer reports them.
+    BRIDGE: Slot(BRIDGE, "DEMO", ADAPTER, "Terminal 1 · HFM demo (before the move to Exness)"),
+    BRIDGE_2: Slot(BRIDGE_2, "DEMO", ADAPTER_2, "Terminal 2 · HFM demo (before the move)"),
     BRIDGE_EXNESS: Slot(
         BRIDGE_EXNESS,
         "DEMO",

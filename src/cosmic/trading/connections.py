@@ -60,8 +60,8 @@ from cosmic.db.schema_trading import (
 from cosmic.notify.alerts import Alert
 from cosmic.ops.incidents import Category, raise_incident, resolve_by_key
 from cosmic.trading.brokers.mt5_bridge import (
-    BRIDGE_EXNESS,
     CONNECTION_COMMANDS,
+    EXNESS_DEMOS,
     LOGIN_VERSION,
     SLOTS,
     Slot,
@@ -422,6 +422,7 @@ async def free_slots(
         for s in SLOTS.values()
         if s.kind == declared_type
         and s.name not in taken
+        and s.brokers  # a retired terminal (S125: the robots' HFM demos) takes no account
         and (broker is None or broker in s.brokers)
     ]
 
@@ -454,20 +455,20 @@ async def choose_slot(
     otherwise a refusal that says what is in the way."""
     free = {s.name: s for s in await free_slots(conn, declared_type, broker)}
     here = await _signed_in_to(conn, fingerprint, now, declared_type)
-    exness_demo = SLOTS.get(BRIDGE_EXNESS)
     if (
         broker == "EXNESS"
         and declared_type == "DEMO"
-        and exness_demo is not None
-        and (here is None or here.slot.name != exness_demo.name)
+        and (here is None or here.slot.name not in EXNESS_DEMOS)
     ):
-        # S119: the Exness demo bridge reports only its own demo, once it is set up for it on
+        # S119: an Exness demo bridge reports only its own demo, once it is set up for it on
         # the bridge computer; until then the demo is seen, if at all, by the real account's
-        # read-only bridge, which never takes it.
+        # read-only bridge, which never takes it. S125: two such bridges, terminal 3's (the
+        # owner's demo, to test the portal) and terminal 2's (Robot A's own demo).
+        places = " or ".join(SLOTS[n].label for n in sorted(EXNESS_DEMOS, reverse=True))
         raise ConflictError(
-            f"Your Exness demo goes on {exness_demo.label}, and its bridge is not reporting "
-            "this account yet: sign the demo in on terminal 3 on the bridge computer's screen "
-            "first; its demo bridge is then set up for it. Nothing was saved."
+            f"An Exness demo goes on {places}, and no demo bridge reports this account yet: "
+            "sign the demo in on its terminal on the bridge computer's screen first; its demo "
+            "bridge is then set up for it. Nothing was saved."
         )
     if here is not None:
         reported = here.account.get("trade_mode")

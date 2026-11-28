@@ -1440,3 +1440,78 @@ async def test_the_owners_exness_demo_may_trade_its_real_account_never_and_block
             await asyncio.to_thread(downgrade, settings, "0039_exness_read_only", name)
     finally:
         await bootstrap.drop_database(settings, name)
+
+
+async def test_both_robots_exness_demos_and_robot_bs_start_and_block_downgrade(
+    settings: Settings,
+) -> None:
+    """0041 (S125, ADR-046): a SANDBOX account may use the robots' own Exness demo adapters
+    (terminal 1's for Robot B, terminal 2's for Robot A), never a LIVE one; the owner's START
+    when ready may be Robot B's too, one waiting per robot; the downgrade refuses while either
+    is saved, and runs once they are gone."""
+    name = f"cosmic_migr_{secrets.token_hex(3)}"
+    await bootstrap.bootstrap(settings, name)
+    try:
+        await asyncio.to_thread(upgrade, settings, "head", name)
+        conn = await _superuser(settings, name)
+        try:
+            venue = uuid.uuid4()
+            await conn.execute(
+                "INSERT INTO venues (id, key, name, kind, timezone, session, created_at) "
+                "VALUES ($1, 'EXNESS', 'Exness', 'BROKER', 'UTC', 'weekdays', now())",
+                venue,
+            )
+            robot_b, robot_a = uuid.uuid4(), uuid.uuid4()
+            await conn.execute(SANDBOX_ROW, robot_b, "exness-demo-1", venue, "exness_mt5_demo_1")
+            await conn.execute(SANDBOX_ROW, robot_a, "exness-demo-2", venue, "exness_mt5_demo_2")
+            with pytest.raises(asyncpg.CheckViolationError):
+                await conn.execute(
+                    SANDBOX_ROW.replace("'SANDBOX'", "'LIVE'"),
+                    uuid.uuid4(),
+                    "exness-live",
+                    venue,
+                    "exness_mt5_demo_1",
+                )
+            with pytest.raises(asyncpg.CheckViolationError):
+                await conn.execute(SANDBOX_ROW, uuid.uuid4(), "x-demo", venue, "exness_mt5_demo_3")
+            owner = uuid.uuid4()
+            await conn.execute(
+                "INSERT INTO users (id, username, display_name, password_hash, roles, "
+                "password_changed_at, created_at, updated_at) VALUES ($1, 'owner', 'o', 'x', "
+                "ARRAY['OWNER'], now(), now(), now())",
+                owner,
+            )
+            row = (
+                "INSERT INTO robot_starts (id, robot, owner_id, armed_at, armed_by, expires_at, "
+                "terms) VALUES ($1, $2, $3, now(), 'user:o', now() + interval '3 days', '{}')"
+            )
+            start_b = uuid.uuid4()
+            await conn.execute(row, start_b, "ROBOT_B", owner)
+            await conn.execute(row, uuid.uuid4(), "ROBOT_A", owner)  # one waiting per robot
+            with pytest.raises(asyncpg.UniqueViolationError):
+                await conn.execute(row, uuid.uuid4(), "ROBOT_B", owner)
+            with pytest.raises(asyncpg.CheckViolationError):
+                await conn.execute(row, uuid.uuid4(), "ROBOT_C", owner)
+        finally:
+            await conn.close()
+        with pytest.raises(Exception, match="0041 is not undone"):
+            await asyncio.to_thread(downgrade, settings, "0040_exness_demo", name)
+        conn = await _superuser(settings, name)
+        try:
+            await conn.execute(
+                "DELETE FROM accounts WHERE broker_adapter IN "
+                "('exness_mt5_demo_1', 'exness_mt5_demo_2')"
+            )
+        finally:
+            await conn.close()
+        with pytest.raises(Exception, match="a START when ready of Robot B is saved"):
+            await asyncio.to_thread(downgrade, settings, "0040_exness_demo", name)
+        conn = await _superuser(settings, name)
+        try:
+            await conn.execute("DELETE FROM robot_starts WHERE robot = 'ROBOT_B'")
+        finally:
+            await conn.close()
+        await asyncio.to_thread(downgrade, settings, "0040_exness_demo", name)
+        await asyncio.to_thread(upgrade, settings, "head", name)
+    finally:
+        await bootstrap.drop_database(settings, name)

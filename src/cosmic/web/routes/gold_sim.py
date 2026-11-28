@@ -859,16 +859,12 @@ async def gold_test_start(request: Request) -> Response:
     principal, _ = await _owner(request)
     now = st.clock.now()
     async with st.db.transaction() as conn:
-        alias = await conn.scalar(
-            select(accounts.c.alias).where(
-                accounts.c.broker_adapter == mandates.GOLD_DAILY_ADAPTER,
-                accounts.c.kind == "SANDBOX",
-                accounts.c.status == "ACTIVE",
-            )
-        )
-        if alias is None:
-            raise ConflictError("the second HFM demo account is not open yet")
-        account = await get_account(conn, alias=alias)
+        spec = robot_setup.robot_a()  # S125: its own Exness demo on terminal 2
+        found = await robot_setup.own_account(conn, spec)
+        if found is None:
+            raise ConflictError(f"Robot A's own {spec.broker} demo account is not open yet")
+        account = await get_account(conn, account_id=found)
+        alias = account.alias
         await trend_test.own_limits(
             conn, principal=principal, alias=alias, now=now, settings=st.settings
         )
@@ -905,6 +901,40 @@ async def gold_test_disarm(request: Request) -> Response:
     async with st.db.transaction() as conn:
         await robot_setup.cancel(conn, actor=principal.actor, now=now, why="cancelled by you")
     return RedirectResponse("/gold/sim", status_code=303)
+
+
+@router.post("/gold/robot-b/arm", include_in_schema=False)
+async def gold_robot_b_arm(request: Request) -> Response:
+    """START when ready for Robot B (S125, ADR-046): the owner approves, with their code, that
+    Robot B starts the moment its own Exness demo on terminal 1 is ready (its safety check
+    passed and its account opened by itself), with the terms shown: 100 USD, at most 2 a trade,
+    6 a day, a stop after 20 lost; learning mode on the demo. Used once; the owner may cancel
+    it; it lapses after three days. Robot A's account is never touched."""
+    st = state(request)
+    principal, _ = await _owner(request)
+    now = st.clock.now()
+    async with st.db.transaction() as conn:
+        await robot_setup.arm(
+            conn, principal=principal, now=now, spec=robot_setup.spec_of(robot_setup.ROBOT_B.key)
+        )
+    return RedirectResponse("/gold/sim?armed=robot-b#robot-b-h", status_code=303)
+
+
+@router.post("/gold/robot-b/disarm", include_in_schema=False)
+async def gold_robot_b_disarm(request: Request) -> Response:
+    """The owner takes Robot B's START when ready back. No code: it only takes authority away."""
+    st = state(request)
+    principal, _ = await authorize_form(request, Capability.MANAGE_APPROVED_POSITION)
+    now = st.clock.now()
+    async with st.db.transaction() as conn:
+        await robot_setup.cancel(
+            conn,
+            actor=principal.actor,
+            now=now,
+            why="cancelled by you",
+            spec=robot_setup.spec_of(robot_setup.ROBOT_B.key),
+        )
+    return RedirectResponse("/gold/sim#robot-b-h", status_code=303)
 
 
 @router.post("/gold/test/off", include_in_schema=False)

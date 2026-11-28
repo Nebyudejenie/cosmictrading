@@ -246,9 +246,11 @@ async def test_start_when_ready_is_one_lapses_can_be_cancelled_and_is_refused_fo
         # (an owner who can no longer sign in is told nothing: no owner is active to tell)
 
 
-async def test_robot_a_cannot_be_granted_from_an_approval_in_advance_of_another_rule(
+async def test_only_a_robot_is_granted_from_an_approval_in_advance(
     settings: Settings, db: Database, tmp_path: Path
 ) -> None:
+    """Robot A, and since S125 Robot B (its own Exness demo sets itself up too); never another
+    rule (here the gold reading)."""
     h, _, emu1, emu2, _ = await _two_demos(settings, db)
     async with bridges_running(db, h.env.clock, {BRIDGE: emu1, BRIDGE_2: emu2}, tmp_path):
         await open_account(h)
@@ -258,14 +260,14 @@ async def test_robot_a_cannot_be_granted_from_an_approval_in_advance_of_another_
             care="NORMAL",
             mode="AUTO",
             instruments=("CFD:XAU/USD@HFM",),
-            strategy_key=mandates.GOLD_M1,
+            strategy_key=mandates.GOLD_READING,
             timeframe=mandates.HOURLY,
             days=mandates.UNTIL_STOPPED_DAYS,
             risk_pct=D(2),
             open_positions=1,
         )
         async with db.transaction() as conn:
-            with pytest.raises(ConflictError, match="only Robot A is started"):
+            with pytest.raises(ConflictError, match="only a robot is started"):
                 await mandates.grant_approved_in_advance(
                     conn,
                     owner=h.env.owner.user_id,

@@ -3337,3 +3337,33 @@ The owner asked to trade their real account from the dashboard now. That stays l
 - **Tests:**
   - `tests/trading/test_robot_learning.py` (5).
   - The owners' band tests (`test_gold_m1.py`, `test_gold_trend_test.py`) run with learning mode off.
+
+## S125 — Both robots on their own Exness demos; gold's market data from Exness (2026-11-28, ADR-046)
+
+- **The directive:** "permanently migrate both Robot A and Robot B to Exness". The owner signs terminals 1 and 2 in to an Exness demo of each robot's own. Everything else is ready first, for a Monday release once every check passes, so that their connection is the only dependency left.
+- **Terminals:**
+  - Terminal 1: Robot B, bridge `exness-demo-1`, adapter `exness_mt5_demo_1`, account `exness-demo-1`.
+  - Terminal 2: Robot A, bridge `exness-demo-2`, adapter `exness_mt5_demo_2`, account `exness-demo-2`.
+  - Each bridge is bound to its demo (bridge 17, `only_account`). Each terminal's token syncs as either of its own two bridges. Migration 0041 adds the two adapters and Robot B's START when ready.
+- **Market data (`hfm_candles.FEED = EXNESS`):**
+  - Exness's gold and candles come from one bridge at a time, terminal 1's first (`mt5_bridge.feeds_market`, `market_bridge`).
+  - The history is paged from that bridge. Exness's server clock is UTC; gold's trading week stays New York + 7 hours (`week_clock`).
+  - The lab's deep paging is off.
+  - Exness gold's signal series is its own candles.
+- **The robots:**
+  - Each finds its home from its account (`gold.home`): broker, gold, the terminal it is priced at, and the terminal its orders go to.
+  - Robot B: `hfm_demo.robot_b_terms`, `start_robot_b`. Robot A: `trend_test`.
+  - Both set themselves up (`robot_setup`: one spec per robot, `robots()`) and start with the owner's START when ready (`/gold/robot-b/arm`; Robot A's as before).
+  - The move: once a robot's own Exness account is open, its run on its HFM demo ends and that HFM account is DISABLED (`accounts.disable`). This happens only while nothing of the robot is open there.
+- **Pages and reports:**
+  - The home page's robot card shows each robot's own gold and terminal. Its HFM sections are hidden once the HFM account is disabled.
+  - The gold page has Robot A's section (its broker and learning card) and a Robot B section with its START when ready.
+  - The daily report names each robot's demo, and the robots' names follow their demos.
+- **Tests:**
+  - `tests/trading/test_robots_on_exness.py` (6, marked `exness_market`, the product's own setting).
+  - The 0041 migration test.
+  - The earlier HFM tests run with HFM's market data (`tests/conftest.py`).
+- **On the bridge computer, after the owner's sign-in** (outside the repo, `~/.cache/cosmic-checks/exness-move/`):
+  - `fp-task.ps1 -Terminal N` reads the demo's fingerprint.
+  - `rebind.ps1 -Terminal N -BridgeHash …` installs bridge 17, renames the bridge and binds it. Everything replaced is backed up.
+  - `undo-rebind.ps1 -Terminal N` restores the earlier setup.

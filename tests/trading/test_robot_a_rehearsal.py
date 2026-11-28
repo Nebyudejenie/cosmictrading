@@ -166,7 +166,7 @@ async def test_robot_a_trades_its_100_usd_demo_under_productions_own_limits(
         # The market opens: the worker's step checks terminal 2, opens its account, starts
         # Robot A, and has the account reconciled at once (S112).
         await next_report(emu2)
-        assert await gold_jobs.setup_now(h.ctx) == "started"
+        assert await gold_jobs.setup_now(h.ctx) == ["started"]  # one result per robot
         async with db.connect() as conn:
             acct = (
                 await conn.execute(select(accounts).where(accounts.c.alias == robot_setup.ALIAS))

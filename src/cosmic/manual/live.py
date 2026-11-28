@@ -317,7 +317,7 @@ def clock_ok(
     except (TypeError, ValueError):
         return False
     if broker is None or broker.published_clock:
-        return abs(offset - hfm_candles.server_offset_ms(now)) <= CLOCK_TOLERANCE_MS
+        return abs(offset - hfm_candles.hfm_server_offset_ms(now)) <= CLOCK_TOLERANCE_MS
     return confirmed is True and offset % 900_000 == 0 and abs(offset) <= 14 * 3_600_000
 
 
@@ -646,20 +646,26 @@ class Preview:
 
 
 async def demo_contract(conn: AsyncConnection, now: datetime) -> Preview:
-    from cosmic.trading.brokers.mt5_bridge import BRIDGE
+    """The gold contract of the demo whose prices are the market data now (S125: an Exness
+    demo; HFM's terminal 1 before), for the page's preview."""
+    from cosmic.trading.brokers.mt5_bridge import BRIDGES, market_bridge, market_symbol
 
+    name = await market_bridge(conn, now)
+    spec = BRIDGES.get(name)
+    symbol = market_symbol(spec) if spec is not None else SYMBOL
     row = (
         await conn.execute(
             select(bridge_state.c.received_at, bridge_state.c.snapshot).where(
-                bridge_state.c.bridge == BRIDGE
+                bridge_state.c.bridge == name
             )
         )
     ).first()
     snap: dict[str, Any] = (row.snapshot or {}) if row is not None else {}
-    leverage: Any = (snap.get("account") or {}).get("leverage")
+    account: dict[str, Any] = snap.get("account") or {}
+    leverage: Any = account.get("leverage")
     return Preview(
-        spec_of((snap.get("symbols") or {}).get(SYMBOL)),
-        _quote(snap, now),
+        spec_of((snap.get("symbols") or {}).get(symbol)),
+        _quote(snap, now, broker_of(account.get("company"))),
         int(leverage) if leverage else None,
         _deals(list(snap.get("deals") or []), None),
         row.received_at if row is not None else None,

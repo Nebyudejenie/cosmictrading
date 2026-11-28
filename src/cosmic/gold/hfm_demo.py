@@ -44,13 +44,17 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import Actor
+from cosmic.core.config import Settings
 from cosmic.core.ids import uuid7
 from cosmic.core.money import ZERO
 from cosmic.db.engine import Database
-from cosmic.db.schema_execution import trade_intents
+from cosmic.db.schema_execution import trade_intents, trading_mandates
 from cosmic.db.schema_gold import gold_hfm_decisions, gold_hfm_selftests
 from cosmic.db.schema_trading import bridge_fast, bridge_state
 from cosmic.gold import analysis, controls, learning, predictions, probability, second_opinion, sim
+from cosmic.gold.home import Home
+from cosmic.gold.home import of as home_of
+from cosmic.identity.service import Principal
 from cosmic.market import data as md
 from cosmic.market import hfm_candles
 from cosmic.notify.outbox import notify_owners
@@ -68,6 +72,8 @@ from cosmic.trading.proposals import Candidate, create_candidate, entry_availabl
 
 ACTOR = Actor.worker("gold_trader")
 GOLD = "CFD:XAU/USD@HFM"
+# An HFM demo's home (before S125): HFM's gold at terminal 1's price, through terminal 1.
+HFM_HOME = Home("HFM", GOLD, "XAUUSD", "hfm-demo", "hfm-demo", "hfm_mt5_bridge", "HFM demo")
 MARKUP = Decimal("0.001")  # a buy is a marketable limit at the ask + 0.1 %, immediate or cancel
 BAND = Decimal("0.005")
 TTL = timedelta(minutes=5)  # an asked trade lapses, as in the simulation
@@ -129,6 +135,87 @@ def size(
         f"risk level: HFM's smallest gold trade ({lot.normalize():f} ounce = 0.01 lot) would lose "
         f"about {smallest:,.2f} at its stop, more than the {max_loss:,.2f} you allow{of}.{fits}"
     )
+
+
+# Robot B's START on its own demo (S125, ADR-046): its terms as they were on its HFM demo (the
+# owner's 100 USD rules of 2026-11-10: 2 a trade, 6 a day; 20 in all), on its own broker's gold.
+ROBOT_B_AMOUNT = Decimal(100)
+ROBOT_B_RISK_PCT = Decimal(2)
+ROBOT_B_DAILY_LOSS = Decimal(6)
+ROBOT_B_TOTAL_LOSS = Decimal(20)
+ROBOT_B_OPEN = 2
+
+
+def robot_b_terms(alias: str, gold: str = GOLD) -> mandates.MandateTerms:
+    """What START grants Robot B on its own demo account."""
+    return mandates.terms_from_money(
+        account_alias=alias,
+        money=ROBOT_B_AMOUNT,
+        care="NORMAL",
+        mode="AUTO",
+        instruments=(gold,),
+        strategy_key=mandates.GOLD_M1,
+        timeframe=mandates.HOURLY,  # the 1-minute rule's mandate keeps the "1h" label
+        days=mandates.UNTIL_STOPPED_DAYS,
+        risk_pct=ROBOT_B_RISK_PCT,
+        open_positions=ROBOT_B_OPEN,
+        daily_loss=ROBOT_B_DAILY_LOSS,
+        total_loss=ROBOT_B_TOTAL_LOSS,
+    )
+
+
+async def start_robot_b(
+    conn: AsyncConnection,
+    *,
+    account: Account,
+    now: datetime,
+    settings: Settings,
+    principal: Principal | None = None,
+    owner: uuid.UUID | None = None,
+    actor: Actor | None = None,
+) -> uuid.UUID:
+    """START Robot B on its own demo account (S125): its mandate (with the owner's code now, or
+    from their approval in advance: ``owner`` and ``actor``) and its rules beside it (a stop for
+    the day after three losses in a row, in learning mode; a 1:2 target). Robot A's account is
+    never touched."""
+    running = await conn.scalar(
+        select(trading_mandates.c.id).where(
+            trading_mandates.c.account_id == account.id,
+            trading_mandates.c.status == "ACTIVE",
+        )
+    )
+    terms = robot_b_terms(account.alias, home_of(account).gold)
+    if principal is not None:
+        granted = await mandates.grant(
+            conn,
+            principal=principal,
+            terms=terms,
+            now=now,
+            settings=settings,
+            replace=running is not None,
+        )
+        by = principal.actor
+    else:
+        assert owner is not None and actor is not None
+        granted = await mandates.grant_approved_in_advance(
+            conn,
+            owner=owner,
+            actor=actor,
+            terms=terms,
+            now=now,
+            settings=settings,
+            replace=running is not None,
+        )
+        by = actor
+    await controls.create(
+        conn,
+        controls.Controls(
+            granted, pause_after_losses=sim.PAUSE_AFTER_LOSSES, take_profit_r=Decimal(2)
+        ),
+        now=now,
+        actor=by,
+    )
+    return granted
 
 
 async def gold_mandates(conn: AsyncConnection, now: datetime) -> list[mandates.Mandate]:
@@ -225,7 +312,9 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
     )
     if done is not None:
         return ""
-    price = await sim.price_now(conn, now)
+    account = await get_account(conn, account_id=m.account_id)
+    home = home_of(account)  # S125: its own broker's gold and terminal (Robot B: Exness, T1)
+    price = await sim.price_now(conn, now, bridge=home.prices, symbol=home.symbol)
     reasons = list(reading.reasons)
     action, ounces, intent_id = "WAIT", None, None
     decision, stop_distance = reading.decision, reading.stop_distance
@@ -234,8 +323,7 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
             gold_hfm_selftests.c.mandate_id == m.id, gold_hfm_selftests.c.finished_at.is_(None)
         )
     )
-    account = await get_account(conn, account_id=m.account_id)
-    inst = await md.instrument_by_key(conn, GOLD)
+    inst = await md.instrument_by_key(conn, home.gold)
 
     async def record() -> str:
         await conn.execute(
@@ -257,7 +345,7 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         return f"{m.id}:{action}"
 
     if price is None or inst.tick_size is None:
-        reasons.append("WAIT — no current HFM price")
+        reasons.append(f"WAIT — no current {home.broker} price")
         return await record()
     if testing is not None:
         reasons.append("WAIT — the HFM demo self-test is running; trading starts after it")
@@ -289,6 +377,7 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
             [e for e, _ in against],
             reading,
             long=long,
+            home=home,
         )
         intent_id, why = await _propose(conn, m, candidate, now)
         action = "EXIT" if why is None else "REFUSED"
@@ -326,6 +415,7 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
                     await sim.reading_now(conn, now) if m1_rule else reading,
                     long=long,
                     why=ctl.status_reason,
+                    home=home,
                 )
                 intent_id, refused = await _propose(conn, m, candidate, now)
                 action = "EXIT" if refused is None else "REFUSED"
@@ -350,7 +440,7 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
             return await record()
     if m1_rule:
         decision, action, ounces, intent_id = await _decide_m1(
-            conn, m, account, inst, price, now, held, in_flight, res, reasons
+            conn, m, account, inst, price, now, held, in_flight, res, reasons, home
         )
         return await record()
     if reading.decision == analysis.WAIT:
@@ -508,9 +598,12 @@ async def _decide_m1(
     in_flight: bool,
     res: controls.Results | None,
     reasons: list[str],
+    home: Home | None = None,
 ) -> tuple[str, str, Decimal | None, uuid.UUID | None]:
     """The 1-minute rule at this candle: (decision, action, ounces, intent). Every reason is
-    appended to ``reasons``, in the owner's words."""
+    appended to ``reasons``, in the owner's words. ``home``: its demo's broker and terminal
+    (S125: Robot B's own Exness demo on terminal 1)."""
+    home = home or HFM_HOME
     model = probability.MODEL
     pred = await predictions.ensure(conn, now, model)
     if pred.p_buy is None or pred.p_sell is None:
@@ -539,10 +632,10 @@ async def _decide_m1(
     _, policy = await active_policy(conn)
     if short and not policy.shorts_allowed(inst.venue_key, inst.asset_class):
         return no(NO_SHORTS)
-    version = await _bridge_version(conn)
+    version = await _bridge_version(conn, home.own)
     if version < ATTACHED_TP_VERSION:
         return no(NO_TP_BRIDGE.format(need=ATTACHED_TP_VERSION, version=version))
-    slow = await fast_path_problem(conn, now, version)
+    slow = await fast_path_problem(conn, now, version, home.own)
     if slow is not None:  # before any approval is used: the owner's approval keeps waiting
         return no(TOO_SLOW.format(why=slow))
     if in_flight:
@@ -615,7 +708,7 @@ async def _decide_m1(
             )
     practice = band == probability.REJECT and not learn
     candidate = _m1_entry(
-        account, price, found, qty, eco, pred, model, practice=practice, learning=learn
+        account, price, found, qty, eco, pred, model, practice=practice, learning=learn, home=home
     )
     extra = {
         "rule": mandates.GOLD_M1,
@@ -635,7 +728,9 @@ async def _decide_m1(
     # quote now, so the checks judge the trade by the price it was decided on. (Production,
     # 2026-11-12 13:04 UTC: the owner's approved practice sell was refused, "R10: mid 3936.20
     # outside approved band 3935.57–3936.17", by a stored price 0.36 from the decision's.)
-    await hfm_candles.record_quote(conn, now, price.bid, price.ask, price.at)
+    await hfm_candles.record_quote(
+        conn, now, price.bid, price.ask, price.at, instrument=home.gold, source=home.source
+    )
     intent_id, refused = await _propose(conn, m, candidate, now, extra, approve=True)
     if ticket is not None:
         how = predictions.USED if refused is None else predictions.REFUSED
@@ -644,15 +739,16 @@ async def _decide_m1(
         f"{'LEARNING ' if learn else 'PRACTICE ' if practice else ''}"
         f"{'SELL (short)' if short else 'BUY'} "
         f"{qty.normalize():f} ounce at {'least' if short else 'most'} {found.limit}, stop-loss "
-        f"{found.stop}, take-profit {found.take_profit}, both held by HFM; probability {p:.1%} "
+        f"{found.stop}, take-profit {found.take_profit}, both held by {home.broker}; probability "
+        f"{p:.1%} "
         f"that the take-profit comes first ({1 - p:.1%} the stop-loss); at most {eco.max_loss} "
         f"to lose, {eco.net_at_target} to win (risk to reward 1:{eco.reward_to_risk.normalize():f}"
         f"); such a trade's average result {eco.expected:+.2f}: "
         + (
             f"refused: {refused}"
             if refused is not None
-            else "sent to HFM's demo by learning mode (your choice of 2026-11-28: every setup "
-            "on the demo, by itself)"
+            else f"sent to {home.broker}'s demo by learning mode (your choice of 2026-11-28: "
+            "every setup on the demo, by itself)"
             if learn
             else "sent to HFM's demo under the approval you gave in advance"
             if ticket is not None
@@ -673,9 +769,12 @@ def _m1_entry(
     *,
     practice: bool,
     learning: bool = False,
+    home: Home | None = None,
 ) -> Candidate:
     """The 1-minute rule's entry: now within 0.10 of the price or not at all, its stop-loss and
-    take-profit held by HFM with the position."""
+    take-profit held by the demo's broker with the position."""
+    home = home or HFM_HOME
+    b = home.broker
     short = lv.side == analysis.SELL
     verb = "sell (open a short of)" if short else "buy"
     odds = (
@@ -696,7 +795,7 @@ def _m1_entry(
     return Candidate.model_validate(
         {
             "account_alias": account.alias,
-            "instrument_key": GOLD,
+            "instrument_key": home.gold,
             "side": lv.side,
             "effect": "OPEN",
             "quantity": qty,
@@ -711,17 +810,17 @@ def _m1_entry(
                 f"15- and 5-minute trends are {pred.features.get('m15')} and "
                 f"{pred.features.get('m5')} and the 1-minute momentum turned with them. Model "
                 f"{model.version}, measured on HFM's own candles: {model.evidence}. Stop-loss "
-                f"{lv.stop} and take-profit {lv.take_profit}, both held by HFM; {numbers}."
+                f"{lv.stop} and take-profit {lv.take_profit}, both held by {b}; {numbers}."
             )[:4000],
             "plain_summary": (
-                f"HFM demo: {verb} {qty.normalize():f} ounce of gold. {label}stop-loss "
+                f"{home.word}: {verb} {qty.normalize():f} ounce of gold. {label}stop-loss "
                 f"{lv.stop}, take-profit {lv.take_profit}; {numbers}."
             )[:600],
             "evidence": [
                 {
                     "kind": "QUOTE",
                     "ref": f"quote:{GOLD}",
-                    "summary": f"HFM bid {price.bid} / ask {price.ask}",
+                    "summary": f"{b} bid {price.bid} / ask {price.ask}",
                     "source_ts": price.at,
                 },
                 {
@@ -734,22 +833,22 @@ def _m1_entry(
             "counterarguments": [
                 f"At {eco.probability:.1%} the take-profit comes first less often than the "
                 f"{model.break_even:.1%} a 1:2 trade needs: on average such a trade loses.",
-                "HFM's spread is about a sixth of this trade's whole risk.",
+                f"{b}'s spread is part of this trade's whole risk (HFM's, about a sixth).",
             ],
             "red_team": (
                 "A 1-minute trade is decided by noise as much as by trend; gold can jump past "
-                "the stop on news or at the weekend opening, and HFM then closes at the next "
+                f"the stop on news or at the weekend opening, and {b} then closes at the next "
                 "price, which loses more than planned."
             ),
             "scenarios": [
                 {
                     "name": "Target",
-                    "description": f"Gold reaches {lv.take_profit}: HFM closes it there.",
+                    "description": f"Gold reaches {lv.take_profit}: {b} closes it there.",
                 },
-                {"name": "Stop", "description": f"Gold reaches {lv.stop}: HFM closes it there."},
+                {"name": "Stop", "description": f"Gold reaches {lv.stop}: {b} closes it there."},
             ],
             "invalidation": [
-                f"HFM's {'ask at or above' if short else 'bid at or below'} {lv.stop}"
+                f"{b}'s {'ask at or above' if short else 'bid at or below'} {lv.stop}"
             ],
             "entry_conditions": (
                 f"Limit sell at or above {lv.limit} (the bid − {model.slippage}), now or never"
@@ -876,6 +975,7 @@ def _exit(
     *,
     long: bool = True,
     why: str | None = None,
+    home: Home | None = None,
 ) -> Candidate:
     """The rule's exit: a sell at the bid − 0.1 % at least for a long, a buy at the ask + 0.1 %
     at most for a short (S66); immediate or cancel, the stop on until HFM has closed it.
@@ -889,7 +989,7 @@ def _exit(
     return Candidate.model_validate(
         {
             "account_alias": account.alias,
-            "instrument_key": GOLD,
+            "instrument_key": (home or HFM_HOME).gold,
             "side": "SELL" if long else "BUY",
             "effect": "CLOSE",
             "quantity": qty,
@@ -934,7 +1034,9 @@ def _exit(
     )
 
 
-async def fast_path_problem(conn: AsyncConnection, now: datetime, version: int) -> str | None:
+async def fast_path_problem(
+    conn: AsyncConnection, now: datetime, version: int, bridge: str = sim.BRIDGE
+) -> str | None:
     """Why an order could not leave for HFM within a second now (S87), in the owner's words;
     None when the fast path is up: bridge 8, its fast lane heard from within ``FAST_UP``, and
     the round trip it measures no longer than ``FAST_RTT_MS``."""
@@ -946,7 +1048,7 @@ async def fast_path_problem(conn: AsyncConnection, now: datetime, version: int) 
     row = (
         await conn.execute(
             select(bridge_fast.c.received_at, bridge_fast.c.info).where(
-                bridge_fast.c.bridge == sim.BRIDGE
+                bridge_fast.c.bridge == bridge
             )
         )
     ).first()
@@ -961,8 +1063,6 @@ async def fast_path_problem(conn: AsyncConnection, now: datetime, version: int) 
     return None
 
 
-async def _bridge_version(conn: AsyncConnection) -> int:
-    snap = await conn.scalar(
-        select(bridge_state.c.snapshot).where(bridge_state.c.bridge == sim.BRIDGE)
-    )
+async def _bridge_version(conn: AsyncConnection, bridge: str = sim.BRIDGE) -> int:
+    snap = await conn.scalar(select(bridge_state.c.snapshot).where(bridge_state.c.bridge == bridge))
     return bridge_version(snap or {})

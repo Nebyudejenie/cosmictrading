@@ -722,14 +722,17 @@ async def test_the_signed_in_demo_behind_bridge_6_is_verified_from_its_own_repor
             ra = await connections.robot_account(conn, "DEMO_ROBOT", clock.now())
         assert (
             ra is not None
-            and ra.problem == "no HFM account is opened on Terminal 1 · demo · HFM's prices yet"
+            and ra.problem
+            == "no HFM account is opened on Terminal 1 · HFM demo (before the move to Exness) yet"
         )
         async with db.connect() as conn:
             assert await conn.scalar(select(text("count(*)")).select_from(bridge_commands)) == 0
         other = await _add(db, h, settings, login=99999999, password="another-1", slot=BRIDGE_2)
         async with db.transaction() as conn:
             c = await connections.get(conn, other)
-            with pytest.raises(ConflictError, match="Terminal 2 · demo has never reported"):
+            with pytest.raises(
+                ConflictError, match=r"Terminal 2 · HFM demo \(before the move\) has never reported"
+            ):
                 await connections.start_test(conn, c, actor=OWNER, now=clock.now())
 
 

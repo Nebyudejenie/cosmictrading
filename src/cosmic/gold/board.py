@@ -23,6 +23,7 @@ from cosmic.gold import (
     hfm_costs,
     hfm_demo,
     hfm_selftest,
+    learning,
     probability,
     robot_setup,
     sim,
@@ -30,6 +31,7 @@ from cosmic.gold import (
     trend_sim,
     trend_test,
 )
+from cosmic.gold.home import of as home_of
 from cosmic.market import data as md
 from cosmic.trading import mandates
 from cosmic.trading.accounts import get_account
@@ -342,33 +344,30 @@ class TestTrader:
     step: Decimal | None  # the account's smallest gold trade, in ounces (from its own terminal)
     risk_now: Decimal | None = None  # that trade's loss at the rule's stop now, its allowance in
     setup: robot_setup.Setup | None = None  # its demo's setup by itself (S111)
+    learning: learning.Card | None = None  # S124: its learning card on the demo
+    broker: str = "HFM"  # S125: its own demo's broker
 
 
 async def test_trader(conn: AsyncConnection, now: datetime) -> TestTrader:
+    """Robot A on its own demo (S125: its Exness demo on terminal 2, ``robot_setup.robot_a``)."""
+    spec = robot_setup.robot_a()
     reading = await trend_test.reading_now(conn, now, sell=True)
-    acct = (
-        await conn.execute(
-            select(accounts.c.id).where(
-                accounts.c.broker_adapter == ADAPTER_2,
-                accounts.c.kind == "SANDBOX",
-                accounts.c.status == "ACTIVE",
-            )
-        )
-    ).first()
-    account = None if acct is None else await get_account(conn, account_id=acct.id)
-    found = await trend_test.test_mandates(conn, now)
+    acct_id = await robot_setup.own_account(conn, spec)
+    account = None if acct_id is None else await get_account(conn, account_id=acct_id)
+    found = await robot_setup.running(conn, now, spec)
     m = found[0] if found else None
     decisions: list[Any] = []
     held = 0
     step = None
-    if account is not None:
-        step = trend_test.ounce_step(await hfm_selftest._report(conn, account.id))
+    home = home_of(account) if account is not None else None
+    if account is not None and home is not None:
+        step = trend_test.ounce_step(await hfm_selftest._report(conn, account.id), home.symbol)
     risk_now = None
     if step is not None and reading.atr is not None:
         risk_now = (
             step * (trend_buy.STOP_ATR * Decimal(str(reading.atr)) + trend_test.SLIPPAGE)
         ).quantize(CENT, ROUND_CEILING)
-    if m is not None and account is not None:
+    if m is not None and account is not None and home is not None:
         decisions = list(
             await conn.execute(
                 select(gold_hfm_decisions)
@@ -377,31 +376,63 @@ async def test_trader(conn: AsyncConnection, now: datetime) -> TestTrader:
                 .limit(20)
             )
         )
-        inst = await md.instrument_by_key(conn, hfm_demo.GOLD)
+        inst = await md.instrument_by_key(conn, home.gold)
         held = len(await hfm_demo._held_entries(conn, account, inst.id, {str(m.id)}))
     seen = await conn.scalar(
-        select(bridge_state.c.received_at).where(bridge_state.c.bridge == BRIDGE_2)
+        select(bridge_state.c.received_at).where(bridge_state.c.bridge == spec.bridge)
     )
-    setup = await robot_setup.status(conn, now)
+    setup = await robot_setup.status(conn, now, spec)
+    b = spec.broker
     if account is None:
-        status = (WAITING, f"Robot A's own HFM demo sets itself up: {setup.text}")
+        status = (WAITING, f"Robot A's own {b} demo sets itself up: {setup.text}")
     elif m is None:
-        status = (READY, "Robot A's own HFM demo is open; START Robot A below with your code")
+        status = (READY, f"Robot A's own {b} demo is open; START Robot A below with your code")
     elif seen is None or now - seen > BRIDGE_FRESH:
         status = (
             ATTENTION,
-            "the second HFM bridge is not reporting: no new trade; HFM holds the stop of an "
+            f"{spec.terminal}'s bridge is not reporting: no new trade; {b} holds the stop of an "
             "open one",
         )
     elif held:
-        status = (RUNNING, f"{held} trade open at HFM, its stop-loss and target held by HFM")
+        status = (RUNNING, f"{held} trade open at {b}, its stop-loss and target held by {b}")
     else:
         status = (
             WAITING,
             "waiting for the 4-hour and 1-hour trends to agree and the 15-minute momentum to "
             "turn with them, BUY or SELL; it decides once every 15 minutes",
         )
-    return TestTrader(account, m, reading, decisions, held, status, step, risk_now, setup)
+    return TestTrader(
+        account,
+        m,
+        reading,
+        decisions,
+        held,
+        status,
+        step,
+        risk_now,
+        setup,
+        await learning.card(conn, m) if m is not None and account is not None else None,
+        spec.broker,
+    )
+
+
+@dataclass
+class RobotBSetup:
+    """Robot B's own Exness demo setting itself up (S125), until it runs there."""
+
+    setup: robot_setup.Setup
+    running: bool
+
+
+async def robot_b_setup(conn: AsyncConnection, now: datetime) -> RobotBSetup | None:
+    """None while the market data is HFM's (Robot B then runs on its HFM demo as before)."""
+    specs = [s for s in robot_setup.robots() if s.key == robot_setup.ROBOT_B.key]
+    if not specs:
+        return None
+    spec = specs[0]
+    return RobotBSetup(
+        await robot_setup.status(conn, now, spec), bool(await robot_setup.running(conn, now, spec))
+    )
 
 
 @dataclass
@@ -422,6 +453,7 @@ class Board:
     hfm: HfmTrader | None = None  # HFM Demo mode, when it runs (S64)
     daily: DailyTrader | None = None  # the daily robot on the second HFM demo (S75)
     test: TestTrader | None = None  # the TEST robot on the second HFM demo (S98)
+    robot_b: RobotBSetup | None = None  # S125: Robot B's own Exness demo, setting itself up
     test_sim: trend_sim.Panel | None = None  # Robot A, the TEST robot, simulated (S102)
 
     @property
@@ -513,6 +545,7 @@ async def build(conn: AsyncConnection, now: datetime, amount: Decimal | None = N
     board.hfm = await hfm_trader(conn, now, why)
     board.daily = await daily_trader(conn, now)
     board.test = await test_trader(conn, now)
+    board.robot_b = await robot_b_setup(conn, now)
     board.test_sim = await trend_sim.panel(conn, now)
     rows = list(
         await conn.execute(

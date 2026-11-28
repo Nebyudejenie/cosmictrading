@@ -128,6 +128,16 @@ GOLD_HFM_RULES = (GOLD_READING, GOLD_M1)  # My Gold Auto-Trader on the HFM demo,
 # to GOLD_TREND_MAX_RISK a trade (the owner's choice of 2026-11-20). Automatic. Its mandate keeps
 # the "1h" label; it reads HFM's 15-minute and 1-hour candles.
 GOLD_TREND_BUY = "gold_trend_buy"
+# Robot A's demos (S125, the owner's choice of 2026-11-28, ADR-046): its own Exness demo on
+# terminal 2 now, its HFM demo there before; each the gold of its own broker.
+ROBOT_A_ADAPTERS = frozenset({"hfm_mt5_demo_2", "exness_mt5_demo_2"})
+ROBOT_A_GOLD = {"hfm_mt5_demo_2": "CFD:XAU/USD@HFM", "exness_mt5_demo_2": "CFD:XAU/USD@EXNESS"}
+# Robot B's demos (S125): its own Exness demo on terminal 1 now, its HFM demo there before.
+ROBOT_B_GOLD = {
+    "hfm_mt5_demo": "CFD:XAU/USD@HFM",
+    "hfm_mt5_demo_2": "CFD:XAU/USD@HFM",
+    "exness_mt5_demo_1": "CFD:XAU/USD@EXNESS",
+}
 # Which rule runs on which bars. The daily rules (addendum 5, 2026-10-24) are those the research
 # for a $100 gold account favoured; they are forward tests on simulated money, not proven edges
 # (ADR-031 addendum: real money needs a rule that EARNED it).
@@ -145,6 +155,8 @@ AUTO_SIGNAL_SERIES: dict[str, str] = {
     "CFD:BTC/USD@HFM": "SPOT:BTC/USDT@BINANCE",
     "CFD:XAU/USD@HFM": "SPOT:PAXG/USDT@BINANCE",
     "CFD:XAU/USD@HFM_CENT": "SPOT:PAXG/USDT@BINANCE",  # paper, HFM Cent terms (S38)
+    # S125 (ADR-046): Exness's gold has its own stored candles, the robots' market data.
+    "CFD:XAU/USD@EXNESS": "CFD:XAU/USD@EXNESS",
     "SPOT:BTC/USDT@BINANCE": "SPOT:BTC/USDT@BINANCE",
     "SPOT:PAXG/USDT@BINANCE": "SPOT:PAXG/USDT@BINANCE",
 }
@@ -501,8 +513,8 @@ async def grant_approved_in_advance(
     started the moment its own HFM demo is ready), carried out later by the worker: Robot A on
     an HFM demo only, and only while that owner may still approve trades (as a rehearsal's
     renewal, S49). Every check of a grant runs as for the owner's own."""
-    if terms.strategy_key != GOLD_TREND_BUY:
-        raise ConflictError("only Robot A is started from an approval given in advance")
+    if terms.strategy_key not in (GOLD_TREND_BUY, GOLD_M1):
+        raise ConflictError("only a robot is started from an approval given in advance")
     row = (
         await conn.execute(select(users.c.is_active, users.c.roles).where(users.c.id == owner))
     ).first()
@@ -575,14 +587,24 @@ async def _grant(
     if terms.strategy_key == GOLD_TREND_BUY and (
         terms.timeframe != HOURLY
         or terms.mode != "AUTO"
-        or not set(terms.instruments) <= GOLD_READING_MARKETS
-        or account.broker_adapter != GOLD_DAILY_ADAPTER
+        or account.broker_adapter not in ROBOT_A_ADAPTERS
+        or set(terms.instruments) != {ROBOT_A_GOLD[account.broker_adapter]}
         or account.kind != "SANDBOX"
     ):
         raise ConflictError(
-            "the TEST robot trades HFM's gold automatically, on the second HFM demo account only"
+            "Robot A trades its own broker's gold automatically, on its own demo account "
+            "on terminal 2 only"
         )
-    if terms.strategy_key in GOLD_HFM_RULES and (
+    if terms.strategy_key == GOLD_M1 and (
+        terms.timeframe != HOURLY
+        or account.broker_adapter not in ROBOT_B_GOLD
+        or set(terms.instruments) != {ROBOT_B_GOLD[account.broker_adapter]}
+        or account.kind != "SANDBOX"
+    ):
+        raise ConflictError(
+            "Robot B trades its own broker's gold, on its own demo account on terminal 1 only"
+        )
+    if terms.strategy_key == GOLD_READING and (
         terms.timeframe != HOURLY
         or not set(terms.instruments) <= GOLD_READING_MARKETS
         or account.broker_adapter not in GOLD_READING_ADAPTERS

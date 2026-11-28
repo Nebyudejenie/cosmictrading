@@ -183,12 +183,12 @@ def in_session(c: Candle) -> bool:
     """A candle inside HFM's trading week (Monday to Friday on its server clock). A candle on
     its Saturday or Sunday can only be a stale price stamped wrongly (seven of them were stored
     on 2026-10-25, S115 audit), so none is read."""
-    return datetime.fromtimestamp(hfm_candles.utc_to_server(c.open_time), UTC).weekday() < 5
+    return datetime.fromtimestamp(hfm_candles.week_clock(c.open_time), UTC).weekday() < 5
 
 
 def hours_to_weekly_close(now: datetime) -> Decimal | None:
     """Hours until HFM's Friday close (23:59 on its server clock), on a Friday; else None."""
-    server = datetime.fromtimestamp(hfm_candles.utc_to_server(now), UTC)
+    server = datetime.fromtimestamp(hfm_candles.week_clock(now), UTC)
     if server.weekday() != 4:
         return None
     close = server.replace(hour=23, minute=59, second=0, microsecond=0)

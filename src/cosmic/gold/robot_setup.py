@@ -1,29 +1,34 @@
-"""Robot A's own HFM demo sets itself up, and START when ready (S111; the owner's request of
-2026-11-21: "make the manual things more automated and fast ... with your idea").
+"""Each robot's own demo sets itself up, and START when ready (S111, Robot A; S125, ADR-046, both
+robots: the owner's directive of 2026-11-28, "permanently migrate both Robot A and Robot B to
+Exness"). Robot B's own demo is an Exness demo on terminal 1 and Robot A's on terminal 2, each
+through that terminal's bridge, bound in its own config to that demo. While the market data is
+HFM's (``hfm_candles.FEED``), Robot A's own demo is its HFM demo on terminal 2, as before S125.
 
-Every minute (``gold.robot_setup``), while Robot A's own demo account (terminal 2) is not open:
+Every minute (``gold.robot_setup``), for each robot whose own demo account is not open yet:
 
-1. **Its terminal:** terminal 2 must be reporting, signed in to a DEMO account in US dollars that
-   no other robot's account was opened on (each robot its own account, the owner's choice of
+1. **Its terminal:** its bridge must be reporting a DEMO account in US dollars that no other
+   robot's account was opened on (each robot its own account, the owner's choice of
    2026-11-21). Otherwise it waits and tells the owner why, once a day.
-2. **The market:** while gold's market is closed (no fresh HFM price) it waits: HFM refuses any
-   order then ("Market closed"), the check's too.
-3. **Its safety check** (the broker contract, ``hfm_check.run_contract``, as ``cosmic broker
-   hfm-check --bridge hfm-demo-2`` runs it): one buy limit far below the price that cannot fill,
-   with HFM holding its stop-loss, found again, cancelled, and the balance read; recorded as
-   evidence. A failed check is tried again after ``RETRY``; the owner is told once a day for
-   each reason.
-4. **Its account:** with that check PASSED for this very MT5 account, the account opens
-   (``ALIAS``, its money up to Robot A's 100 USD managed), through every gate of
+2. **The market:** while gold's market is closed (no fresh price on that terminal) it waits: the
+   broker refuses any order then ("Market closed"), the check's too.
+3. **Its safety check** (the broker contract, ``hfm_check.run_contract``): one buy limit far below
+   the price that cannot fill, with the broker holding its stop-loss, found again, cancelled,
+   and the balance read; recorded as evidence. A failed check is tried again after ``RETRY``.
+4. **Its account:** with that check PASSED for this very MT5 account, the account opens (its
+   money up to the robot's 100 USD managed), through every gate of
    ``sandbox.open_sandbox_account``.
 
-Then, **START when ready:** when the owner approved in advance, with their code, that Robot A
-starts the moment its demo is ready (``arm``), it starts (``trend_test.start``, every check of a
-grant included); the approval ends STARTED, or REFUSED with why; it lapses after ``LIFE``.
-Without one, the owner is told the demo is ready for their START.
+Then, **START when ready:** when the owner approved in advance, with their code, that this robot
+starts the moment its demo is ready (``arm``), it starts (every check of a grant included); the
+approval ends STARTED, or REFUSED with why; it lapses after ``LIFE``. Without one, the owner is
+told the demo is ready for their START.
 
-The owner is told on Telegram at each step. Nothing here trades: a trade comes only from
-Robot A's own rule once it runs. Real accounts are never set up here (live trading has its own,
+**The move (S125):** once a robot's own Exness account is open, its run on its earlier HFM demo
+ends and that HFM account is DISABLED, only while nothing of the robot is open or on its way
+there (ending it only takes authority away; the books are kept).
+
+The owner is told on Telegram at each step. Nothing here trades: a trade comes only from the
+robot's own rule once it runs. Real accounts are never set up here (live trading has its own,
 separate authorization).
 """
 
@@ -31,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -53,19 +59,30 @@ from cosmic.core.money import ZERO
 from cosmic.db.engine import Database
 from cosmic.db.schema_gold import robot_starts
 from cosmic.db.schema_trading import accounts, bridge_state
-from cosmic.gold import sim, trend_test
+from cosmic.gold import hfm_demo, sim, trend_test
+from cosmic.gold import home as homes
 from cosmic.identity.service import Principal
+from cosmic.market import data as md
+from cosmic.market import hfm_candles
 from cosmic.notify.outbox import notify_owners
-from cosmic.trading import connections
-from cosmic.trading.accounts import get_account
+from cosmic.trading import accounts as accounts_mod
+from cosmic.trading import connections, mandates
+from cosmic.trading.accounts import Account, get_account
 from cosmic.trading.brokers.base import BrokerUnavailableError
 from cosmic.trading.brokers.hfm_check import CONTRACT_VERSION, run_contract
 from cosmic.trading.brokers.mt5_bridge import (
+    ADAPTER,
     ADAPTER_2,
+    ADAPTER_EXNESS_1,
+    ADAPTER_EXNESS_2,
+    BRIDGE,
     BRIDGE_2,
+    BRIDGE_EXNESS_1,
+    BRIDGE_EXNESS_2,
+    BRIDGES,
     QUOTE,
     HfmBridgeAdapter,
-    hfm_symbols,
+    symbols_of,
 )
 from cosmic.trading.sandbox import (
     latest_contract_run,
@@ -76,18 +93,122 @@ from cosmic.trading.sandbox import (
 
 log = get_logger(__name__)
 
-ROBOT = "ROBOT_A"
-ALIAS = "hfm-demo-2"  # Robot A's own demo account, as it opens
 ACTOR = Actor.system("robot_setup")
 LIFE = timedelta(days=3)  # a START when ready lapses after this
 RETRY = timedelta(minutes=15)  # a failed safety check is tried again after this
 STARTED, REFUSED, CANCELLED, EXPIRED = "STARTED", "REFUSED", "CANCELLED", "EXPIRED"
+HFM_DEMOS = frozenset({ADAPTER, ADAPTER_2})  # the robots' demos before S125, retired by the move
 _running = asyncio.Lock()  # one setup step at a time in the worker (a check takes seconds)
+
+Start = Callable[..., Awaitable[uuid.UUID]]
+
+
+@dataclass(frozen=True)
+class Spec:
+    """One robot's own demo and what its START grants."""
+
+    key: str  # robot_starts.robot
+    name: str  # as the owner knows it
+    alias: str  # its own demo account, as it opens
+    adapter: str
+    bridge: str
+    terminal: str  # "terminal 1", as the owner knows it
+    broker: str  # "Exness" or "HFM"
+    rule: str  # its mandate's rule
+    other: str  # the other robot, for the owner's words
+
+    @property
+    def gold(self) -> str:
+        return homes.EXNESS_GOLD if self.broker == "Exness" else homes.HFM_GOLD
+
+    def terms(self) -> mandates.MandateTerms:
+        if self.rule == mandates.GOLD_M1:
+            return hfm_demo.robot_b_terms(self.alias, self.gold)
+        return trend_test.terms_for(self.alias, self.gold)
+
+    @property
+    def start(self) -> Start:
+        return hfm_demo.start_robot_b if self.rule == mandates.GOLD_M1 else trend_test.start
+
+    def shown(self, terms: mandates.MandateTerms) -> dict[str, str]:
+        shown = {
+            "account": self.alias,
+            "amount": str(terms.capital),
+            "max_loss_per_trade": str(terms.max_loss_per_trade),
+            "daily_loss_limit": str(terms.daily_loss_limit),
+            "total_loss_limit": str(terms.total_limit),
+            "ounces": "1",
+        }
+        if self.rule == mandates.GOLD_TREND_BUY:
+            shown["drawdown_pct"] = str(trend_test.DRAWDOWN_PCT)
+        return shown
+
+
+ROBOT_A_HFM = Spec(
+    "ROBOT_A",
+    "Robot A",
+    "hfm-demo-2",
+    ADAPTER_2,
+    BRIDGE_2,
+    "terminal 2",
+    "HFM",
+    mandates.GOLD_TREND_BUY,
+    "Robot B",
+)
+ROBOT_A = Spec(
+    "ROBOT_A",
+    "Robot A",
+    "exness-demo-2",
+    ADAPTER_EXNESS_2,
+    BRIDGE_EXNESS_2,
+    "terminal 2",
+    "Exness",
+    mandates.GOLD_TREND_BUY,
+    "Robot B",
+)
+ROBOT_B = Spec(
+    "ROBOT_B",
+    "Robot B",
+    "exness-demo-1",
+    ADAPTER_EXNESS_1,
+    BRIDGE_EXNESS_1,
+    "terminal 1",
+    "Exness",
+    mandates.GOLD_M1,
+    "Robot A",
+)
+
+
+def robots() -> tuple[Spec, ...]:
+    """The robots that set their own demo up, at the market data's broker (``FEED``)."""
+    if hfm_candles.FEED.broker == "HFM":
+        return (ROBOT_A_HFM,)
+    return (ROBOT_A, ROBOT_B)
+
+
+def robot_a() -> Spec:
+    return robots()[0]
+
+
+def spec_of(key: str) -> Spec:
+    for s in robots():
+        if s.key == key:
+            return s
+    raise ValidationFailedError(f"no such robot: {key}")
+
+
+def __getattr__(name: str) -> Any:
+    """``ALIAS`` and ``ROBOT``: Robot A's own (its earlier callers' names)."""
+    if name == "ALIAS":
+        return robot_a().alias
+    if name == "ROBOT":
+        return robot_a().key
+    raise AttributeError(name)
 
 
 @dataclass(frozen=True)
 class Setup:
-    """Where Robot A's own demo is in its setup, for its panel."""
+    """Where a robot's own demo is in its setup, for its panel."""
 
     stage: str  # WAITING, CHECKING, READY, RUNNING
     text: str
@@ -98,24 +219,103 @@ async def _tell(conn: AsyncConnection, key: str, text: str, now: datetime) -> No
     await notify_owners(conn, kind="gold_sim", payload={"text": text}, now=now, dedup_key=key)
 
 
-async def own_account(conn: AsyncConnection) -> uuid.UUID | None:
-    """Robot A's own demo account (terminal 2's), once open."""
+async def _price(conn: AsyncConnection, now: datetime, spec: Spec) -> sim.Price | None:
+    """The robot's own demo's gold price now, from its terminal's own report (None: its market
+    is closed, or its terminal is silent). On HFM: HFM's market price, as before S125."""
+    if spec.broker == "HFM":
+        return await sim.price_now(conn, now, bridge=BRIDGE, symbol="XAUUSD")
+    symbol = symbols_of(BRIDGES[spec.bridge]).get(spec.gold, "XAUUSD")
+    return await sim.price_now(conn, now, bridge=spec.bridge, symbol=symbol)
+
+
+async def own_account(conn: AsyncConnection, spec: Spec | None = None) -> uuid.UUID | None:
+    """The robot's own demo account, once open."""
+    spec = spec or robot_a()
     return await conn.scalar(
         select(accounts.c.id).where(
-            accounts.c.broker_adapter == ADAPTER_2,
+            accounts.c.broker_adapter == spec.adapter,
             accounts.c.kind == "SANDBOX",
             accounts.c.status == "ACTIVE",
         )
     )
 
 
-async def waiting(conn: AsyncConnection) -> Any | None:
-    """The owner's START when ready that has not ended yet (it may be past its time: the next
-    setup step ends it)."""
+async def _mandates(conn: AsyncConnection, now: datetime, spec: Spec) -> list[mandates.Mandate]:
+    return [m for m in await mandates.active_mandates(conn, now) if m.strategy_key == spec.rule]
+
+
+async def running(
+    conn: AsyncConnection, now: datetime, spec: Spec | None = None
+) -> list[mandates.Mandate]:
+    """The robot's mandates on its own demo account (S125: one on its earlier HFM demo is not
+    the robot running here; ``retire`` ends it)."""
+    spec = spec or robot_a()
+    home = await own_account(conn, spec)
+    return [m for m in await _mandates(conn, now, spec) if m.account_id == home]
+
+
+async def _flat(conn: AsyncConnection, account: Account, m: mandates.Mandate) -> bool:
+    """Nothing of this mandate is open or on its way on this account."""
+    inst = await md.instrument_by_key(conn, homes.of(account).gold)
+    held = await hfm_demo._held_entries(conn, account, inst.id, {str(m.id)})
+    return not held and not await hfm_demo._in_flight(conn, account, inst.id)
+
+
+async def retire(conn: AsyncConnection, now: datetime, spec: Spec | None = None) -> int:
+    """S125: once the robot's own Exness account is open, its run on another account (its
+    earlier HFM demo) ends, and that HFM demo account is DISABLED, each only while nothing of
+    the robot is open or on its way there. The owner is told once. How many runs ended."""
+    spec = spec or robot_a()
+    if spec.broker == "HFM":
+        return 0
+    home = await own_account(conn, spec)
+    if home is None:
+        return 0
+    moved = (
+        f"{spec.name} moved to its own Exness demo on {spec.terminal} (the owner's directive of "
+        "2026-11-28)"
+    )
+    ended = 0
+    for m in await _mandates(conn, now, spec):
+        if m.account_id == home:
+            continue
+        account = await get_account(conn, account_id=m.account_id)
+        if not await _flat(conn, account, m):
+            continue  # its trade keeps the broker's stop and target; ended once it closed
+        await mandates.end(conn, mandate_id=m.id, status="REVOKED", by=ACTOR, reason=moved, now=now)
+        disabled = False
+        if account.broker_adapter in HFM_DEMOS and account.kind == "SANDBOX":
+            try:
+                async with conn.begin_nested():
+                    disabled = await accounts_mod.disable(
+                        conn, account_id=account.id, actor=ACTOR, reason=moved, now=now
+                    )
+            except ConflictError:
+                disabled = False  # another run still on it: it stays as it is
+        await _tell(
+            conn,
+            f"robot-setup:retired:{m.id}",
+            f"{spec.name.upper()} — its run on its earlier HFM demo ({account.alias}) has ended: "
+            f"{moved}. Nothing was open there."
+            + (
+                " That HFM demo account is closed in the books (kept as they are)."
+                if disabled
+                else ""
+            ),
+            now,
+        )
+        ended += 1
+    return ended
+
+
+async def waiting(conn: AsyncConnection, spec: Spec | None = None) -> Any | None:
+    """The owner's START when ready for this robot that has not ended yet (it may be past its
+    time: the next setup step ends it)."""
+    spec = spec or robot_a()
     return (
         await conn.execute(
             select(robot_starts).where(
-                robot_starts.c.robot == ROBOT, robot_starts.c.ended.is_(None)
+                robot_starts.c.robot == spec.key, robot_starts.c.ended.is_(None)
             )
         )
     ).first()
@@ -147,28 +347,23 @@ async def _end(
     )
 
 
-async def arm(conn: AsyncConnection, *, principal: Principal, now: datetime) -> uuid.UUID:
-    """The owner's START when ready (their code is checked by the caller): Robot A starts on its
-    own demo the moment that demo is ready, with the terms kept here, once."""
-    if await trend_test.test_mandates(conn, now):
-        raise ConflictError("Robot A is running already")
-    if await waiting(conn) is not None:
-        raise ConflictError("your START when ready is already waiting")
-    terms = trend_test.terms_for(ALIAS)
+async def arm(
+    conn: AsyncConnection, *, principal: Principal, now: datetime, spec: Spec | None = None
+) -> uuid.UUID:
+    """The owner's START when ready (their code is checked by the caller): the robot starts on
+    its own demo the moment that demo is ready, with the terms kept here, once."""
+    spec = spec or robot_a()
+    if await running(conn, now, spec):
+        raise ConflictError(f"{spec.name} is running already")
+    if await waiting(conn, spec) is not None:
+        raise ConflictError(f"your START when ready for {spec.name} is already waiting")
+    terms = spec.terms()
     start_id = uuid7()
-    shown = {
-        "account": ALIAS,
-        "amount": str(terms.capital),
-        "max_loss_per_trade": str(terms.max_loss_per_trade),
-        "daily_loss_limit": str(terms.daily_loss_limit),
-        "total_loss_limit": str(terms.total_limit),
-        "drawdown_pct": str(trend_test.DRAWDOWN_PCT),
-        "ounces": "1",
-    }
+    shown = spec.shown(terms)
     await conn.execute(
         robot_starts.insert().values(
             id=start_id,
-            robot=ROBOT,
+            robot=spec.key,
             owner_id=principal.user_id,
             armed_at=now,
             armed_by=f"{principal.actor.type.value}:{principal.actor.id}",
@@ -183,86 +378,100 @@ async def arm(conn: AsyncConnection, *, principal: Principal, now: datetime) -> 
         occurred_at=now,
         entity_type="robot_start",
         entity_id=start_id,
-        payload={**shown, "expires_at": (now + LIFE).isoformat()},
+        payload={**shown, "robot": spec.key, "expires_at": (now + LIFE).isoformat()},
     )
     await _tell(
         conn,
         f"robot-start:{start_id}:armed",
-        "ROBOT A — START WHEN READY approved with your code: Robot A starts by itself on its own "
-        "HFM demo the moment it is ready (its safety check passed and its account opened, as "
-        "soon as gold's market is open), with 1 ounce a trade, at most "
-        f"{terms.max_loss_per_trade:,.2f} USD at risk, {terms.daily_loss_limit:,.2f} a day and "
-        f"a stop after {terms.total_limit:,.2f} lost. It lapses on {now + LIFE:%d %b %H:%M} UTC; "
-        "you can cancel it on the gold page.",
+        f"{spec.name.upper()} — START WHEN READY approved with your code: {spec.name} starts by "
+        f"itself on its own {spec.broker} demo ({spec.terminal}) the moment it is ready (its "
+        "safety check passed and its account opened, as soon as gold's market is open), with "
+        f"1 ounce a trade, at most {terms.max_loss_per_trade:,.2f} USD at risk, "
+        f"{terms.daily_loss_limit:,.2f} a day and a stop after {terms.total_limit:,.2f} lost. "
+        f"It lapses on {now + LIFE:%d %b %H:%M} UTC; you can cancel it on the gold page.",
         now,
     )
     return start_id
 
 
-async def cancel(conn: AsyncConnection, *, actor: Actor, now: datetime, why: str) -> bool:
-    """The owner's START when ready ends without starting: taken back, or Robot A started by
+async def cancel(
+    conn: AsyncConnection, *, actor: Actor, now: datetime, why: str, spec: Spec | None = None
+) -> bool:
+    """The owner's START when ready ends without starting: taken back, or the robot started by
     the owner's own START. True when one was waiting."""
-    row = await waiting(conn)
+    row = await waiting(conn, spec or robot_a())
     if row is None:
         return False
     await _end(conn, row.id, CANCELLED, now, actor=actor, reason=why)
     return True
 
 
-async def _terminal(conn: AsyncConnection, now: datetime) -> tuple[dict[str, Any] | None, str]:
-    """Terminal 2's account as its bridge reports it now, or None and why not."""
+async def _terminal(
+    conn: AsyncConnection, now: datetime, spec: Spec
+) -> tuple[dict[str, Any] | None, str]:
+    """The robot's terminal's account as its bridge reports it now, or None and why not. An
+    Exness bridge is bound to the robot's own demo (bridge 17): it reports nothing while any
+    other account is signed in there."""
     row = (
         await conn.execute(
             select(bridge_state.c.received_at, bridge_state.c.snapshot).where(
-                bridge_state.c.bridge == BRIDGE_2
+                bridge_state.c.bridge == spec.bridge
             )
         )
     ).first()
+    t = spec.terminal
     if row is None or now - row.received_at > connections.FRESH:
+        if spec.broker == "Exness":
+            return None, (
+                f"{t} ({spec.name}'s own MT5 on the Windows computer) is not reporting "
+                f"{spec.name}'s Exness demo: sign that demo in on {t} (File → Open an Account → "
+                "Exness), and its bridge is then set up for it"
+            )
         return None, (
-            "terminal 2 (Robot A's own MT5 on the Windows computer) is not reporting; it "
-            "starts by itself with the computer"
+            f"{t} ({spec.name}'s own MT5 on the Windows computer) is not reporting; it starts by "
+            "itself with the computer"
         )
     account = dict((row.snapshot or {}).get("account") or {})
     if not account:
         return None, (
-            "terminal 2 is signed in to no account: sign it in to Robot A's own demo "
-            "(File → Login to Trade Account)"
+            f"{t} is signed in to no account: sign it in to {spec.name}'s own demo (File → "
+            "Login to Trade Account)"
         )
     if account.get("trade_mode") != "DEMO" or account.get("currency") != QUOTE:
-        return None, "terminal 2 is not signed in to a demo account in US dollars"
-    other = await mt5_account_in_use(conn, str(account.get("fingerprint") or ""), ADAPTER_2)
+        return None, f"{t} is not signed in to a demo account in US dollars"
+    other = await mt5_account_in_use(conn, str(account.get("fingerprint") or ""), spec.adapter)
     if other is not None:
         return None, (
-            f"terminal 2 is signed in to {other}'s account (Robot B's): each robot has its own "
-            "account, so sign terminal 2 in to Robot A's own demo"
+            f"{t} is signed in to {other}'s account ({spec.other}'s): each robot has its own "
+            f"account, so sign {t} in to {spec.name}'s own demo"
         )
     return account, ""
 
 
-async def status(conn: AsyncConnection, now: datetime) -> Setup:
-    """For the panel: where Robot A's own demo is in its setup."""
-    armed = await waiting(conn)
-    if await trend_test.test_mandates(conn, now):
-        return Setup("RUNNING", "Robot A is running on its own HFM demo")
+async def status(conn: AsyncConnection, now: datetime, spec: Spec | None = None) -> Setup:
+    """For the panel: where the robot's own demo is in its setup."""
+    spec = spec or robot_a()
+    armed = await waiting(conn, spec)
+    if await running(conn, now, spec):
+        return Setup("RUNNING", f"{spec.name} is running on its own {spec.broker} demo")
     open_alias = await conn.scalar(
         select(accounts.c.alias).where(
-            accounts.c.broker_adapter == ADAPTER_2,
+            accounts.c.broker_adapter == spec.adapter,
             accounts.c.kind == "SANDBOX",
             accounts.c.status == "ACTIVE",
         )
     )
     if open_alias is not None:
         return Setup("READY", f"its own demo account ({open_alias}) is open", armed)
-    account, why = await _terminal(conn, now)
+    account, why = await _terminal(conn, now, spec)
     if account is None:
         return Setup("WAITING", why, armed)
-    run = await latest_contract_run(conn, adapter=ADAPTER_2)
-    if await sim.price_now(conn, now) is None:
+    run = await latest_contract_run(conn, adapter=spec.adapter)
+    if await _price(conn, now, spec) is None:
         return Setup(
             "WAITING",
-            "terminal 2 is signed in to Robot A's own demo; gold's market is closed, so its "
-            "safety check runs by itself when it opens",
+            f"{spec.terminal} is signed in to {spec.name}'s own demo; gold's market is closed, "
+            "so its safety check runs by itself when it opens",
             armed,
         )
     if (
@@ -281,49 +490,60 @@ async def status(conn: AsyncConnection, now: datetime) -> Setup:
 
 
 async def tick(
-    db: Database, clock: Clock, settings: Settings, adapter: HfmBridgeAdapter | None = None
+    db: Database,
+    clock: Clock,
+    settings: Settings,
+    adapter: HfmBridgeAdapter | None = None,
+    spec: Spec | None = None,
 ) -> str | None:
-    """One setup step (the worker, every minute); what it did, or None. ``adapter``: terminal
-    2's, as the worker's trading services hold it (made here when not given)."""
+    """One setup step of one robot (the worker, every minute, for each robot); what it did, or
+    None. ``adapter``: its terminal's, as the worker's trading services hold it (made here when
+    not given)."""
     if _running.locked():
         return None
     async with _running:
-        return await _tick(db, clock, settings, adapter)
+        return await _tick(db, clock, settings, adapter, spec or robot_a())
 
 
 async def _tick(
-    db: Database, clock: Clock, settings: Settings, given: HfmBridgeAdapter | None
+    db: Database, clock: Clock, settings: Settings, given: HfmBridgeAdapter | None, spec: Spec
 ) -> str | None:
     now = clock.now()
+    name, t = spec.name, spec.terminal
+    upper = name.upper()
     async with db.transaction() as conn:
-        armed = await waiting(conn)
+        armed = await waiting(conn, spec)
         if armed is not None and now >= armed.expires_at:
             await _end(conn, armed.id, EXPIRED, now, reason="its demo was not ready in time")
             await _tell(
                 conn,
                 f"robot-start:{armed.id}:expired",
-                "ROBOT A — your START WHEN READY lapsed after 3 days: its own demo was not "
+                f"{upper} — your START WHEN READY lapsed after 3 days: its own demo was not "
                 "ready. Approve it again on the gold page when you want.",
                 now,
             )
             armed = None
-        if await trend_test.test_mandates(conn, now):
+        await retire(conn, now, spec)
+        if await running(conn, now, spec):
             if armed is not None:
-                await _end(conn, armed.id, CANCELLED, now, reason="Robot A was running already")
+                await _end(conn, armed.id, CANCELLED, now, reason=f"{name} was running already")
             return None
-        opened = await own_account(conn)
+        opened = await own_account(conn, spec)
         if opened is not None:
-            return await _start(conn, opened, armed, now, settings)
-        terminal, why = await _terminal(conn, now)
+            return await _start(conn, opened, armed, now, settings, spec)
+        terminal, why = await _terminal(conn, now, spec)
         if terminal is None:
             await _tell(
-                conn, f"robot-setup:{why[:60]}:{now:%Y-%m-%d}", f"ROBOT A SETUP — {why}.", now
+                conn,
+                f"robot-setup:{spec.key}:{why[:60]}:{now:%Y-%m-%d}",
+                f"{upper} SETUP — {why}.",
+                now,
             )
             return "waiting"
         fingerprint = str(terminal.get("fingerprint") or "")
-        if await sim.price_now(conn, now) is None:
+        if await _price(conn, now, spec) is None:
             return "market closed"
-        run = await latest_contract_run(conn, adapter=ADAPTER_2)
+        run = await latest_contract_run(conn, adapter=spec.adapter)
         passed = run is not None and run.status == "PASSED" and run.key_fingerprint == fingerprint
         if (
             not passed
@@ -332,7 +552,8 @@ async def _tick(
             and (now - run.finished_at < RETRY)
         ):
             return "check failed; waiting to try again"
-    adapter = given or HfmBridgeAdapter(db, clock, hfm_symbols(), bridge=BRIDGE_2)
+    bridge = BRIDGES[spec.bridge]
+    adapter = given or HfmBridgeAdapter(db, clock, symbols_of(bridge), bridge=spec.bridge)
     if not passed:
         started = clock.now()
         steps = await run_contract(adapter)
@@ -346,7 +567,7 @@ async def _tick(
                 started_at=started,
                 finished_at=finished,
                 actor=ACTOR,
-                adapter=ADAPTER_2,
+                adapter=spec.adapter,
             )
             if not passed:
                 failed = next((s for s in steps if not s.passed), None)
@@ -357,19 +578,20 @@ async def _tick(
                 )
                 await _tell(
                     conn,
-                    f"robot-setup:check-failed:{failed.name if failed else ''}:{now:%Y-%m-%d}",
-                    f"ROBOT A SETUP — terminal 2's safety check failed: {what}. Nothing was "
-                    f"traded. It tries again by itself every {RETRY.seconds // 60} minutes while "
-                    "the market is open.",
+                    f"robot-setup:{spec.key}:check-failed:{failed.name if failed else ''}:"
+                    f"{now:%Y-%m-%d}",
+                    f"{upper} SETUP — {t}'s safety check failed: {what}. Nothing was traded. It "
+                    f"tries again by itself every {RETRY.seconds // 60} minutes while the market "
+                    "is open.",
                     finished,
                 )
                 return "check failed"
             await _tell(
                 conn,
                 f"robot-setup:check-passed:{fingerprint}",
-                "ROBOT A SETUP — terminal 2's safety check PASSED on Robot A's own demo: a test "
-                "order far below the price (it could not fill) was placed with its stop-loss "
-                "held by HFM, found and cancelled. Its account opens now.",
+                f"{upper} SETUP — {t}'s safety check PASSED on {name}'s own demo: a test order "
+                "far below the price (it could not fill) was placed with its stop-loss held by "
+                f"{spec.broker}, found and cancelled. Its account opens now.",
                 finished,
             )
     try:
@@ -378,15 +600,17 @@ async def _tick(
         log.info("robot_setup_balances_unavailable", reason=str(exc)[:200])
         return "balances unavailable"
     free = next((b.available for b in balances if b.asset == QUOTE), ZERO)
-    managed = min(free, trend_test.AMOUNT)
+    terms = spec.terms()
+    managed = min(free, terms.capital or ZERO)
     now = clock.now()
+    where = "your Exness Personal Area" if spec.broker == "Exness" else "myHF"
     async with db.transaction() as conn:
         if managed <= ZERO:
             await _tell(
                 conn,
-                f"robot-setup:no-money:{now:%Y-%m-%d}",
-                "ROBOT A SETUP — Robot A's own demo holds no free US dollars: top it up to 100 "
-                "USD in myHF.",
+                f"robot-setup:{spec.key}:no-money:{now:%Y-%m-%d}",
+                f"{upper} SETUP — {name}'s own demo holds no free US dollars: top it up to 100 "
+                f"USD in {where}.",
                 now,
             )
             return "no money"
@@ -394,37 +618,38 @@ async def _tick(
             async with conn.begin_nested():
                 account_id = await open_sandbox_account(
                     conn,
-                    alias=ALIAS,
+                    alias=spec.alias,
                     managed_capital=managed,
                     balances=balances,
                     key_fingerprint=fingerprint,
                     now=now,
                     actor=ACTOR,
-                    adapter=ADAPTER_2,
+                    adapter=spec.adapter,
                 )
         except (ConflictError, NotFoundError, ValidationFailedError) as exc:
             await _tell(
                 conn,
-                f"robot-setup:open-refused:{now:%Y-%m-%d}",
-                f"ROBOT A SETUP — its demo account did not open: {exc}.",
+                f"robot-setup:{spec.key}:open-refused:{now:%Y-%m-%d}",
+                f"{upper} SETUP — its demo account did not open: {exc}.",
                 now,
             )
             return "open refused"
-        armed = await waiting(conn)
+        armed = await waiting(conn, spec)
         await _tell(
             conn,
             f"robot-setup:opened:{account_id}",
-            f"ROBOT A SETUP — Robot A's own demo account is open ({ALIAS}, {managed:,.2f} USD "
+            f"{upper} SETUP — {name}'s own demo account is open ({spec.alias}, {managed:,.2f} USD "
             "managed). "
             + (
-                "Robot A starts now: you approved it in advance."
+                f"{name} starts now: you approved it in advance."
                 if armed is not None
-                else "Press START Robot A on the gold page, with your code, when you want it to "
+                else f"Press START {name} on the gold page, with your code, when you want it to "
                 "trade."
             ),
             now,
         )
-        return await _start(conn, account_id, armed, now, settings) or "account opened"
+        await retire(conn, now, spec)
+        return await _start(conn, account_id, armed, now, settings, spec) or "account opened"
 
 
 async def _start(
@@ -433,14 +658,16 @@ async def _start(
     armed: Any | None,
     now: datetime,
     settings: Settings,
+    spec: Spec,
 ) -> str | None:
-    """Robot A starts from the owner's approval in advance, when there is one."""
+    """The robot starts from the owner's approval in advance, when there is one."""
     if armed is None:
         return None
     account = await get_account(conn, account_id=account_id)
+    upper = spec.name.upper()
     try:
         async with conn.begin_nested():
-            mandate_id = await trend_test.start(
+            mandate_id = await spec.start(
                 conn,
                 account=account,
                 now=now,
@@ -453,7 +680,7 @@ async def _start(
         await _tell(
             conn,
             f"robot-start:{armed.id}:refused",
-            f"ROBOT A did not start: {exc}. Your START WHEN READY ended; nothing was traded.",
+            f"{upper} did not start: {exc}. Your START WHEN READY ended; nothing was traded.",
             now,
         )
         return "start refused"
@@ -462,10 +689,11 @@ async def _start(
     await _tell(
         conn,
         f"robot-start:{armed.id}:started",
-        f"ROBOT A STARTED on its own HFM demo ({account.alias}), as you approved in advance on "
-        f"{armed.armed_at:%d %b %H:%M} UTC: 1 ounce a trade, BUY or SELL at its signal, at most "
-        f"{m_terms.get('max_loss_per_trade', '30')} USD at risk a trade, a stop after "
-        f"{m_terms.get('total_loss_limit', '60')} USD lost. Its simulation is off.",
+        f"{upper} STARTED on its own {spec.broker} demo ({account.alias}), as you approved in "
+        f"advance on {armed.armed_at:%d %b %H:%M} UTC: 1 ounce a trade, BUY or SELL at its "
+        f"signal, at most {m_terms.get('max_loss_per_trade', '—')} USD at risk a trade, a stop "
+        f"after {m_terms.get('total_loss_limit', '—')} USD lost. Learning mode on the demo: it "
+        "takes every signal of its own rule by itself.",
         now,
     )
     return "started"

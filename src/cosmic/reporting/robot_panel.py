@@ -33,6 +33,7 @@ from cosmic.db.schema_gold import ai_gold_opinions, gold_hfm_decisions
 from cosmic.db.schema_market import instruments
 from cosmic.db.schema_trading import accounts, bridge_fast, bridge_state
 from cosmic.gold import controls, hfm_demo, learning, predictions, probability, sim
+from cosmic.gold.home import of as home_of
 from cosmic.market import data as md
 from cosmic.market import hfm_candles
 from cosmic.reporting import gold_training
@@ -133,12 +134,11 @@ class Speed:
     last_at: datetime | None = None
 
 
-async def _speed(conn: AsyncConnection, now: datetime) -> Speed:
-    snap = await conn.scalar(
-        select(bridge_state.c.snapshot).where(bridge_state.c.bridge == sim.BRIDGE)
-    )
-    problem = await hfm_demo.fast_path_problem(conn, now, bridge_version(snap or {}))
-    info = await conn.scalar(select(bridge_fast.c.info).where(bridge_fast.c.bridge == sim.BRIDGE))
+async def _speed(conn: AsyncConnection, now: datetime, bridge: str = sim.BRIDGE) -> Speed:
+    """``bridge``: the 1-minute robot's own terminal (S125: Robot B's Exness demo, terminal 1)."""
+    snap = await conn.scalar(select(bridge_state.c.snapshot).where(bridge_state.c.bridge == bridge))
+    problem = await hfm_demo.fast_path_problem(conn, now, bridge_version(snap or {}), bridge)
+    info = await conn.scalar(select(bridge_fast.c.info).where(bridge_fast.c.bridge == bridge))
     rtt = (info or {}).get("rtt_ms")
     direct = (info or {}).get("path") == "direct"
     last = (
@@ -344,10 +344,15 @@ async def _open_trades(
 async def build(conn: AsyncConnection, now: datetime) -> Panel:
     robots = []
     last = await sim.last_price(conn)
-    bid, ask = (last.bid, last.ask) if last is not None else (ZERO, ZERO)
-    inst = await md.instrument_by_key(conn, hfm_demo.GOLD)
+    speed_bridge = sim.BRIDGE
     for m in await hfm_demo.gold_mandates(conn, now):
         account = await get_account(conn, account_id=m.account_id)
+        home = home_of(account)  # S125: its own broker's gold, at its own terminal's price
+        inst = await md.instrument_by_key(conn, home.gold)
+        own = await sim.price_now(conn, now, bridge=home.prices, symbol=home.symbol) or last
+        bid, ask = (own.bid, own.ask) if own is not None else (ZERO, ZERO)
+        if m.strategy_key == mandates.GOLD_M1:
+            speed_bridge = home.own
         bridge = BY_ADAPTER.get(account.broker_adapter or "")
         row = (
             (
@@ -444,7 +449,7 @@ async def build(conn: AsyncConnection, now: datetime) -> Panel:
         else None,
         sides=await _sides(conn, pred),
         accuracy=await predictions.accuracy(conn, since=now - ACCURACY_DAYS),
-        speed=await _speed(conn, now),
+        speed=await _speed(conn, now, speed_bridge),
         gaps=await _gaps(conn),
         margin=policy.margin_for("HFM", "CFD", "SANDBOX"),
         limits=await _limits(conn, robots, policy),

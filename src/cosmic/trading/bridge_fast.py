@@ -39,7 +39,13 @@ from cosmic.db.engine import Database
 from cosmic.db.schema_trading import bridge_commands, bridge_fast, bridge_state
 from cosmic.market import hfm_candles
 from cosmic.trading.bridge_sync import FAST_KINDS, PENDING, BridgeResult, _claim, way_of
-from cosmic.trading.brokers.mt5_bridge import BRIDGES, opened_on, report_problem
+from cosmic.trading.brokers.mt5_bridge import (
+    BRIDGES,
+    feeds_market,
+    market_symbol,
+    opened_on,
+    report_problem,
+)
 
 log = get_logger(__name__)
 FAST_VERSION = 8  # the first bridge with the fast lane
@@ -123,7 +129,8 @@ async def apply_fast(
     spec = BRIDGES.get(fast.bridge)
     if spec is None:  # the read-only terminal, or an unknown bridge: no orders, no lane
         return []
-    tick = (fast.ticks or {}).get(hfm_candles.SYMBOL)
+    symbol = market_symbol(spec)
+    tick = (fast.ticks or {}).get(symbol)
     async with db.transaction() as conn:
         before = await conn.scalar(
             select(bridge_fast.c.ticks).where(bridge_fast.c.bridge == fast.bridge).with_for_update()
@@ -152,13 +159,15 @@ async def apply_fast(
                 )
             )
     trading = await _may_trade(db, fast.bridge, now)
-    new_tick = tick is not None and tick != (before or {}).get(hfm_candles.SYMBOL)
-    if spec.primary and trading and new_tick:
-        # HFM's own candles, from this price (S61): the same step as the report's, far more
-        # often. Never able to stop the lane.
+    new_tick = tick is not None and tick != (before or {}).get(symbol)
+    if trading and new_tick:
+        # The market data's candles, from this price (S61; S125: Exness's, from the bridge that
+        # feeds them now): the same step as the report's, far more often. Never able to stop
+        # the lane.
         try:
             async with db.transaction() as conn:
-                await hfm_candles.record(conn, now, tick, fast.server_utc_offset_ms)
+                if await feeds_market(conn, fast.bridge, now):
+                    await hfm_candles.record(conn, now, tick, fast.server_utc_offset_ms)
         except Exception as exc:
             log.warning("hfm_candles_failed", error=scrub_text(str(exc))[:300])
     if not trading:

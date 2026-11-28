@@ -58,13 +58,21 @@ from cosmic.gold import (
     sim,
     trend_buy,
 )
+from cosmic.gold.home import HFM_GOLD, Home
+from cosmic.gold.home import of as of_account
 from cosmic.identity.service import Principal
 from cosmic.market import data as md
 from cosmic.market import hfm_candles
 from cosmic.notify.outbox import notify_owners
 from cosmic.trading import mandates
 from cosmic.trading.accounts import Account, get_account
-from cosmic.trading.brokers.mt5_bridge import BY_ADAPTER, FAST_VERSION, bridge_version
+from cosmic.trading.brokers.mt5_bridge import (
+    BRIDGE,
+    BRIDGE_2,
+    BY_ADAPTER,
+    FAST_VERSION,
+    bridge_version,
+)
 from cosmic.trading.policy import AccountLimits, active_policy, change_policy
 from cosmic.trading.proposals import Candidate
 
@@ -86,6 +94,15 @@ DAILY_LOSS = Decimal(30)
 TOTAL_LOSS = Decimal(60)
 DRAWDOWN_PCT = Decimal(60)
 OPEN_RISK_PCT = Decimal(75)  # one trade of up to 30 USD while the account is down to its stop
+
+
+# Robot A's home on an HFM demo before S125: HFM's gold at terminal 1's price, through terminal 2.
+HFM_HOME = Home("HFM", HFM_GOLD, "XAUUSD", BRIDGE, BRIDGE_2, "hfm_mt5_bridge", "HFM demo 2")
+
+
+def home_of(account: Account) -> Home:
+    """Robot A's home on this account (``gold.home``): its own Exness demo since S125."""
+    return of_account(account)
 
 
 async def reading_now(
@@ -119,14 +136,15 @@ async def decide(db: Database, now: datetime) -> list[str]:
     return [x for x in out if x]
 
 
-def terms_for(alias: str) -> mandates.MandateTerms:
-    """What START grants on Robot A's demo account (the owner's choice of 2026-11-20)."""
+def terms_for(alias: str, gold: str = hfm_demo.GOLD) -> mandates.MandateTerms:
+    """What START grants on Robot A's demo account (the owner's choice of 2026-11-20), in the
+    gold of that demo's own broker (S125)."""
     return mandates.terms_from_money(
         account_alias=alias,
         money=AMOUNT,
         care="NORMAL",
         mode="AUTO",
-        instruments=(hfm_demo.GOLD,),
+        instruments=(gold,),
         strategy_key=RULE,
         timeframe=mandates.HOURLY,
         days=mandates.UNTIL_STOPPED_DAYS,
@@ -190,7 +208,7 @@ async def start(
             trading_mandates.c.status == "ACTIVE",
         )
     )
-    terms = terms_for(account.alias)
+    terms = terms_for(account.alias, home_of(account).gold)
     if principal is not None:
         granted = await mandates.grant(
             conn,
@@ -301,11 +319,12 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
     )
     if done is not None:
         return ""
-    price = await sim.price_now(conn, now)
+    account = await get_account(conn, account_id=m.account_id)
+    home = home_of(account)
+    price = await sim.price_now(conn, now, bridge=home.prices, symbol=home.symbol)
     if price is None:
         return ""  # decided at the first fresh price (the daily break, the weekend)
-    account = await get_account(conn, account_id=m.account_id)
-    inst = await md.instrument_by_key(conn, hfm_demo.GOLD)
+    inst = await md.instrument_by_key(conn, home.gold)
     if not await daily._checks_can_see(conn, inst.id, inst.venue_key, now):
         return ""
     reasons = [f"{LABEL} ({trend_buy.VERSION} and {trend_buy.SELL_VERSION}): {reading.why}"]
@@ -332,7 +351,7 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         return f"{m.id}:{action}"
 
     if inst.tick_size is None:
-        reasons.append("WAIT — HFM's gold has no price step stored yet")
+        reasons.append(f"WAIT — {home.broker}'s gold has no price step stored yet")
         return await record()
     longs = await hfm_demo._held_entries(conn, account, inst.id, {str(m.id)}, "BUY")
     shorts = await hfm_demo._held_entries(conn, account, inst.id, {str(m.id)}, "SELL")
@@ -355,6 +374,7 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
                 [e for e, _ in old],
                 "24 hours",
                 long=long,
+                home=home,
             )
             intent_id, refused = await hfm_demo._propose(conn, m, candidate, now)
             action = "EXIT" if refused is None else "REFUSED"
@@ -406,7 +426,7 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         reasons.append(f"WAIT — {found}")
         return await record()
     distance = found.distance
-    step = ounce_step(await hfm_selftest._report(conn, account.id))
+    step = ounce_step(await hfm_selftest._report(conn, account.id), home.symbol)
     if step is None:
         reasons.append("WAIT — terminal 2 has not reported its gold's volume step yet")
         return await record()
@@ -426,7 +446,8 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
     stamp = f"{reading.bar:%Y-%m-%d %H:%M}"
     if risk > m.max_loss_per_trade:
         why = (
-            f"HFM's smallest gold trade ({qty.normalize():f} ounce) would lose about {risk:,.2f} "
+            f"{home.broker}'s smallest gold trade ({qty.normalize():f} ounce) would lose about "
+            f"{risk:,.2f} "
             f"at the stop, more than the {m.max_loss_per_trade:,.2f} a trade you allow: gold is "
             "too volatile for it now"
         )
@@ -434,7 +455,7 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         await _tell(
             conn,
             f"gold-test:{m.id}:too-big:{stamp}",
-            f"HFM DEMO 2 ({LABEL}): a {side} was not taken. {why}.",
+            f"{home.word.upper()} ({LABEL}): a {side} was not taken. {why}.",
             now,
         )
         return await record()
@@ -443,7 +464,7 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         await _tell(
             conn,
             f"gold-test:{m.id}:rejected:{stamp}",
-            f"HFM DEMO 2 ({LABEL}): a {side} signal REJECTED, below your 30 %: {weighed}.",
+            f"{home.word.upper()} ({LABEL}): a {side} signal REJECTED, below your 30 %: {weighed}.",
             now,
         )
         return await record()
@@ -455,7 +476,8 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         await _tell(
             conn,
             f"gold-test:{m.id}:not-taken:{stamp}",
-            f"HFM DEMO 2 ({LABEL}): a {side} signal NOT TAKEN: {weighed}. In such markets its "
+            f"{home.word.upper()} ({LABEL}): a {side} signal NOT TAKEN: {weighed}. In such "
+            "markets its "
             "record made no money, and your rule opens a trade by itself only with a positive "
             "expected value.",
             now,
@@ -466,7 +488,9 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         if ceiling is not None:
             reasons.append(ceiling)
             return await record()
-    candidate = _entry(account, price.bid, price.ask, found, qty, risk, reading, side, weighed)
+    candidate = _entry(
+        account, price.bid, price.ask, found, qty, risk, reading, side, weighed, home=home
+    )
     extra = {
         "rule": RULE,
         "model": trend_buy.VERSION if side == trend_buy.BUY else trend_buy.SELL_VERSION,
@@ -479,11 +503,13 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         "learning": learn,
     }
     # The checks judge the trade by the price it was decided on (S87).
-    await hfm_candles.record_quote(conn, now, price.bid, price.ask, price.at)
+    await hfm_candles.record_quote(
+        conn, now, price.bid, price.ask, price.at, instrument=home.gold, source=home.source
+    )
     intent_id, refused = await hfm_demo._propose(conn, m, candidate, now, extra, approve=True)
     action = "PROPOSED" if refused is None else "REFUSED"
     ounces = qty
-    sent = "sent to HFM's demo 2" + (
+    sent = f"sent to {home.broker}'s demo 2" + (
         " by learning mode (your choice of 2026-11-28: every signal on the demo, by itself)"
         if learn
         else ""
@@ -493,20 +519,27 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         await _tell(
             conn,
             f"gold-test:{m.id}:refused:{stamp}",
-            f"HFM DEMO 2 ({LABEL}): a {side} signal was refused before it was sent: {refused}.",
+            f"{home.word.upper()} ({LABEL}): a {side} signal was refused before it was sent: "
+            f"{refused}.",
             now,
         )
     return await record()
 
 
-def _evidence(reading: trend_buy.Reading, bid: Decimal, ask: Decimal) -> list[dict[str, Any]]:
+def _evidence(
+    reading: trend_buy.Reading, bid: Decimal, ask: Decimal, home: Home = HFM_HOME
+) -> list[dict[str, Any]]:
     rsi = (
         f"{reading.rsi_before:.1f} → {reading.rsi:.1f}"
         if reading.rsi is not None and reading.rsi_before is not None
         else "—"
     )
     return [
-        {"kind": "QUOTE", "ref": f"quote:{hfm_demo.GOLD}", "summary": f"HFM bid {bid} / ask {ask}"},
+        {
+            "kind": "QUOTE",
+            "ref": f"quote:{home.gold}",
+            "summary": f"{home.broker} bid {bid} / ask {ask}",
+        },
         {
             "kind": "INDICATOR",
             "ref": f"{trend_buy.VERSION}:{reading.bar:%Y-%m-%d %H:%M}" if reading.bar else RULE,
@@ -529,15 +562,18 @@ def _entry(
     reading: trend_buy.Reading,
     side: str = trend_buy.BUY,
     weighed: str = "",
+    *,
+    home: Home = HFM_HOME,
 ) -> Candidate:
     """A buy (or a sell, a short) at the limit or better, now or never; its stop-loss and
-    take-profit with it."""
+    take-profit with it, held by the demo's broker."""
     buy = side == trend_buy.BUY
     trend = "uptrend" if buy else "downtrend"
+    b = home.broker
     return Candidate.model_validate(
         {
             "account_alias": account.alias,
-            "instrument_key": hfm_demo.GOLD,
+            "instrument_key": home.gold,
             "side": side,
             "effect": "OPEN",
             "quantity": qty,
@@ -548,33 +584,33 @@ def _entry(
             "time_in_force": "IOC",
             "horizon": "hours (at most 24)",
             "thesis": (
-                f"{LABEL}, HFM demo 2 (virtual money): a forward test of the gold lab's best "
+                f"{LABEL}, {home.word} (virtual money): a forward test of the gold lab's best "
                 f"candidate. {reading.why}. Stop-loss {lv.stop} (2 × the 15-minute ATR "
                 f"{'below the ask' if buy else 'above the bid'}) and take-profit {lv.take_profit} "
-                "(twice as far), both held by HFM; closed after 24 hours at the latest. "
+                f"(twice as far), both held by {b}; closed after 24 hours at the latest. "
                 f"{weighed}. Not a proven edge: {trend_buy.EVIDENCE}."
             )[:4000],
             "plain_summary": (
-                f"HFM demo 2 ({LABEL}): {'buy' if buy else 'sell'} {qty.normalize():f} ounce of "
+                f"{home.word} ({LABEL}): {'buy' if buy else 'sell'} {qty.normalize():f} ounce of "
                 f"gold in the 4-hour and 1-hour {trend}. Stop {lv.stop}, target {lv.take_profit}, "
                 f"at most {risk:,.2f} to lose. A forward test, not a proven edge."
             )[:600],
-            "evidence": _evidence(reading, bid, ask),
+            "evidence": _evidence(reading, bid, ask, home),
             "counterarguments": [
                 "In the lab the target came first only about 31 to 37 times in 100.",
                 "The rule did not beat random timing; its BUY side lost in 2026.",
             ],
             "red_team": (
                 f"A{'n up' if buy else ' down'}trend can end at any moment; gold can gap past the "
-                "stop on news, and HFM then closes at the next price."
+                f"stop on news, and {b} then closes at the next price."
             ),
             "scenarios": [
-                {"name": "Target", "description": f"Gold reaches {lv.take_profit}: HFM closes."},
-                {"name": "Stop", "description": f"Gold reaches {lv.stop}: HFM closes."},
+                {"name": "Target", "description": f"Gold reaches {lv.take_profit}: {b} closes."},
+                {"name": "Stop", "description": f"Gold reaches {lv.stop}: {b} closes."},
                 {"name": "Time", "description": "Neither in 24 hours: the robot closes it."},
             ],
             "invalidation": [
-                f"HFM's bid at or below {lv.stop}" if buy else f"HFM's ask at or above {lv.stop}"
+                f"{b}'s bid at or below {lv.stop}" if buy else f"{b}'s ask at or above {lv.stop}"
             ],
             "entry_conditions": (
                 f"Limit buy at or below {lv.limit} (the ask + {SLIPPAGE}), now or never"
@@ -598,9 +634,12 @@ def _exit(
     why: str,
     *,
     long: bool = True,
+    home: Home = HFM_HOME,
 ) -> Candidate:
     """The time exit: for a buy a sell at the bid − 0.1 % at least, for a sell (a short) a buy
-    at the ask + 0.1 % at most; now or never; the stop stays on until HFM has closed it."""
+    at the ask + 0.1 % at most; now or never; the stop stays on until the broker has closed
+    it."""
+    b = home.broker
     limit = (
         hfm_demo._tick(price * (1 - hfm_demo.MARKUP), tick)
         if long
@@ -610,7 +649,7 @@ def _exit(
     return Candidate.model_validate(
         {
             "account_alias": account.alias,
-            "instrument_key": hfm_demo.GOLD,
+            "instrument_key": home.gold,
             "side": "SELL" if long else "BUY",
             "effect": "CLOSE",
             "quantity": qty,
@@ -620,20 +659,20 @@ def _exit(
             "max_slippage_bps": Decimal(15),
             "time_in_force": "IOC",
             "horizon": "now",
-            "thesis": f"{LABEL}, HFM demo 2: the {what} has been open {why}, the longest the "
-            "rule holds it, so it is closed. Its stop stays on until HFM has closed it.",
-            "plain_summary": f"HFM demo 2 ({LABEL}): {'sell' if long else 'buy back'} "
+            "thesis": f"{LABEL}, {home.word}: the {what} has been open {why}, the longest the "
+            f"rule holds it, so it is closed. Its stop stays on until {b} has closed it.",
+            "plain_summary": f"{home.word} ({LABEL}): {'sell' if long else 'buy back'} "
             f"{qty.normalize():f} ounce of gold after {why}.",
             "evidence": [
                 {
                     "kind": "QUOTE",
-                    "ref": f"quote:{hfm_demo.GOLD}",
-                    "summary": f"HFM {'bid' if long else 'ask'} {price}",
+                    "ref": f"quote:{home.gold}",
+                    "summary": f"{b} {'bid' if long else 'ask'} {price}",
                 }
             ],
             "counterarguments": ["The trade might still have reached its target later."],
             "red_team": "Closing on time can close just before a move to the target.",
-            "scenarios": [{"name": "Close", "description": "Closed at HFM's price."}],
+            "scenarios": [{"name": "Close", "description": f"Closed at {b}'s price."}],
             "invalidation": ["Not applicable to an exit"],
             "entry_conditions": (
                 f"Limit sell at or above {limit} (the bid − 0.1 %), now or never"

@@ -177,3 +177,49 @@ async def set_reconciliation_status(
     if reconciled:
         values["last_reconciled_at"] = now
     await conn.execute(update(accounts).where(accounts.c.id == account_id).values(**values))
+
+
+async def disable(
+    conn: AsyncConnection, *, account_id: uuid.UUID, actor: Actor, reason: str, now: datetime
+) -> bool:
+    """A demo account whose terminal is gone is DISABLED (S125: the robots' HFM demos, once
+    they moved to their own Exness demos): its books are kept as they are, it is no longer
+    reconciled or traded, and no mandate can be granted on it. Only a SANDBOX account, and only
+    while no mandate is active on it; True when it was disabled now."""
+    from cosmic.db.schema_execution import trading_mandates  # the trading core's own table
+
+    row = (
+        await conn.execute(
+            select(accounts.c.kind, accounts.c.status, accounts.c.alias).where(
+                accounts.c.id == account_id
+            )
+        )
+    ).first()
+    if row is None:
+        raise NotFoundError("account not found")
+    if row.kind != "SANDBOX":
+        raise ConflictError("only a demo account is disabled this way")
+    if row.status != "ACTIVE":
+        return False
+    active = await conn.scalar(
+        select(trading_mandates.c.id).where(
+            trading_mandates.c.account_id == account_id, trading_mandates.c.status == "ACTIVE"
+        )
+    )
+    if active is not None:
+        raise ConflictError(f"account {row.alias} still has an active mandate")
+    await conn.execute(
+        update(accounts)
+        .where(accounts.c.id == account_id, accounts.c.status == "ACTIVE")
+        .values(status="DISABLED", updated_at=now)
+    )
+    await record(
+        conn,
+        action="account.disabled",
+        actor=actor,
+        occurred_at=now,
+        entity_type="account",
+        entity_id=account_id,
+        payload={"alias": row.alias, "reason": reason[:500]},
+    )
+    return True
