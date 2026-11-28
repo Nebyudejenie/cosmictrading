@@ -59,7 +59,7 @@ from cosmic.core.money import ZERO
 from cosmic.db.engine import Database
 from cosmic.db.schema_gold import robot_starts
 from cosmic.db.schema_trading import accounts, bridge_state
-from cosmic.gold import hfm_demo, sim, trend_test
+from cosmic.gold import controls, hfm_demo, sim, trend_test
 from cosmic.gold import home as homes
 from cosmic.identity.service import Principal
 from cosmic.market import data as md
@@ -262,18 +262,19 @@ async def _flat(conn: AsyncConnection, account: Account, m: mandates.Mandate) ->
 
 
 async def retire(conn: AsyncConnection, now: datetime, spec: Spec | None = None) -> int:
-    """S125: once the robot's own Exness account is open, its run on another account (its
-    earlier HFM demo) ends, and that HFM demo account is DISABLED, each only while nothing of
-    the robot is open or on its way there. The owner is told once. How many runs ended."""
+    """S125, S128: once the owner's START has the robot running on its own Exness account,
+    its run on another account (its earlier HFM demo) opens nothing more: PAUSED while a trade
+    of it is still open or on its way there (the broker holds that trade's stop and target),
+    then ended, and that HFM demo account DISABLED. Its own demo account merely open (no
+    START yet) never stops the run it has: the owner decides the move with their START. The
+    owner is told once. How many runs ended."""
     spec = spec or robot_a()
-    if spec.broker == "HFM":
+    if spec.broker == "HFM" or not await running(conn, now, spec):
         return 0
     home = await own_account(conn, spec)
-    if home is None:
-        return 0
     moved = (
-        f"{spec.name} moved to its own Exness demo on {spec.terminal} (the owner's directive of "
-        "2026-11-28)"
+        f"{spec.name} moved to its own Exness demo on {spec.terminal} (the owner's START, after "
+        "their directive of 2026-11-28)"
     )
     ended = 0
     for m in await _mandates(conn, now, spec):
@@ -281,7 +282,19 @@ async def retire(conn: AsyncConnection, now: datetime, spec: Spec | None = None)
             continue
         account = await get_account(conn, account_id=m.account_id)
         if not await _flat(conn, account, m):
-            continue  # its trade keeps the broker's stop and target; ended once it closed
+            ctl = await controls.get(conn, m.id)
+            if ctl is not None and ctl.status == controls.RUNNING:
+                await controls.set_status(
+                    conn,
+                    m.id,
+                    controls.PAUSED,
+                    f"{moved}: it opens nothing more on {account.alias}; its open trade keeps "
+                    "the stop-loss and take-profit the broker holds, and this run ends once it "
+                    "has closed",
+                    now=now,
+                    actor=ACTOR,
+                )
+            continue
         await mandates.end(conn, mandate_id=m.id, status="REVOKED", by=ACTOR, reason=moved, now=now)
         disabled = False
         if account.broker_adapter in HFM_DEMOS and account.kind == "SANDBOX":
@@ -685,6 +698,7 @@ async def _start(
         )
         return "start refused"
     await _end(conn, armed.id, STARTED, now, mandate_id=mandate_id)
+    await retire(conn, now, spec)  # S128: its earlier run opens nothing more from now on
     m_terms = armed.terms or {}
     await _tell(
         conn,

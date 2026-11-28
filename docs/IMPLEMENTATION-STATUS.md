@@ -3407,3 +3407,18 @@ The owner asked to trade their real account from the dashboard now. That stays l
 - **Tests:**
   - `test_an_entry_the_price_has_left_is_not_filled_never_chased_and_never_a_trade`: on Exness's emulated demo the price moves 0.40 past the BUY's limit. Nothing fills, the one order keeps its limit, and the card counts sent 1, filled 0.
   - Robot B's Exness test counts sent 1, filled 1.
+
+## S128 — A robot moves to its Exness demo only by the owner's START (2026-11-28)
+
+- **The request:** the owner, 2026-11-28: "Do not silently switch Robot B from HFM to Exness or allow either robot to trade on the wrong account."
+- **The gap:** in S125 a robot's HFM run ended as soon as its own Exness account opened by itself, before any START.
+- **The fix (`robot_setup.retire`):**
+  - It acts only while the owner's START has the robot running on its own Exness account.
+  - The HFM run then opens nothing more: PAUSED while a trade of it is open (the broker holds that trade's stop and target), ended once it is flat, and its HFM account DISABLED.
+  - It runs at once after the START: after a START when ready (`_start`) and after Robot A's own START.
+- **Before any release** (outside the repo, `~/.cache/cosmic-checks/exness-move/`):
+  - `demo_fp.py` verifies each terminal from MT5 itself: demo, Exness, its demo server, USD, balance about 100, leverage, trading allowed, the Pro gold contract.
+  - `rebind.ps1` refuses a terminal holding the other robot's demo or the owner's own.
+- **Tests:**
+  - `test_the_move_waits_for_the_owners_start_then_ends_the_hfm_run`;
+  - `test_an_hfm_run_with_a_trade_still_open_opens_nothing_more_until_it_closes`.

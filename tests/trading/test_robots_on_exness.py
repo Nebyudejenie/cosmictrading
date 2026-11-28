@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import json
 import time
+import uuid
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from decimal import Decimal as D
@@ -33,7 +34,7 @@ from cosmic.db.schema_execution import orders, trade_intents, trading_mandates
 from cosmic.db.schema_gold import robot_starts
 from cosmic.db.schema_market import bars, instruments, sources
 from cosmic.db.schema_trading import accounts, bridge_state
-from cosmic.gold import hfm_demo, learning, robot_setup, sim, trend_test
+from cosmic.gold import controls, hfm_demo, learning, robot_setup, sim, trend_test
 from cosmic.market import hfm_candles
 from cosmic.trading import mandates
 from cosmic.trading.bridge_fast import BridgeFast, apply_fast
@@ -472,15 +473,11 @@ async def test_robot_a_sets_up_its_own_exness_demo_and_trades_a_signal_there_by_
         assert intent.plain_summary.startswith("Exness demo 2 (Robot A): buy 1 ounce")
 
 
-async def test_the_move_ends_robot_bs_run_on_its_hfm_demo_and_closes_that_account(
-    settings: Settings, db: Database, tmp_path: Path
-) -> None:
-    """Robot B ran on its HFM demo before the move, with nothing open there. The moment its own
-    Exness account opens, that run ends and the HFM account is disabled; its books stay."""
-    h, emus, adapters, _ = await _exness_world(settings, db)
-    async with bridge_running(db, h.env.clock, h.emu, tmp_path):
+async def _hfm_run_of_robot_b(h: Hfm, tmp_path: Path, settings: Settings) -> uuid.UUID:
+    """Robot B running on its HFM demo before the move (its mandate and rules)."""
+    async with bridge_running(h.env.db, h.env.clock, h.emu, tmp_path):
         await open_account(h, "100")
-        async with db.transaction() as conn:
+        async with h.env.db.transaction() as conn:
             old = await mandates.grant(
                 conn,
                 principal=principal_for(h.env.owner, h.env.clock),
@@ -488,15 +485,63 @@ async def test_the_move_ends_robot_bs_run_on_its_hfm_demo_and_closes_that_accoun
                 now=h.env.clock.now(),
                 settings=settings,
             )
-    async with _terminals(h, emus, tmp_path):
-        await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
+            await controls.create(
+                conn, controls.Controls(old), now=h.env.clock.now(), actor=robot_setup.ACTOR
+            )
+    return old
+
+
+async def _run_state(db: Database, mandate_id: uuid.UUID) -> tuple[str, str, str]:
     async with db.connect() as conn:
         status = await conn.scalar(
-            select(trading_mandates.c.status).where(trading_mandates.c.id == old)
+            select(trading_mandates.c.status).where(trading_mandates.c.id == mandate_id)
         )
+        ctl = await controls.get(conn, mandate_id)
         hfm = (await conn.execute(select(accounts).where(accounts.c.alias == "hfm-demo"))).one()
-    assert status == "REVOKED"
-    assert hfm.status == "DISABLED"
+    assert status is not None and ctl is not None
+    return status, ctl.status, hfm.status
+
+
+async def test_the_move_waits_for_the_owners_start_then_ends_the_hfm_run(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """S128 (the owner, 2026-11-28: "do not silently switch Robot B from HFM to Exness"): its own
+    Exness account opening by itself changes nothing on its HFM demo; the owner's START moves
+    it: with nothing open there, that run ends and the HFM account is disabled (books kept)."""
+    h, emus, adapters, _ = await _exness_world(settings, db)
+    old = await _hfm_run_of_robot_b(h, tmp_path, settings)
+    async with _terminals(h, emus, tmp_path):
+        opened = await robot_setup.tick(
+            h.env.db, h.env.clock, settings, adapters[BRIDGE_EXNESS_1], robot_setup.ROBOT_B
+        )
+        assert opened == "account opened"
+        assert await _run_state(db, old) == ("ACTIVE", controls.RUNNING, "ACTIVE")  # unchanged
+        await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
+    assert await _run_state(db, old) == ("REVOKED", controls.RUNNING, "DISABLED")
+
+
+async def test_an_hfm_run_with_a_trade_still_open_opens_nothing_more_until_it_closes(
+    settings: Settings, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S128: started on its Exness demo while a trade of its HFM run is still open (the broker
+    holds that trade's stop and target): the HFM run is PAUSED, so it opens nothing more there,
+    and ends once nothing of it is open."""
+    h, emus, adapters, _ = await _exness_world(settings, db)
+    old = await _hfm_run_of_robot_b(h, tmp_path, settings)
+    flat = False
+
+    async def _flat(*_: Any) -> bool:
+        return flat
+
+    monkeypatch.setattr(robot_setup, "_flat", _flat)
+    async with _terminals(h, emus, tmp_path):
+        await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
+        assert await _run_state(db, old) == ("ACTIVE", controls.PAUSED, "ACTIVE")
+        flat = True  # its trade closed at the broker's stop or target
+        await robot_setup.tick(
+            h.env.db, h.env.clock, settings, adapters[BRIDGE_EXNESS_1], robot_setup.ROBOT_B
+        )
+    assert await _run_state(db, old) == ("REVOKED", controls.PAUSED, "DISABLED")
 
 
 async def test_a_terminal_signed_in_to_another_account_reports_nothing_and_trades_nothing(

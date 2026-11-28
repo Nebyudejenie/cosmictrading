@@ -872,6 +872,7 @@ async def gold_test_start(request: Request) -> Response:
             conn, account=account, now=now, settings=st.settings, principal=principal
         )
         await robot_setup.cancel(conn, actor=principal.actor, now=now, why="started now")
+        await robot_setup.retire(conn, now, spec)  # S128: its earlier run opens nothing more
     return RedirectResponse("/gold/sim?started=test", status_code=303)
 
 
