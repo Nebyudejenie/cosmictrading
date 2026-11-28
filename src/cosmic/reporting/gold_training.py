@@ -43,6 +43,7 @@ from cosmic.core.money import ZERO
 from cosmic.db.schema_execution import post_trade_reviews, trade_intents, trading_mandates
 from cosmic.db.schema_gold import ai_gold_opinions, gold_hfm_decisions
 from cosmic.db.schema_market import bars, instruments, sources
+from cosmic.db.schema_trading import accounts
 
 RULE_VERSIONS = {  # the rules' versions; a change of rule is a new version (never in place)
     "gold_reading": "gold_reading v1 (S64–S79: M1 RSI-50 turn in the H1/D1 trend, 1.5×H1 ATR)",
@@ -106,6 +107,7 @@ class Trade:
     regime: str
     session: str
     ai_version: str
+    account: str = ""  # S129: the demo account it traded on; each account's record apart
 
     @property
     def outcome(self) -> str:
@@ -133,6 +135,8 @@ class Report:
     by_regime: dict[str, dict[str, Any]] = field(default_factory=dict)
     by_session: dict[str, dict[str, Any]] = field(default_factory=dict)
     rejected: list[tuple[str, int]] = field(default_factory=list)
+    # S129: each demo account apart (a robot's HFM demo and its own Exness demo never mixed)
+    by_account: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def _d(v: Any) -> Decimal | None:
@@ -140,12 +144,24 @@ def _d(v: Any) -> Decimal | None:
 
 
 def summary(trades: list[Trade]) -> dict[str, Any]:
-    """Win rate, profit factor and expectancy of a group of trades."""
+    """Win rate, profit factor, expectancy, net, the worst drawdown and the longest losing
+    streak of a group of trades (in the order they closed), after every cost."""
+    trades = sorted(trades, key=lambda t: t.closed_at)
     wins = [t.net for t in trades if t.net > 0]
     losses = [t.net for t in trades if t.net < 0]
     n = len(trades)
     gross_loss = -sum(losses, ZERO)
+    equity = peak = drawdown = ZERO
+    streak = worst = 0
+    for t in trades:
+        equity += t.net
+        peak = max(peak, equity)
+        drawdown = max(drawdown, peak - equity)
+        streak = streak + 1 if t.net < 0 else 0
+        worst = max(worst, streak)
     return {
+        "max_drawdown": drawdown.quantize(Decimal("0.01")),
+        "losing_streak": worst,
         "count": n,
         "win_rate": (Decimal(len(wins)) / n * 100).quantize(Decimal("0.1")) if n else None,
         "profit_factor": (sum(wins, ZERO) / gross_loss).quantize(Decimal("0.01"))
@@ -198,6 +214,10 @@ def report(trades: list[Trade], rejected: list[tuple[str, int]]) -> Report:
     for t in trades:
         groups[t.session].append(t)
     out.by_session = {k: summary(v) for k, v in sorted(groups.items())}
+    groups = defaultdict(list)
+    for t in trades:
+        groups[t.account or "unknown"].append(t)
+    out.by_account = {k: summary(v) for k, v in sorted(groups.items())}
     return out
 
 
@@ -246,8 +266,10 @@ async def trades(conn: AsyncConnection, limit: int = 500) -> list[Trade]:
                 post_trade_reviews.c.realized_pnl,
                 trading_mandates.c.strategy_key,
                 trading_mandates.c.timeframe.label("tf"),
+                accounts.c.alias.label("account_alias"),
             )
             .join(post_trade_reviews, post_trade_reviews.c.intent_id == trade_intents.c.id)
+            .join(accounts, accounts.c.id == trade_intents.c.account_id)
             .join(
                 trading_mandates,
                 trading_mandates.c.id
@@ -316,6 +338,7 @@ async def trades(conn: AsyncConnection, limit: int = 500) -> list[Trade]:
                 ai_version=f"{opinion.provider_key} {opinion.model_id}"
                 if opinion is not None
                 else "no AI opinion in force",
+                account=r.account_alias,
             )
         )
     return out

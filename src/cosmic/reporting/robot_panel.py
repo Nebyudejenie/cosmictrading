@@ -292,6 +292,8 @@ class Panel:
     gaps: list[venue_balance.Gap] = field(default_factory=list)
     margin: Decimal | None = None  # the leverage HFM's gold may be held at on a demo account
     limits: Limits | None = None  # S100: R08's limits that stop the 100 USD robot first
+    # S129: the closed demo trades of each account apart (a robot's HFM demo and its Exness demo)
+    by_account: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 async def _open_trades(
@@ -453,4 +455,5 @@ async def build(conn: AsyncConnection, now: datetime) -> Panel:
         gaps=await _gaps(conn),
         margin=policy.margin_for("HFM", "CFD", "SANDBOX"),
         limits=await _limits(conn, robots, policy),
+        by_account=report.by_account,
     )

@@ -30,7 +30,18 @@
   <p class="muted">A handful of trades says little: about 400 trades are needed before a small edge stands out from luck.</p>
 </section>
 
-{% for title, groups in (("By market regime", rep.by_regime), ("By session", rep.by_session)) %}
+<section class="card" aria-labelledby="acct-h">
+  <h2 id="acct-h">Each demo account apart</h2>
+  <p class="muted">A robot's HFM demo and its own Exness demo are separate records: their results are never added together here.</p>
+  {% if rep.by_account %}
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">Account</th><th scope="col" class="num">Trades</th><th scope="col" class="num">Win rate</th><th scope="col" class="num">Expectancy</th><th scope="col" class="num">Net after costs</th><th scope="col" class="num">Profit factor</th><th scope="col" class="num">Worst drawdown</th><th scope="col" class="num">Longest losing streak</th></tr></thead>
+    <tbody>{% for k, v in rep.by_account.items() %}<tr><th scope="row">{{ k }}</th><td class="num">{{ v.count }}</td><td class="num">{{ v.win_rate|plain ~ " %" if v.win_rate is not none else "—" }}</td><td class="num">{{ v.expectancy|dec(2) if v.expectancy is not none else "—" }}</td><td class="num">{{ v.net|dec(2) }}</td><td class="num">{{ v.profit_factor|plain if v.profit_factor is not none else "—" }}</td><td class="num">{{ v.max_drawdown|dec(2) }}</td><td class="num">{{ v.losing_streak }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<p class="muted">No closed trades yet.</p>{% endif %}
+</section>
+
+{% for title, groups in (("By market regime (every account together)", rep.by_regime), ("By session (every account together)", rep.by_session)) %}
 <section class="card">
   <h2>{{ title }}</h2>
   {% if groups %}

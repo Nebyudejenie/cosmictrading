@@ -3422,3 +3422,17 @@ The owner asked to trade their real account from the dashboard now. That stays l
 - **Tests:**
   - `test_the_move_waits_for_the_owners_start_then_ends_the_hfm_run`;
   - `test_an_hfm_run_with_a_trade_still_open_opens_nothing_more_until_it_closes`.
+
+## S129 — Each demo account's record apart: HFM and Exness never added together (2026-11-28)
+
+- **The request:** the owner, 2026-11-28: "Keep HFM and Exness performance completely separate."
+- **The gap:**
+  - The learning cards were already per run. But the training report and the home page's headline grouped closed trades by rule, not by account.
+  - After the move, Robot B's HFM trades and its Exness trades would have made one number.
+- **The fix (`reporting/gold_training`):**
+  - Each trade carries its account (`Trade.account`).
+  - `Report.by_account` gives each account's own trades, win rate, expectancy, net after costs, profit factor, worst drawdown and longest losing streak (`summary`, in the order the trades closed).
+- **Pages:**
+  - The training report opens with "Each demo account apart". Its tables by regime and by session say that they put every account together.
+  - The home page's results tile shows each account apart and no combined figure.
+- **Tests:** `tests/unit/test_gold_training_accounts.py`.
