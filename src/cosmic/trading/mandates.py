@@ -132,6 +132,8 @@ GOLD_TREND_BUY = "gold_trend_buy"
 # terminal 2 now, its HFM demo there before; each the gold of its own broker.
 ROBOT_A_ADAPTERS = frozenset({"hfm_mt5_demo_2", "exness_mt5_demo_2"})
 ROBOT_A_GOLD = {"hfm_mt5_demo_2": "CFD:XAU/USD@HFM", "exness_mt5_demo_2": "CFD:XAU/USD@EXNESS"}
+# The gold the robots trade on their own candles, not on a stored signal series (S125).
+ROBOT_OWN_SERIES = frozenset({"CFD:XAU/USD@EXNESS"})
 # Robot B's demos (S125): its own Exness demo on terminal 1 now, its HFM demo there before.
 ROBOT_B_GOLD = {
     "hfm_mt5_demo": "CFD:XAU/USD@HFM",
@@ -155,8 +157,6 @@ AUTO_SIGNAL_SERIES: dict[str, str] = {
     "CFD:BTC/USD@HFM": "SPOT:BTC/USDT@BINANCE",
     "CFD:XAU/USD@HFM": "SPOT:PAXG/USDT@BINANCE",
     "CFD:XAU/USD@HFM_CENT": "SPOT:PAXG/USDT@BINANCE",  # paper, HFM Cent terms (S38)
-    # S125 (ADR-046): Exness's gold has its own stored candles, the robots' market data.
-    "CFD:XAU/USD@EXNESS": "CFD:XAU/USD@EXNESS",
     "SPOT:BTC/USDT@BINANCE": "SPOT:BTC/USDT@BINANCE",
     "SPOT:PAXG/USDT@BINANCE": "SPOT:PAXG/USDT@BINANCE",
 }
@@ -634,7 +634,9 @@ async def _grant(
             "and its proposal would expire before you could answer"
         )
     for key in terms.instruments:
-        if key not in AUTO_SIGNAL_SERIES:
+        # S125 (ADR-046): the robots read their own broker's candles (``hfm_candles.FEED``),
+        # Exness's since the move; the other rules read a stored series.
+        if key not in AUTO_SIGNAL_SERIES and not (gold and key in ROBOT_OWN_SERIES):
             raise ConflictError(f"{key} has no signal series for the auto-trader")
         inst = await md.instrument_by_key(conn, key)
         if inst.venue_key != account.venue_key or not inst.tradable:
