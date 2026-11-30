@@ -219,20 +219,23 @@ async def test_start_when_ready_is_one_lapses_can_be_cancelled_and_is_refused_fo
                 why="cancelled by you",
             )
         await _arm(h)
-        _later(h, (emu1, emu2), days=3, minutes=1)  # past its life, before the demo is ready
-        assert await _tick(h, second) in ("waiting", "market closed")
-        ends = [(s.ended, s.reason) for s in await _starts(h)]
-        assert ends == [
-            ("CANCELLED", "cancelled by you"),
-            ("EXPIRED", "its demo was not ready in time"),
-        ]
-        assert any(t.startswith("ROBOT A — your START WHEN READY lapsed") for t in await _told(h))
-        # The owner who approved can no longer approve trades: the start is refused, said.
-        await _arm(h)
-        async with db.transaction() as conn:
-            await conn.execute(
-                update(users).where(users.c.id == h.env.owner.user_id).values(is_active=False)
-            )
+    # Past its life, before the demo is ready: the terminals report nothing after the jump (S130:
+    # with them still reporting every 20 ms, one report could land between the jump and the step,
+    # and the demo, fresh again, then opened; a full check failed on that race on 2026-11-30).
+    _later(h, (emu1, emu2), days=3, minutes=1)
+    assert await _tick(h, second) in ("waiting", "market closed")
+    ends = [(s.ended, s.reason) for s in await _starts(h)]
+    assert ends == [
+        ("CANCELLED", "cancelled by you"),
+        ("EXPIRED", "its demo was not ready in time"),
+    ]
+    assert any(t.startswith("ROBOT A — your START WHEN READY lapsed") for t in await _told(h))
+    # The owner who approved can no longer approve trades: the start is refused, said.
+    await _arm(h)
+    async with db.transaction() as conn:
+        await conn.execute(
+            update(users).where(users.c.id == h.env.owner.user_id).values(is_active=False)
+        )
     async with bridges_running(
         db, h.env.clock, {BRIDGE: emu1, BRIDGE_2: emu2}, tmp_path, lanes=True
     ):
