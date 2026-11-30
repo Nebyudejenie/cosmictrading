@@ -30,6 +30,7 @@ from sqlalchemy import select
 
 from cosmic.core.config import Settings
 from cosmic.db.engine import Database
+from cosmic.db.schema import incidents
 from cosmic.db.schema_execution import orders, trade_intents, trading_mandates
 from cosmic.db.schema_gold import robot_starts
 from cosmic.db.schema_market import bars, instruments, sources
@@ -51,6 +52,7 @@ from cosmic.trading.brokers.mt5_bridge import (
     market_bridge,
     symbols_of,
 )
+from cosmic.trading.context_builder import critical_categories
 from cosmic.trading.policy import active_policy, change_policy
 from cosmic.trading.services import TradingServices
 from tests.helpers import principal_for
@@ -567,3 +569,41 @@ async def test_a_terminal_signed_in_to_another_account_reports_nothing_and_trade
         )
     assert setup.stage == "WAITING" and "not reporting" in setup.text
     assert received is not None
+
+
+async def _alarm(db: Database, key: str) -> tuple[str, str | None] | None:
+    async with db.connect() as conn:
+        row = (
+            await conn.execute(
+                select(incidents.c.status, incidents.c.resolution).where(
+                    incidents.c.dedup_key == key
+                )
+            )
+        ).first()
+    return None if row is None else (row.status, row.resolution)
+
+
+async def test_a_moved_terminals_old_hfm_alarm_ends_once_its_bound_bridge_reports_its_demo(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """S130 (production, 2026-11-30): the owner signed terminal 1 in to Robot B's Exness demo while
+    its old HFM bridge still ran. That bridge saw an account other than its HFM demo and raised
+    the CRITICAL security alarm, which stops every account (R15); once it is gone it never reports
+    again to clear it. The terminal's bound bridge reporting its own demo ends that alarm, only
+    after the old bridge has been silent for two minutes (while it reports, its alarm stands)."""
+    h, emus, _, _ = await _exness_world(settings, db)
+    key = "trading.bridge_not_demo:hfm-demo"
+    async with bridge_running(h.env.db, h.env.clock, h.emu, tmp_path):
+        await open_account(h, "100")
+        h.emu.number = 99_000_001  # the owner signs terminal 1 in to another (Exness) account
+        await _reported(h.emu)
+    assert await _alarm(db, key) == ("OPEN", None)
+    async with db.connect() as conn:
+        assert "SECURITY" in await critical_categories(conn)
+    async with _terminals(h, emus, tmp_path):
+        assert (await _alarm(db, key) or ("",))[0] == "OPEN"  # the old bridge reported just now
+        await _later(h, emus, 150)  # it stays silent: the terminal's bridge was rebound
+    status, why = await _alarm(db, key) or ("", None)
+    assert status == "RESOLVED" and why is not None and "moved to exness-demo-1" in why
+    async with db.connect() as conn:
+        assert "SECURITY" not in await critical_categories(conn)

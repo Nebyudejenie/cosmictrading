@@ -50,6 +50,7 @@
   - Gold's Exness prices then come only from terminal 3's demo bridge, while the owner's demo is signed in there.
   - The pages say what is missing.
 - Fail closed: a terminal signed in to another account than its robot's own is refused every order (`OTHER_ACCOUNT`), and its bound bridge reports nothing.
+- S130: the HFM bridge a terminal ran before the move raises its alarms when the owner signs that terminal in to the robot's Exness demo (an account not its HFM demo). That program never reports again once the terminal's bridge is rebound, so those alarms (one is CRITICAL and stops every account) end when the terminal's bound bridge reports its own demo, and only after the old bridge has been silent for two minutes.
 - The home page's HFM sections are hidden once the HFM demo account is disabled. The robots' card and the gold page show each robot's own Exness demo. The gold page has a START-when-ready button for each robot.
 - Tests:
   - `tests/trading/test_robots_on_exness.py` (marked `exness_market`, the product's own setting): the candle feed and its failover; each robot setting itself up and trading only its own demo; the move; a terminal on another account.

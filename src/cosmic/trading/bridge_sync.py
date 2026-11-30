@@ -20,6 +20,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Select, desc, func, literal_column, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.core.clock import Clock
 from cosmic.core.config import Settings
@@ -43,6 +44,8 @@ from cosmic.trading.brokers.mt5_bridge import (
     BRIDGE_REAL,
     BRIDGES,
     CONNECTION_COMMANDS,
+    PREDECESSOR,
+    PREDECESSOR_SILENT,
     QUOTE,
     QUOTE_SOURCE,
     STATUS_SOURCE,
@@ -195,6 +198,26 @@ async def _candles(db: Database, sync: BridgeSync, bridge: HfmBridge, now: datet
         log.warning("hfm_candles_failed", error=scrub_text(str(exc))[:300])
 
 
+async def _moved_terminal(conn: AsyncConnection, name: str, now: datetime) -> None:
+    """S130: a robot's terminal moved to its own Exness demo (ADR-046). Its bound bridge ``name``
+    (which only that terminal's token may sync, and which reports only while its own demo is
+    signed in) reports that demo. The HFM bridge it ran before raised its alarms on the way (an
+    account that is not its HFM demo, or none); that program is gone and never reports again, so
+    nothing would clear them, and a CRITICAL one stops every account (R15). They are resolved
+    here, only once the old bridge has been silent for ``PREDECESSOR_SILENT``: while it still
+    reports, its own reports keep or clear its alarms (fail closed)."""
+    old = PREDECESSOR[name]
+    last = await conn.scalar(select(bridge_state.c.received_at).where(bridge_state.c.bridge == old))
+    if last is not None and now - last < PREDECESSOR_SILENT:
+        return
+    why = (
+        f"the terminal moved to {name}, bound to its own Exness demo, which it reports "
+        f"(ADR-046); {old} no longer runs there"
+    )
+    for k in (f"trading.bridge_not_demo:{old}", f"trading.bridge_signed_out:{old}"):
+        await resolve_by_key(conn, dedup_key=k, now=now, resolution=why)
+
+
 async def apply_sync(
     db: Database, clock: Clock, sync: BridgeSync, settings: Settings | None = None
 ) -> list[dict[str, Any]]:
@@ -243,6 +266,8 @@ async def apply_sync(
             await resolve_by_key(conn, dedup_key=out_key, now=now, resolution="signed in again")
         if demo:
             await resolve_by_key(conn, dedup_key=key, now=now, resolution="demo account again")
+            if sync.bridge in PREDECESSOR:
+                await _moved_terminal(conn, sync.bridge, now)
         elif signed_out:
             # No account at all (a new terminal waiting for its first sign-in, or MT5 restarting):
             # nothing can be traded, so this is not the non-demo alarm. Said only where an account

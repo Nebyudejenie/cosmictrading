@@ -133,6 +133,11 @@ BRIDGES: dict[str, HfmBridge] = {
 # The bridges bound to one Exness demo each: the owner's (terminal 3), Robot B's (terminal 1) and
 # Robot A's (terminal 2).
 EXNESS_DEMOS = frozenset({BRIDGE_EXNESS, BRIDGE_EXNESS_1, BRIDGE_EXNESS_2})
+# S130: the HFM demo bridge each robot's terminal ran before the move (ADR-046). The alarms that
+# old bridge raised (an account not its HFM demo, or none) describe a program that no longer runs
+# there once the terminal's bound bridge reports its own Exness demo and the old one is silent.
+PREDECESSOR = {BRIDGE_EXNESS_1: BRIDGE, BRIDGE_EXNESS_2: BRIDGE_2}
+PREDECESSOR_SILENT = timedelta(minutes=2)
 # S125 (ADR-046): Exness's gold candles come from one of these at a time, the first that reports
 # (each reports only while its own demo is signed in): the robots' terminals first, the owner's
 # demo on terminal 3 last. HFM's came from its primary bridge alone.
