@@ -192,6 +192,29 @@ class AIGateway:
             return AIResult("INVALID_OUTPUT", reasons=reasons)
         return AIResult("WAITING_FOR_AI", reasons=reasons or ["all eligible routes failed"])
 
+    async def trial(self, route: Route, task: AITask) -> str:
+        """S131: one request to one model, outside any task's order, so that a model no task has
+        asked lately has a record too (``trials``). The same safety check, quota, accounting,
+        breaker and billing rules as a task's request; never cached. OK, INVALID, FAILED,
+        NO_QUOTA or BLOCKED."""
+        async with self.db.connect() as conn:
+            await keystore.refresh(conn, self.settings)
+        schema_hint = task.output_model.model_json_schema()
+        messages = build_messages(task.instructions, schema_hint, task.data)
+        try:
+            check_outbound(messages, task.classification, task.forbidden_values)
+        except OutboundBlockedError:
+            return "BLOCKED"
+        async with self.db.connect() as conn:
+            ok, _ = await state.quota_available(conn, route.provider, self.clock.now())
+        if not ok:
+            return "NO_QUOTA"
+        request_hash = canonical_hash({"trial": route.model_id, "t": task.task_type})
+        result = await self._call(route, task, messages, request_hash, [])
+        if result is None:
+            return "FAILED"
+        return "INVALID" if result == "INVALID" else "OK"
+
     async def _call(
         self,
         route: Route,
@@ -242,11 +265,13 @@ class AIGateway:
                         http_status=exc.http_status,
                         error=str(exc),
                     )
-                    circuit = await state.record_failure(conn, p.key, now, str(exc))
-                    if exc.http_status == 404:  # the model is gone: a day's rest (S107)
-                        await state.record_missing_model(conn, p.key, now, route.model_id)
-                reasons.append(f"{p.key}: {exc}")
-                if circuit == "OPEN" or not isinstance(exc, AIUnavailableError) or attempt == 1:
+                    if exc.http_status == 404:  # this model is gone: it alone rests a day (S131)
+                        await state.record_missing_model(conn, p.key, now, route.model_id, str(exc))
+                        circuit = "MODEL_GONE"
+                    else:
+                        circuit = await state.record_failure(conn, p.key, now, str(exc))
+                reasons.append(f"{p.key}/{route.model_id}: {exc}")
+                if circuit != "CLOSED" or not isinstance(exc, AIUnavailableError) or attempt == 1:
                     return None
                 await asyncio.sleep(random.uniform(0, self.retry_base))  # noqa: S311 - backoff jitter  # nosec B311
                 continue

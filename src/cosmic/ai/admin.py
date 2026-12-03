@@ -9,11 +9,14 @@ from typing import Any
 from sqlalchemy import desc, func, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from cosmic.ai import keystore, state
+from cosmic.ai import keystore, performance, state
 from cosmic.ai.adapters.http import AIHttpClient
 from cosmic.ai.adapters.openai_compat import AIError, openrouter_model_pricing, pricing_is_zero
+from cosmic.ai.gateway import TIERS
 from cosmic.ai.policy import (
+    Route,
     active_attestation,
+    eligible_routes,
     model_eligibility,
     provider_eligibility,
     provider_state,
@@ -31,6 +34,7 @@ from cosmic.db.schema_ai import (
 )
 from cosmic.identity.capabilities import Capability
 from cosmic.identity.service import Principal, require
+from cosmic.worker import queue
 
 MAX_ATTESTATION_DAYS = 30
 MAX_REVIEW_DAYS = 30
@@ -145,6 +149,14 @@ async def approve_model(
             review_expires_at=now + timedelta(days=review_days),
         )
     )
+    if p.runtime_price_check:  # its live price at once, not at the next 6-hourly check (S131)
+        await queue.enqueue(
+            conn,
+            kind="ai.price_check",
+            now=now,
+            priority=queue.PRIORITY_DEFAULT,
+            idempotency_key=f"ai.price_check:{approval_id}",
+        )
     await record(
         conn,
         action="ai.model_approved",
@@ -218,17 +230,57 @@ async def run_price_checks(
     return results
 
 
+def _present(
+    settings: Settings, portal: dict[str, Any], key_status: dict[str, str] | None
+) -> dict[str, bool]:
+    """Whether each provider has a key, as the web process can know it (it holds none)."""
+    return {
+        p.key: p.key in portal
+        or p.api_key(settings) is not None
+        or (key_status or {}).get(p.key) == "CONFIGURED"
+        for p in load_registry(settings).values()
+    }
+
+
+def _nth(n: int) -> str:
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+async def task_order(
+    conn: AsyncConnection,
+    settings: Settings,
+    now: datetime,
+    key_status: dict[str, str] | None = None,
+) -> list[tuple[str, list[Route]]]:
+    """S131: each task and the models it asks, in order (the first that answers serves it)."""
+    present = _present(settings, await keystore.active(conn), key_status)
+    registry = load_registry(settings)
+    out = []
+    for task_type, tiers in TIERS.items():
+        routes, _ = await eligible_routes(conn, registry, settings, now, tiers, key_present=present)
+        out.append((performance.TASK_LABELS.get(task_type, task_type), routes))
+    return out
+
+
 async def provider_overview(
     conn: AsyncConnection,
     settings: Settings,
     now: datetime,
     key_status: dict[str, str] | None = None,
+    order: list[tuple[str, list[Route]]] | None = None,
 ) -> list[dict[str, Any]]:
     """Provider health for the portal. ``key_status`` is what the worker reported
     (CONFIGURED / NOT_CONFIGURED / UNKNOWN); the web process holds no AI keys itself."""
     out: list[dict[str, Any]] = []
     day_start = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
     portal = await keystore.active(conn)  # the owner's encrypted portal keys (S81), never read
+    records = await performance.records(conn, now)
+    serves: dict[tuple[str, str], list[str]] = {}
+    for label, routes in order or []:
+        for i, r in enumerate(routes):
+            serves.setdefault((r.provider.key, r.model_id), []).append(
+                f"{label} (asked {_nth(i + 1)} of {len(routes)})"
+            )
     for p in load_registry(settings).values():
         reported = (key_status or {}).get(p.key)
         present = p.key in portal or p.api_key(settings) is not None or reported == "CONFIGURED"
@@ -273,7 +325,15 @@ async def provider_overview(
                 "reasons": elig.reasons,
                 "attestation": att,
                 "state": st,
-                "models": [{"row": m, "eligibility": model_eligibility(p, m, now)} for m in models],
+                "models": [
+                    {
+                        "row": m,
+                        "eligibility": model_eligibility(p, m, now),
+                        "record": records.get((p.key, m.model_id), performance.Record()).text(),
+                        "serves": serves.get((p.key, m.model_id), []),
+                    }
+                    for m in models
+                ],
                 "usage": {u.status: u.n for u in usage},
                 "reported_cost_today": sum((u.cost for u in usage), 0),
                 "key_configured": present,

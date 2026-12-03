@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from cosmic.ai import admin, connection_test, gold_opinion
+from cosmic.ai import admin, connection_test, gold_opinion, trials
 from cosmic.ai.adapters.http import make_client
 from cosmic.ai.gateway import AIGateway
 from cosmic.worker.context import WorkerContext
@@ -45,6 +45,16 @@ def register(registry: Registry, ctx: WorkerContext) -> None:
             await gold_opinion.opine(ctx.db, gw, ctx.clock.now())
 
     registry.every(Periodic("ai.gold_opinion", 60, PRIORITY_DEFAULT))
+
+    @registry.handler("ai.model_trial")
+    async def model_trial(ctx: WorkerContext, _p: dict[str, Any]) -> None:
+        """Each approved model that nothing asked for six hours answers a fixed sample, so the
+        tasks can order the models by their records (S131)."""
+        gw = ctx.services.get("ai")
+        if isinstance(gw, AIGateway):
+            await trials.run(ctx.db, gw, ctx.clock.now())
+
+    registry.every(Periodic("ai.model_trial", 1800, PRIORITY_DEFAULT))
 
     @registry.handler("ai.test_provider")
     async def test_provider(ctx: WorkerContext, p: dict[str, Any]) -> None:

@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from cosmic.ai import performance
 from cosmic.ai.registry import ProviderConfig
 from cosmic.core.config import Settings
 from cosmic.db.schema_ai import ai_model_approvals, ai_provider_attestations, ai_provider_state
@@ -22,6 +23,7 @@ class Route:
     model_id: str
     tier: str
     approval_id: Any
+    record: performance.Record = field(default_factory=performance.Record)
 
 
 @dataclass
@@ -100,6 +102,11 @@ def model_eligibility(p: ProviderConfig, approval: Any, now: datetime) -> Eligib
             or now - approval.price_checked_at > PRICE_CHECK_MAX_AGE
         ):
             reasons.append("live price check missing or older than 24 h")
+        elif approval.price_check_result == "NOT_LISTED":
+            reasons.append(
+                "not one of the provider's chat models (an embedding model, or no longer "
+                "offered): it can do no task here"
+            )
         elif approval.price_check_result != "ZERO":
             reasons.append(f"live price check result: {approval.price_check_result}")
     return Eligibility(not reasons, reasons)
@@ -111,9 +118,16 @@ async def eligible_routes(
     settings: Settings,
     now: datetime,
     tiers: tuple[str, ...],
+    *,
+    key_present: dict[str, bool] | None = None,
 ) -> tuple[list[Route], list[str]]:
+    """The routes a task may use, in the order it asks them: tier by tier as the task lists
+    them, and within a tier by each model's measured record (S131, ``performance``).
+    ``key_present`` lets the web portal, which holds no keys, use what the worker reported."""
     routes: list[Route] = []
     why: list[str] = []
+    record = await performance.records(conn, now)
+    resting = await performance.resting(conn, now)
     for tier in tiers:
         approvals = list(
             await conn.execute(
@@ -122,17 +136,44 @@ async def eligible_routes(
                 .order_by(ai_model_approvals.c.approved_at)
             )
         )
+        found: list[Route] = []
         for a in approvals:
             p = providers.get(a.provider_key)
             if p is None:
                 why.append(f"{a.provider_key}/{a.model_id}: provider not in registry")
                 continue
-            pe = await provider_eligibility(conn, p, settings, now)
+            pe = await provider_eligibility(
+                conn,
+                p,
+                settings,
+                now,
+                key_present=None if key_present is None else key_present.get(p.key, False),
+            )
             me = model_eligibility(p, a, now)
+            until = resting.get((p.key, a.model_id))
+            if until is not None:
+                me = Eligibility(
+                    False,
+                    [
+                        *me.reasons,
+                        f"{p.name} said it is not there (HTTP 404): it rests until "
+                        f"{until:%Y-%m-%d %H:%M} UTC",
+                    ],
+                )
             if pe.ok and me.ok:
-                routes.append(Route(p, a.model_id, tier, a.id))
+                found.append(
+                    Route(
+                        p,
+                        a.model_id,
+                        tier,
+                        a.id,
+                        record.get((p.key, a.model_id), performance.Record()),
+                    )
+                )
             else:
                 why.append(f"{p.key}/{a.model_id}: " + "; ".join(pe.reasons + me.reasons))
+        found.sort(key=lambda r: r.record.sort_key())  # stable: the order approved breaks ties
+        routes.extend(found)
     if not routes and not why:
         why.append("no model has been approved for this task")
     return routes, why

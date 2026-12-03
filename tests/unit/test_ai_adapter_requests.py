@@ -61,3 +61,37 @@ async def test_a_refusal_records_the_providers_code_and_nothing_it_generated() -
     for text in ("not json", '{"error": "a sentence, not a code"}', '{"error": {"code": "A B"}}'):
         with pytest.raises(AIError, match=r"^request refused HTTP 404$"):
             await _send("openrouter", "vendor/gone:free", 404, text)
+
+
+@pytest.mark.parametrize(
+    ("message", "why"),
+    [
+        (
+            "No endpoints found matching your data policy (Free model publication). "
+            "Configure: https://openrouter.ai/settings/privacy",
+            "the account's privacy settings exclude this free model",
+        ),
+        ("No endpoints found for vendor/gone:free.", "no provider serves it now"),
+        (
+            "No allowed providers are available for the selected model.",
+            "no provider the account allows serves it",
+        ),
+        ("Something else entirely", None),
+    ],
+)
+async def test_a_model_not_there_says_why_in_a_fixed_phrase_never_the_message(
+    message: str, why: str | None
+) -> None:
+    """S131: OpenRouter answers HTTP 404 both for a withdrawn model and for a free model the
+    account's privacy settings exclude; only its message tells them apart, so the record keeps a
+    fixed phrase for it, never the message."""
+    with pytest.raises(AIError) as refused:
+        await _send(
+            "openrouter",
+            "vendor/model:free",
+            404,
+            json.dumps({"error": {"message": message, "code": 404}}),
+        )
+    assert refused.value.http_status == 404
+    assert str(refused.value) == "request refused HTTP 404" + (f" ({why})" if why else "")
+    assert "Configure" not in str(refused.value) and "entirely" not in str(refused.value)

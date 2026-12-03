@@ -5,6 +5,13 @@
 <h1>AI providers</h1>
 <p><a href="/ai/connections">AI Configuration → API Connections</a>: add, test or revoke API keys.</p>
 <p>Policy: <strong>{{ policy }}</strong>. Inference budget: <strong>$0</strong>. No paid fallback, no local models. Free tiers have finite, changing quotas and may retain prompts; only public or non-sensitive data is sent. Trading safety never depends on AI.</p>
+<section class="card" aria-labelledby="tasks-h">
+  <h2 id="tasks-h">Who does which task</h2>
+  <p class="muted">Each task asks its models in this order and uses the first that answers. The order is each model's measured record over the last 7 days (answers in the required form, then speed); a model not asked lately answers a fixed sample every 6 hours, so its record is measured too. Your tier (SMALL or LARGE) says which tasks a model may serve.</p>
+  <table><thead><tr><th scope="col">Task</th><th scope="col">Models, in the order asked</th></tr></thead><tbody>
+  {% for name, routes in tasks %}<tr><th scope="row">{{ name }}</th><td>{% for r in routes %}{{ loop.index }}. {{ r.model_id }} <span class="muted">({{ r.provider.name }}: {{ r.record.text() }})</span>{% if not loop.last %}<br>{% endif %}{% else %}<span class="muted">no model can serve it now</span>{% endfor %}</td></tr>
+  {% endfor %}</tbody></table>
+</section>
 {% for it in providers %}{% set p = it.provider %}
 <section class="card">
   <h2>{{ p.name }} {{ label("SUCCESS" if it.status == "AVAILABLE" else ("NOT_CONFIGURED" if it.status in ("NOT_CONFIGURED","DISABLED") else "WARNING")) }} {{ it.status }}</h2>
@@ -21,7 +28,7 @@
   </tbody></table>
   <h3>Approved models</h3>
   <table><tbody>
-  {% for m in it.models %}<tr><td>{{ m.row.model_id }}</td><td>{{ m.row.tier }}</td><td>{{ label("SUCCESS" if m.eligibility.ok else "FAILED") }} {{ m.eligibility.reasons|join("; ") }}</td><td>review by {{ m.row.review_expires_at|ts }}</td>
+  {% for m in it.models %}<tr><td>{{ m.row.model_id }}</td><td>{{ m.row.tier }}</td><td>{{ label("SUCCESS" if m.eligibility.ok else "FAILED") }} {{ m.eligibility.reasons|join("; ") }}<br><span class="muted">Record (7 days): {{ m.record }} · Tasks: {{ m.serves|join("; ") if m.serves else "none now" }}</span></td><td>review by {{ m.row.review_expires_at|ts }}</td>
     <td>{% if principal.has("ADMINISTER_SYSTEM") %}<form method="post" action="/ai/models/{{ m.row.id }}/revoke"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">{{ code_field(mfa_fresh, "code-revoke-" ~ m.row.id) }}<button type="submit" class="link">Revoke</button></form>{% endif %}</td></tr>
   {% else %}<tr><td class="muted">No model approved.</td></tr>{% endfor %}
   </tbody></table>

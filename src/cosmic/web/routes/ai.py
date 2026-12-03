@@ -26,9 +26,15 @@ async def ai_page(request: Request) -> Response:
     principal = await authorize(request, Capability.VIEW)
     async with st.db.connect() as conn:
         keys = await integration_view(conn, st.settings, st.clock.now())
-        overview = await admin.provider_overview(conn, st.settings, st.clock.now(), keys)
+        order = await admin.task_order(conn, st.settings, st.clock.now(), keys)
+        overview = await admin.provider_overview(conn, st.settings, st.clock.now(), keys, order)
     return await render(
-        request, "ai.html", principal, providers=overview, policy=st.settings.ai_policy
+        request,
+        "ai.html",
+        principal,
+        providers=overview,
+        tasks=order,
+        policy=st.settings.ai_policy,
     )
 
 

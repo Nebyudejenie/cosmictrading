@@ -67,6 +67,26 @@ def _error_code(text: str) -> str | None:
     return code if isinstance(code, str) and _CODE.fullmatch(code) else None
 
 
+# Why a provider says a model is not there (HTTP 404), as a fixed phrase for the record (S131):
+# OpenRouter answers 404 both for a withdrawn model and for a free model the account's privacy
+# settings exclude, and only its message tells them apart. The message itself is never kept.
+_NOT_THERE = (
+    ("data policy", "the account's privacy settings exclude this free model"),
+    ("no allowed providers", "no provider the account allows serves it"),
+    ("no endpoints found", "no provider serves it now"),
+)
+
+
+def _not_there(text: str) -> str | None:
+    try:
+        err = json.loads(text).get("error")
+    except (ValueError, AttributeError):
+        return None
+    message = err.get("message") if isinstance(err, dict) else err
+    lowered = message.lower() if isinstance(message, str) else ""
+    return next((why for phrase, why in _NOT_THERE if phrase in lowered), None)
+
+
 def _retry_after(headers: httpx.Headers) -> float | None:
     for name in ("retry-after", "x-ratelimit-reset-requests", "x-ratelimit-reset-tokens"):
         raw = headers.get(name)
@@ -143,7 +163,7 @@ class OpenAICompatAdapter:
                 f"provider error HTTP {resp.status_code}", http_status=resp.status_code
             )
         if resp.status_code != 200:
-            code = _error_code(text)
+            code = _error_code(text) or (_not_there(text) if resp.status_code == 404 else None)
             raise AIError(
                 f"request refused HTTP {resp.status_code}" + (f" ({code})" if code else ""),
                 http_status=resp.status_code,

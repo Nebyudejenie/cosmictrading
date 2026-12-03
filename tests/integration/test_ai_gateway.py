@@ -293,41 +293,63 @@ async def test_rate_limit_falls_back_to_other_free_route(
     )  # respected retry-after
 
 
-async def test_a_provider_whose_model_is_gone_rests_a_day(
+async def test_a_model_that_is_gone_rests_a_day_and_its_providers_other_models_are_asked(
     db: Database, ai_settings: Settings, clock: FrozenClock
 ) -> None:
     """S107 (production, 2026-11-19: OpenRouter's two approved free models answered HTTP 404 and
-    were asked again with every request): a provider that says the model is not there rests a
-    day; the day after, it is asked again. Groq is rate limited each time here, so OpenRouter is
-    the only route left."""
+    were asked again with every request): a model its provider says is not there rests a day,
+    then is asked again. S131 (production, 2026-12-03: one such model rested all of OpenRouter, so
+    the owner's eight new OpenRouter models were never asked): only that model rests; the
+    provider's other models are asked meanwhile. Groq is rate limited each time here."""
     fake = FakeAI()
+    fake.pricing["vendor/other-model:free"] = {"prompt": "0", "completion": "0"}
     await setup_routes(db, ai_settings, clock, openrouter=True)
+    owner = principal_for(await make_user(db, clock, username="second"), clock)
+    async with db.transaction() as conn:
+        await admin.approve_model(
+            conn,
+            principal=owner,
+            settings=ai_settings,
+            provider_key="openrouter",
+            model_id="vendor/other-model:free",
+            tier="SMALL",
+            evidence_url="https://openrouter.ai/models",
+            context_limit=None,
+            review_days=30,
+            now=clock.now(),
+        )
     await price_check(db, ai_settings, clock, fake)
     gw = AIGateway(db, clock, ai_settings, transport=fake.transport(), retry_base_seconds=0)
 
-    def asked() -> int:
-        return sum(1 for c in fake.calls if c["provider"] == "openrouter")
+    def asked(model: str) -> int:
+        return sum(1 for c in fake.calls if c["body"]["model"] == model)
 
+    gone, other = "vendor/small-model:free", "vendor/other-model:free"
     fake.behaviours["groq"].append(("status", (429, {"retry-after": "60"})))
     fake.behaviours["openrouter"].append(("status", (404, None, '{"error": "no such model"}')))
-    assert (await gw.run(task())).status == "WAITING_FOR_AI" and asked() == 1
+    r = await gw.run(task())
+    assert (asked(gone), asked(other)) == (1, 1)
+    assert r.status == "OK" and r.model_id == other  # the same provider, its other model
     async with db.connect() as conn:
         st = (
             await conn.execute(
                 select(ai_provider_state).where(ai_provider_state.c.provider_key == "openrouter")
             )
         ).one()
-    assert st.rate_limited_until == clock.now() + timedelta(hours=24)
-    assert "not found (HTTP 404): rested for a day" in st.last_error
+    assert st.rate_limited_until is None and st.circuit == "CLOSED"
+    assert st.last_error.startswith(f"model {gone}: request refused HTTP 404")
+    assert "it rests a day, the provider's other models are asked" in st.last_error
     clock.advance(minutes=14)
     fake.behaviours["groq"].append(("status", (429, {"retry-after": "60"})))
-    assert (await gw.run(task(content="fourteen minutes later"))).status == "WAITING_FOR_AI"
-    assert asked() == 1  # resting: not asked again
+    r = await gw.run(task(content="fourteen minutes later"))
+    assert (asked(gone), asked(other)) == (1, 2) and r.model_id == other  # resting: not asked
     clock.advance(hours=24)
     await price_check(db, ai_settings, clock, fake)  # its free price is checked daily as well
     fake.behaviours["groq"].append(("status", (429, {"retry-after": "60"})))
+    fake.behaviours["openrouter"].append(("status", (500, None, "{}")))  # the other one fails now
+    fake.behaviours["openrouter"].append(("status", (500, None, "{}")))
     r = await gw.run(task(content="a day later"))
-    assert asked() == 2 and r.status == "OK" and r.provider_key == "openrouter"
+    assert asked(gone) == 2 and r.status == "OK" and r.model_id == gone  # asked again
     await gw.close()
 
 

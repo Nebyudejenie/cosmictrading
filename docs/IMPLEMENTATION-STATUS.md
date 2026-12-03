@@ -3436,3 +3436,21 @@ The owner asked to trade their real account from the dashboard now. That stays l
   - The training report opens with "Each demo account apart". Its tables by regime and by session say that they put every account together.
   - The home page's results tile shows each account apart and no combined figure.
 - **Tests:** `tests/unit/test_gold_training_accounts.py`.
+
+## S131 — The free AI models ordered by their measured record, each with its tasks (2026-12-03)
+
+- **The request:** the owner, 2026-12-03, after approving eight more OpenRouter free models: "set them up based on their performance, assign them a task".
+- **What production showed (read-only probes, 2026-12-03 15:17 UTC):**
+  - The gold second opinion ran on Groq's `openai/gpt-oss-120b`: 477 answers in the form since 2026-11-26, a median of 1.2 s.
+  - OpenRouter had never answered: 382 failures in a row. Its approved `nvidia/nemotron-3.5-super-vl:free` answered HTTP 404, and that rested the whole provider for a day, every day.
+  - OpenRouter's public lists showed which approvals can work:
+    - Free chat models: nemotron-3-ultra, nemotron-3.5-super-vl, nemotron-3.5-lightning and nemotron-3-nano-omni.
+    - Embedding models only: nemotron-3.5-embed-1b and -8b.
+    - Not listed at all: pplx-decider ×2, lingdt-decision-fast and span-01-lite.
+- **The fix (ADR-014 addendum S131):**
+  - `ai/performance.py`: each model's record over 7 days. Routes within a tier are ordered by the Wilson lower bound of the answered-in-form share, then median latency, then approval order. A 404 rests only its model.
+  - `ai/trials.py` (job `ai.model_trial`, every 30 min): a model not asked for 6 hours answers the second opinion's fixed sample once.
+  - The adapter keeps OpenRouter's 404 reason as a fixed phrase.
+  - A new OpenRouter approval queues its price check at once. NOT_LISTED says the model can do no task here.
+  - The AI page shows "Who does which task" and each model's record and tasks.
+- **Tests:** `tests/integration/test_ai_performance.py`; `test_a_model_that_is_gone_rests_a_day_and_its_providers_other_models_are_asked`; `test_a_model_not_there_says_why_in_a_fixed_phrase_never_the_message`.
