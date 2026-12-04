@@ -101,19 +101,29 @@ async def _newest(ctx: WorkerContext) -> datetime | None:
 async def test_now(ctx: WorkerContext, now: datetime) -> list[str]:
     """The TEST robot on the second HFM demo (S98), apart from the others: its decision, and
     its order sent in the same step (within a second of the decision, S87)."""
+    started = time.monotonic()
     try:
         decided = await trend_test.decide(ctx.db, now)
     except Exception as exc:
         log.error("gold_test_failed", error=type(exc).__name__, detail=str(exc)[:200])
         return []
+    done = time.monotonic()
     if any(not d.endswith(":WAIT") for d in decided):
         log.info("gold_test", decided=decided)
     trading = ctx.services.get("trading")
+    sent = False
     if trading is not None and any(d.endswith((":PROPOSED", ":EXIT")) for d in decided):
         try:
             await trading.execution.execute_approved()
+            sent = True
         except Exception as exc:  # the trading cycle takes it at its next run
             log.error("gold_test_send_failed", error=type(exc).__name__, detail=str(exc)[:200])
+    if decided:  # once a 15-minute candle (S132): how long the decision took, and the order's step
+        log.info(
+            "gold_test_step",
+            decide_ms=round((done - started) * 1000),
+            order_ms=round((time.monotonic() - done) * 1000) if sent else None,
+        )
     return decided
 
 
@@ -272,7 +282,9 @@ def register(registry: Registry, ctx: WorkerContext) -> None:
             else:
                 if days:
                     log.info("gold_daily", decided=days)
-            await test_now(ctx, now)
+            # Robot A's second starts when it starts deciding (S132), not when this round
+            # began: the steps above (Robot B's decision among them) ran before it.
+            await test_now(ctx, ctx.clock.now())
             try:  # Robot A, the TEST robot, in the simulation (S102), apart from the others
                 tested = await trend_sim.decide(ctx.db, now)
             except Exception as exc:

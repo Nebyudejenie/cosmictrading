@@ -768,7 +768,7 @@ class HfmBridgeAdapter:
             left = req.send_by - self.clock.now()
             if left <= timedelta(0):
                 return SubmitResult(
-                    False, None, "not sent: its time to leave for HFM had passed (too late)"
+                    False, None, "not sent: its time to leave for the broker had passed (too late)"
                 )
             payload["ttl_ms"] = int(left.total_seconds() * 1000)
             expires = req.send_by

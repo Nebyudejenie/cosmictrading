@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -133,6 +133,31 @@ async def test_periodic_schedules_sharing_a_kind_all_run(
             await conn.execute(select(jobs.c.payload).where(jobs.c.kind == "market.ingest_quotes"))
         )
     assert sorted(r.payload["source"] for r in rows) == sorted(MARKET_SOURCES)
+
+
+async def test_maintenance_is_enqueued_30_seconds_past_the_close(
+    settings: Settings, db: Database, clock: FrozenClock
+) -> None:
+    """S132: on 2026-12-04 01:00 the hourly audit-chain check started beside Robot A's decision
+    and its order was 56 ms late. Now nothing new of it at the close, its run 30 s after; the
+    1-minute schedules still on the minute."""
+    ctx = WorkerContext(settings=settings, db=db, clock=clock, worker_id="t")
+    worker = Worker(ctx, build_registry(ctx))
+
+    async def count(kind: str) -> int:
+        async with db.connect() as conn:
+            return len(list(await conn.execute(select(jobs.c.id).where(jobs.c.kind == kind))))
+
+    clock.set(datetime(2026, 12, 4, 0, 30, tzinfo=UTC))
+    await worker.schedule_periodic()  # each schedule's current period
+    assert await count("ops.audit_verify") == 1 and await count("gold.robot_setup") == 1
+    clock.set(datetime(2026, 12, 4, 1, 0, 0, tzinfo=UTC))  # Robot A's 15-minute close
+    await worker.schedule_periodic()
+    assert await count("ops.audit_verify") == 1  # not at the close
+    assert await count("gold.robot_setup") == 2  # a 1-minute schedule: on the minute, as before
+    clock.set(datetime(2026, 12, 4, 1, 0, 30, tzinfo=UTC))
+    await worker.schedule_periodic()
+    assert await count("ops.audit_verify") == 2
 
 
 async def test_heartbeat_touches_the_healthcheck_file(

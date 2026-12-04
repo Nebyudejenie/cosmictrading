@@ -28,7 +28,7 @@ from cosmic.ops.resources import PRESSURE_ORDER, Pressure, disk_status, memory_s
 from cosmic.worker import queue
 from cosmic.worker.context import WorkerContext
 from cosmic.worker.jobs import build_registry
-from cosmic.worker.registry import Registry
+from cosmic.worker.registry import Periodic, Registry
 
 log = get_logger(__name__)
 
@@ -43,6 +43,20 @@ STUCK_SECONDS = 600.0  # every slot busy and no job finished for this long: let 
 
 
 WATCHDOG_SECONDS = 120
+# Maintenance off the candle closes (S132): a job every 5 minutes or longer starts 30 s past its
+# boundary, not on it, because the robots decide at the closes (each minute, each 15 minutes)
+# and must send within a second. On 2026-12-04 01:00 the hourly audit-chain check (1.8 s of
+# database work) and four health checks started beside Robot A's decision, and its order was
+# 56 ms late; the 5-minute reconciliation (about 1 s) starts on the closes too. Faster schedules
+# stay as they are.
+OFF_THE_CLOSE_S = 30
+OFF_THE_CLOSE_FROM_S = 300
+
+
+def bucket_of(p: Periodic, epoch: int) -> int:
+    """The schedule's period at this second: its key, so each period runs once."""
+    offset = OFF_THE_CLOSE_S if p.interval_seconds >= OFF_THE_CLOSE_FROM_S else 0
+    return (epoch - offset) // p.interval_seconds
 
 
 class Watchdog:
@@ -163,7 +177,7 @@ class Worker:
             for p in self.registry.periodic:
                 if not p.enabled(self.ctx):
                     continue
-                bucket = epoch // p.interval_seconds
+                bucket = bucket_of(p, epoch)
                 # The payload is part of the key: several schedules may share a kind
                 # (e.g. quote ingestion per source) and each must run.
                 variant = canonical_hash_lenient(p.payload)[:16] if p.payload else "-"

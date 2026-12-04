@@ -3454,3 +3454,21 @@ The owner asked to trade their real account from the dashboard now. That stays l
   - A new OpenRouter approval queues its price check at once. NOT_LISTED says the model can do no task here.
   - The AI page shows "Who does which task" and each model's record and tasks.
 - **Tests:** `tests/integration/test_ai_performance.py`; `test_a_model_that_is_gone_rests_a_day_and_its_providers_other_models_are_asked`; `test_a_model_not_there_says_why_in_a_fixed_phrase_never_the_message`.
+
+## S132 — Maintenance off the candle closes; Robot A's second starts when it decides (2026-12-04)
+
+- **What production showed (read-only probes, 2026-12-04):**
+  - Robot A's first signal since START, BUY on the 00:45 candle, was not sent. Its time was 01:00:01.513 UTC; its order reached the bridge adapter at 01:00:02.569, 1,056 ms later, and was refused there as too late (S87). Nothing reached Exness.
+  - That time was the start of the tick's round, not of Robot A's decision. The steps before it in the same round (the simulation, Robot B's decision and self-test, the predictions, the daily robot) had already used part of the second.
+  - The hourly audit-chain check (`ops.audit_verify`, 1.8 s of database work) and four health checks started at 01:00:01.8, beside Robot A's decision.
+  - Over 24 hours, 96 fifteen-minute closes: the 5-minute reconciliation (about 1 s) started within 3 s of 18 of them, the audit check of 10.
+  - Robot A's own reads took 100 to 180 ms on a quiet database.
+- **The fix (no rule, limit or deadline changed):**
+  - **Maintenance off the closes (`worker/main.py`, `bucket_of`):** a schedule every 5 minutes or longer starts 30 s past its boundary. Schedules faster than that stay on their boundaries, among them the quotes, the AI's second opinion and the robots' own ticks.
+  - At the release, the first period under the new rule is the old rule's current one, which has already run, or the next one. No period runs twice, and none is skipped.
+  - **Robot A's second starts when Robot A starts deciding (`gold/jobs.py`):** `test_now` takes the clock's time when it is called. The send deadline is still one second from that time.
+  - **Robot A's timing (`gold_test_step`):** once per 15-minute candle, its decision time and its order step, as Robot B has (`gold_hfm_step`).
+  - **The refusal text:** "its time to leave for the broker had passed (too late)". It said "HFM"; the robots trade on Exness now.
+- **Tests:**
+  - `tests/unit/test_off_the_close.py`: no new maintenance period at any minute's close; faster schedules unchanged; the switch runs no period twice; Robot A's time is taken after the steps before it.
+  - `test_maintenance_is_enqueued_30_seconds_past_the_close`.
