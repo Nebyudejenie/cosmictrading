@@ -26,7 +26,8 @@ same engine and replaces the reading above for robots started since:
   by the owner's rules: 50 % or more opens under the mandate (Automatic); below that it opens
   only under an approval the owner gave in advance for that one trade; below 30 % such a trade
   is a PRACTICE trade, said so everywhere; on a demo in learning mode (S124, ``gold.learning``,
-  the owner's choice of 2026-11-28) every setup opens by itself, a LEARNING trade;
+  the owner's choice of 2026-11-28) every setup opens by itself, a LEARNING trade, and the AI's
+  second opinion is a note on it, never a stop (S133, the owner's choice of 2026-12-04);
 - one fixed shape: stop-loss 1.90 and take-profit 4.00 an ounce from the price, entered now
   within 0.10 or not at all; whole ounces within the mandate's loss a trade, or none;
 - the stop-loss and the take-profit both travel in the entry order and HFM holds them (bridge
@@ -642,9 +643,16 @@ async def _decide_m1(
         return no("WAIT — a trade of this gold is already on its way")
     if len(held) >= m.max_open_positions:
         return no(f"WAIT — {len(held)} trade(s) open: the most at once is {m.max_open_positions}")
-    stopped = await second_opinion.veto(conn, side, now)  # the AI may only stop a trade (S68)
-    if stopped is not None:
-        return no(stopped)
+    learn = learning.on(account)
+    opinion = await second_opinion.fresh(conn, now)
+    if learn:  # S133: on the demo in learning mode the AI's view is a note, never a stop
+        noted = second_opinion.note(opinion, side)
+        if noted is not None:
+            reasons.append(noted)
+    else:
+        stopped = second_opinion.stop(opinion, side)  # it may only stop a trade (S68)
+        if stopped is not None:
+            return no(stopped)
     found = probability.levels(model, side, price.bid, price.ask, inst.tick_size)
     if isinstance(found, str):
         return no(f"NO TRADE — {found}")
@@ -682,7 +690,6 @@ async def _decide_m1(
     # opens only under their own approval, given in advance for this one trade. On a demo in
     # learning mode (S124, the owner's choice of 2026-11-28) every setup opens by itself.
     band = probability.band(p)
-    learn = learning.on(account)
     ticket = None
     if not learn and not (band == probability.AUTO and m.mode == "AUTO"):
         ticket = await predictions.waiting(conn, m.id, now)
@@ -719,6 +726,10 @@ async def _decide_m1(
         "learning": learn,
         "expected": str(eco.expected),
         "ticket": str(ticket.id) if ticket is not None else None,
+        # S133: what the AI said when the trade opened (None: no fresh opinion), so its notes
+        # can be compared with the trades' outcomes
+        "ai_opinion": opinion.recommendation if opinion is not None else None,
+        "ai_model": opinion.model_id if opinion is not None else None,
         # S87: the order leaves within a second of this prediction, or not at all
         "decided_at": now.isoformat(),
         "send_within_ms": int(SEND_WITHIN.total_seconds() * 1000),

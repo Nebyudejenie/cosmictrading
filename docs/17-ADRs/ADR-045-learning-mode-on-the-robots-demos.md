@@ -52,3 +52,22 @@
     - Robot A sends a 26.7 % SELL by itself;
     - the card's arithmetic;
     - only a demo learns.
+
+## Addendum S133 (2026-12-04): the AI's second opinion is a note on the demo, not a stop
+
+- **The owner's choice of 2026-12-04:** they were offered "keep AI veto" or "AI note only" for Robot B, and answered "make the trade happen".
+- **Why:**
+  - Learning mode takes every setup, but the AI's second opinion (S68) could still stop each one.
+  - From START (2026-11-30 09:28 UTC) to 2026-12-04 07:00 UTC it said WAIT 347 times in 348.
+  - It stopped every one of Robot B's setups except one: the 07:32 UTC SELL on 2026-12-04, when it said SELL. That trade filled and Exness's stop-loss closed it at −1.89 USD.
+  - So in practice learning mode measured nothing.
+- **What changed (`gold.hfm_demo._decide_m1`, `gold.second_opinion`):**
+  - On a demo in learning mode, a fresh opinion that disagrees with the setup is recorded as a note ("NOTE — the AI's second opinion … A note only …"), and the trade opens.
+  - The trade's intent records what the AI said (`ai_opinion`, `ai_model`), so the notes can later be compared with the trades' outcomes.
+  - Where learning mode is off, the opinion still stops the trade (S68).
+- **What did not change:**
+  - Robot A never had the AI's veto.
+  - The money limits, the risk checks R01–R20, the one-second rule, the entry within 0.10 or not at all, and the broker-held stop and target are unchanged.
+  - The day stop after three losses in a row and the mandate's daily and total loss limits are unchanged.
+- **Honestly:** Robot B's tested record says it loses about 0.39 USD a trade (wins 26.9 %, break-even 33.3 %). The demo measures whether it does. It is an execution test, not a profit strategy.
+- **Test:** `test_robot_b_takes_its_setup_on_its_demo_when_the_ai_says_wait_and_notes_it`. With learning mode off, the AI's WAIT stops the setup; on the demo in learning mode, the same WAIT is a note and the trade opens with its stop and target.

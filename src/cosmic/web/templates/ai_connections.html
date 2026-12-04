@@ -4,7 +4,7 @@
 {% block content %}
 <p class="muted"><a href="/ai">AI Configuration</a> → API Connections</p>
 <h1>AI API connections</h1>
-<p>Free AI only (policy {{ policy }}, 0 USD): a key is used only with its own provider and model, and the AI may only stop a trade, never start or size one. <strong>Keys are encrypted the moment you save them and never shown again</strong>: only their last four characters appear. Tests run on the server and show here when done; reload the page.</p>
+<p>Free AI only (policy {{ policy }}, 0 USD): a key is used only with its own provider and model, and the AI may only stop a trade, never start or size one (on a demo in learning mode its view is a note only: it stops nothing there). <strong>Keys are encrypted the moment you save them and never shown again</strong>: only their last four characters appear. Tests run on the server and show here when done; reload the page.</p>
 {% set saved = request.query_params.get("saved") %}{% set testing = request.query_params.get("testing") %}
 {% if saved %}<p class="pos" role="status">✓ The {{ saved }} key is saved, encrypted. Run its test below.</p>{% endif %}
 {% if testing %}<p class="pos" role="status">✓ The {{ testing }} test is queued; its result appears here within a minute.</p>{% endif %}

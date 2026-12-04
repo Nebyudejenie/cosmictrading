@@ -3472,3 +3472,19 @@ The owner asked to trade their real account from the dashboard now. That stays l
 - **Tests:**
   - `tests/unit/test_off_the_close.py`: no new maintenance period at any minute's close; faster schedules unchanged; the switch runs no period twice; Robot A's time is taken after the steps before it.
   - `test_maintenance_is_enqueued_30_seconds_past_the_close`.
+
+## S133 — Robot B's demo: the AI's second opinion as a note, not a stop (2026-12-04)
+
+- **The request:** the owner, 2026-12-04, after being offered "keep AI veto" or "AI note only" for Robot B: "make the trade happen".
+- **What production showed (read-only probes, 2026-12-04):**
+  - From START (2026-11-30 09:28 UTC) the gold second opinion (Groq `openai/gpt-oss-120b`) said WAIT 347 times in 348.
+  - From 2026-12-03 15:22 to 2026-12-04 07:00 UTC Robot B found 17 setups (10 BUY, 7 SELL), and the AI stopped all 17.
+  - Its one trade since START came at 2026-12-04 07:32 UTC, when the AI said SELL. It was a SELL of 1 oz, filled 739 ms after the decision at 3638.827. Exness held its stop-loss 3640.722 and take-profit 3634.822, and closed it at the stop at 07:36 for −1.89 USD (balance 100.00 → 98.11).
+- **The change (ADR-045 addendum S133):**
+  - On a demo in learning mode, a fresh opinion that disagrees with the setup is a note in the decision's reasons; the trade opens. Learning mode applies only to SANDBOX accounts, never to a real one.
+  - The trade's intent records `ai_opinion` and `ai_model`.
+  - Where learning mode is off, the opinion still stops the trade (S68).
+  - `second_opinion.fresh`, `stop` and `note`: one read of the opinion per decision, inside the one-second step.
+  - The AI page says the opinion is a note only on a demo in learning mode.
+- **Unchanged:** Robot A; the money limits; R01–R20; the one-second rule; the entry within 0.10 or not at all; the broker-held stop and target; the day stop after three losses; the mandate's daily and total loss limits.
+- **Tests:** `test_robot_b_takes_its_setup_on_its_demo_when_the_ai_says_wait_and_notes_it`. Also run: `test_gold_ai.py`, `test_gold_m1.py`, `test_robot_learning.py`, `test_gold_hfm_demo.py` and the AI integration tests, 71 passed.

@@ -16,10 +16,11 @@ import pytest
 from sqlalchemy import select, update
 
 from cosmic.core.config import Settings
+from cosmic.core.ids import uuid7
 from cosmic.db.engine import Database
 from cosmic.db.schema import notifications
 from cosmic.db.schema_execution import trade_intents
-from cosmic.db.schema_gold import robot_controls, robot_tickets
+from cosmic.db.schema_gold import ai_gold_opinions, robot_controls, robot_tickets
 from cosmic.gold import controls, hfm_demo, learning
 from cosmic.trading import mandates
 from cosmic.trading.accounts import Account
@@ -188,6 +189,86 @@ async def test_robot_b_takes_every_setup_on_its_demo_and_learns_from_each_trade(
             await _minute(h, w)
             done = await hfm_demo.decide(db, h.env.clock.now())
             assert done == [f"{m.id}:PROPOSED"], (await _last(db)).reasons[-1]
+
+
+async def _opinion(db: Database, at: datetime, recommendation: str) -> None:
+    """The AI's second opinion, as ``cosmic.ai.gold_opinion`` stores it."""
+    async with db.transaction() as conn:
+        await conn.execute(
+            ai_gold_opinions.insert().values(
+                id=uuid7(),
+                at=at,
+                bar=None,
+                provider_key="groq",
+                model_id="openai/gpt-oss-120b",
+                reading="BUY",
+                direction="SIDEWAYS",
+                recommendation=recommendation,
+                confidence="MEDIUM",
+                why="the frames disagree.",
+                conditions="-",
+                expected_risk="-",
+                timing="-",
+            )
+        )
+
+
+async def test_robot_b_takes_its_setup_on_its_demo_when_the_ai_says_wait_and_notes_it(
+    settings: Settings, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S133, the owner's choice of 2026-12-04 ("make the trade happen"): from START on
+    2026-11-30 the AI's second opinion said WAIT 347 times in 348 and stopped every setup of
+    Robot B but one. On its demo in learning mode, which takes every setup, the AI's view is a
+    note: the trade opens, with the note and the AI's word recorded. Where learning mode is off,
+    it stops the trade as before (S68)."""
+    emu = MT5Emulator()
+    h = await build(settings, db, emu)
+    w = World(db, h.env.clock, h.env.owner.user_id)
+    async with bridge_running(db, h.env.clock, emu, tmp_path):
+        await _ready(h, settings)
+        app = create_app(settings, db=db, clock=h.env.clock)
+        async with client_for(app) as c:
+            await full_login(c, h.env.owner, h.env.clock)
+            assert (await _start(c, "100")).status_code == 303
+            m = await _robot(db, h)
+            await _opinion(db, h.env.clock.now(), "WAIT")
+
+            # Learning mode off (the owner's bands): the AI's WAIT stops the setup.
+            with monkeypatch.context() as off:
+                off.setattr(learning, "KINDS", frozenset())
+                await _setup(w)
+                assert await hfm_demo.decide(db, h.env.clock.now()) == [f"{m.id}:WAIT"]
+            stopped = await _last(db)
+            assert stopped.reasons[-1].startswith(
+                "WAIT — the AI's second opinion (openai/gpt-oss-120b, "
+            )
+            assert not any(r.startswith("NOTE — ") for r in stopped.reasons)
+            assert not emu.positions
+
+            # On its demo in learning mode, a minute later: the same WAIT is a note only.
+            await _minute(h, w)
+            assert await hfm_demo.decide(db, h.env.clock.now()) == [f"{m.id}:PROPOSED"]
+            await _cycles(h)
+            (pos,) = emu.positions.values()
+            assert pos.volume == D("0.01") and pos.sl is not None and pos.tp is not None
+            d = await _last(db)
+            (note,) = [r for r in d.reasons if r.startswith("NOTE — ")]
+            assert note.startswith("NOTE — the AI's second opinion (openai/gpt-oss-120b, ")
+            assert "says WAIT: the frames disagree." in note
+            assert note.endswith(
+                "A note only: on the demo in learning mode every setup opens (your choice of "
+                "2026-12-04)"
+            )
+            assert d.reasons.index(note) < len(d.reasons) - 1
+            assert d.reasons[-1].startswith("LEARNING BUY 1 ounce at most ")
+            async with db.connect() as conn:
+                intent = (
+                    await conn.execute(
+                        select(trade_intents).where(trade_intents.c.id == d.intent_id)
+                    )
+                ).one()
+            assert intent.details["ai_opinion"] == "WAIT"
+            assert intent.details["ai_model"] == "openai/gpt-oss-120b"
 
 
 async def test_robot_a_takes_a_signal_below_30_on_its_demo_in_learning_mode(
