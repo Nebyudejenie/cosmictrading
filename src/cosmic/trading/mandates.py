@@ -107,6 +107,10 @@ GOLD_DAILY_MAX_RISK = Decimal(15)
 # HFM's smallest gold trade at the TEST rule's stop is about 10 to 25 USD of the 100 USD demo, so
 # its risk per trade may be up to this, on that demo account only (virtual money).
 GOLD_TREND_MAX_RISK = Decimal(30)
+# Robot B on its own demo (S134, the owner's choice of 2026-12-04, "take 10 % of the balance for
+# each trade"): its risk per trade may be up to this, on its own demo account only (virtual
+# money); above MAX_RISK it is a share of the balance at each trade (``gold.hfm_demo``).
+GOLD_M1_MAX_RISK = Decimal(10)
 MAX_RISK = Decimal(5)  # every other rule's risk per trade, in %
 REPLACED_REASON = "replaced by new settings"  # a newer grant on the account took over
 UNTIL_STOPPED_DAYS = 3650  # the gold reading on the HFM demo: until the owner stops it
@@ -202,13 +206,24 @@ CFD_EXPOSURE = Decimal(10)
 # Robot A on its own demo holds the same ounce (S110, the owner's "real demo orders at 1 oz"),
 # granted on the second HFM demo only.
 M1_EXPOSURE = Decimal(50)
+# Robot B at 10 % of its balance a trade (S134, the owner's choice of 2026-12-04): about 4 to 5
+# ounces a trade at its 2.00 stop, two at once, so up to about 400 times 100 USD of gold; the same
+# ceiling as its demo's own margin limit in the risk policy (``gold.hfm_demo.ROBOT_B_LEVERAGE``).
+M1_SHARE_EXPOSURE = Decimal(500)
 SMALLEST_RISK = Decimal("0.01")  # a trade may risk a cent or more (was 1.00 before S60)
 
 
-def exposure(instruments: Sequence[str], strategy_key: str | None = None) -> Decimal:
+def exposure(
+    instruments: Sequence[str],
+    strategy_key: str | None = None,
+    risk_pct: Decimal | None = None,
+) -> Decimal:
     """How many times its money an auto-trader on these markets may hold: CFD_EXPOSURE when
     every one is a CFD, else 1 (fully paid); M1_EXPOSURE for the 1-minute gold rule and Robot A
-    on its own demo (demo only: one ounce at 100 USD)."""
+    on its own demo (demo only: one ounce at 100 USD); M1_SHARE_EXPOSURE for the 1-minute rule
+    above MAX_RISK (S134: Robot B at 10 % of its balance a trade, on its own demo only)."""
+    if strategy_key == GOLD_M1 and risk_pct is not None and risk_pct > MAX_RISK:
+        return M1_SHARE_EXPOSURE
     if strategy_key in (GOLD_M1, GOLD_TREND_BUY):
         return M1_EXPOSURE
     return (
@@ -262,10 +277,12 @@ class MandateTerms(BaseModel):
 
 def max_risk(strategy_key: str) -> Decimal:
     """The most a trade may risk, in % of the money: 5, or 15 for the daily gold robot (S75), or
-    30 for Robot A on its own HFM demo (S110)."""
-    return {GOLD_DAILY: GOLD_DAILY_MAX_RISK, GOLD_TREND_BUY: GOLD_TREND_MAX_RISK}.get(
-        strategy_key, MAX_RISK
-    )
+    30 for Robot A on its own HFM demo (S110), or 10 for Robot B on its own demo (S134)."""
+    return {
+        GOLD_DAILY: GOLD_DAILY_MAX_RISK,
+        GOLD_TREND_BUY: GOLD_TREND_MAX_RISK,
+        GOLD_M1: GOLD_M1_MAX_RISK,
+    }.get(strategy_key, MAX_RISK)
 
 
 def terms_from_money(
@@ -375,7 +392,7 @@ class Mandate:
         """The most its open trades may be worth: its money, times ``exposure`` for CFDs."""
         if self.capital is None:
             return None
-        return self.capital * exposure(self.instruments, self.strategy_key)
+        return self.capital * exposure(self.instruments, self.strategy_key, self.risk_pct)
 
 
 def _mandate(row: Any) -> Mandate:
@@ -1318,7 +1335,7 @@ def entry_refusal(
         and notional is not None
         and (u.open_value + notional > cap)
     ):
-        times = exposure(m.instruments, m.strategy_key)
+        times = exposure(m.instruments, m.strategy_key, m.risk_pct)
         return (
             f"this trade ({notional:,.2f}) and the open positions ({u.open_value:,.2f}) would "
             + (

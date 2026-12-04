@@ -254,7 +254,7 @@ async def test_robot_b_takes_its_setup_on_its_demo_when_the_ai_says_wait_and_not
             d = await _last(db)
             (note,) = [r for r in d.reasons if r.startswith("NOTE — ")]
             assert note.startswith("NOTE — the AI's second opinion (openai/gpt-oss-120b, ")
-            assert "says WAIT: the frames disagree." in note
+            assert "says WAIT: the frames disagree. A note only" in note  # one full stop
             assert note.endswith(
                 "A note only: on the demo in learning mode every setup opens (your choice of "
                 "2026-12-04)"

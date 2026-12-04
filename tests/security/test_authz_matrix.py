@@ -183,6 +183,7 @@ async def test_privileged_posts_refused_for_viewer(settings: Settings, db: Datab
             "/gold/test/disarm",
             "/gold/robot-b/arm",  # S125
             "/gold/robot-b/disarm",
+            "/gold/robot-b/start",  # S134
             "/manual/journal",  # S113
             "/manual/execute",
             "/manual/rules",

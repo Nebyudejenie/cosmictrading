@@ -55,7 +55,8 @@ from cosmic.trading.brokers.mt5_bridge import (
 from cosmic.trading.context_builder import critical_categories
 from cosmic.trading.policy import active_policy, change_policy
 from cosmic.trading.services import TradingServices
-from tests.helpers import principal_for
+from cosmic.web.app import create_app
+from tests.helpers import client_for, csrf_from, full_login, principal_for
 from tests.mt5_emulator import MT5Emulator
 from tests.trading.test_gold_m1 import _setup
 from tests.trading.test_gold_sim import World
@@ -292,10 +293,12 @@ async def _start(
     setup step: its safety check on its own demo, its account, and its start."""
     p = principal_for(h.env.owner, h.env.clock)
     async with h.env.db.transaction() as conn:
-        if spec.rule == mandates.GOLD_TREND_BUY:
-            await trend_test.own_limits(
-                conn, principal=p, alias=spec.alias, now=h.env.clock.now(), settings=settings
-            )
+        own_limits = (
+            trend_test.own_limits if spec.rule == mandates.GOLD_TREND_BUY else hfm_demo.own_limits
+        )  # as the page does when the owner approves with their code
+        await own_limits(
+            conn, principal=p, alias=spec.alias, now=h.env.clock.now(), settings=settings
+        )
         await robot_setup.arm(conn, principal=p, now=h.env.clock.now(), spec=spec)
     done = await robot_setup.tick(h.env.db, h.env.clock, settings, adapter, spec)
     if done != "started":
@@ -379,7 +382,9 @@ async def test_robot_b_sets_up_its_own_exness_demo_and_takes_a_setup_there_by_it
             setup = await robot_setup.status(conn, h.env.clock.now(), robot_setup.ROBOT_B)
         assert setup.stage == "CHECKING"
         m = await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
-        assert (m.capital, m.max_loss_per_trade, m.daily_loss_limit) == (D(100), D(2), D(6))
+        # S134: 10 % of its balance a trade, three trades' worth a day, a stop after 60 % lost
+        assert (m.capital, m.risk_pct, m.max_loss_per_trade) == (D(100), D(10), D(10))
+        assert (m.daily_loss_limit, m.total_limit, m.max_open_positions) == (D(30), D(60), 2)
         # A 1-minute setup at about 27 %: learning mode on the demo takes it by itself.
         await _setup(w)
         await _later(h, emus, 1)
@@ -387,7 +392,9 @@ async def test_robot_b_sets_up_its_own_exness_demo_and_takes_a_setup_there_by_it
         for _ in range(4):
             await h.env.svc.execution.run_cycle()
         (pos,) = t1.positions.values()
-        assert pos.volume == D("0.01") and pos.sl is not None and pos.tp is not None
+        # 10 % of its 100 USD is 10.00 at the stop: 5 ounces (0.05 lot) at its 2.00 an ounce,
+        # 20,000 USD of gold on 100: within its demo's own limits, which no other account has
+        assert pos.volume == D("0.05") and pos.sl is not None and pos.tp is not None
         assert not t2.positions  # Robot A's terminal is never touched
         async with db.connect() as conn:
             (intent,) = list(
@@ -399,9 +406,79 @@ async def test_robot_b_sets_up_its_own_exness_demo_and_takes_a_setup_there_by_it
             )
             card = await learning.card(conn, m)
         assert intent.details["learning"] is True
-        assert intent.plain_summary.startswith("Exness demo 1: buy 1 ounce of gold. LEARNING")
+        assert intent.plain_summary.startswith("Exness demo 1: buy 5 ounces of gold. LEARNING")
         assert card is not None and card.record.robot == "Robot B" and card.trades == 0
         assert (card.sent, card.filled, card.expired) == (1, 1, 0)  # S127: its orders at Exness
+
+
+async def test_the_owner_moves_robot_b_to_10_percent_of_its_balance_with_their_code(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """S134, the owner's choice of 2026-12-04: Robot B runs at 2 USD a trade (its terms since
+    S125, as on production); on the gold page, with their code, the owner moves it to 10 % of
+    its balance a trade. Its run is replaced by one of the balance its demo holds (at most 100),
+    its demo alone gets its own limits in the risk policy, and Robot A's demo keeps the
+    policy's."""
+    h, emus, adapters, _ = await _exness_world(settings, db)
+    async with _terminals(h, emus, tmp_path):
+        spec = robot_setup.ROBOT_B
+        done = await robot_setup.tick(
+            h.env.db, h.env.clock, settings, adapters[BRIDGE_EXNESS_1], spec
+        )
+        assert done == "account opened"  # its demo set itself up; nothing approved in advance
+        p = principal_for(h.env.owner, h.env.clock)
+        async with db.transaction() as conn:
+            before = mandates.terms_from_money(  # Robot B's terms from S125 to S133
+                account_alias=spec.alias,
+                money=D(100),
+                care="NORMAL",
+                mode="AUTO",
+                instruments=(EXNESS_GOLD,),
+                strategy_key=mandates.GOLD_M1,
+                timeframe=mandates.HOURLY,
+                days=mandates.UNTIL_STOPPED_DAYS,
+                risk_pct=D(2),
+                open_positions=2,
+                daily_loss=D(6),
+                total_loss=D(20),
+            )
+            old = await mandates.grant(
+                conn, principal=p, terms=before, now=h.env.clock.now(), settings=settings
+            )
+            await controls.create(
+                conn, controls.Controls(old), now=h.env.clock.now(), actor=robot_setup.ACTOR
+            )
+            _, policy = await active_policy(conn)
+        assert all(x.account != spec.alias for x in policy.account_limits)
+        app = create_app(settings, db=db, clock=h.env.clock)
+        async with client_for(app) as c:
+            await full_login(c, h.env.owner, h.env.clock)
+            # the home page with only the robots running: their gold has no stored series
+            assert (await c.get("/")).status_code == 200
+            page = (await c.get("/gold/sim")).text
+            assert "Robot B: risk 10 % of its balance a trade" in page
+            r = await c.post("/gold/robot-b/start", data={"csrf_token": csrf_from(page)})
+            assert r.status_code == 303
+            assert r.headers["location"] == "/gold/sim?started=robot-b#robot-b-h"
+            page = (await c.get("/gold/sim?started=robot-b")).text
+            assert "Robot B now risks 10 % of its balance a trade" in page
+            assert "Robot B: risk 10 % of its balance a trade" not in page  # done: not offered
+        async with db.connect() as conn:
+            (m,) = await robot_setup.running(conn, h.env.clock.now(), spec)
+            ended = await conn.scalar(
+                select(trading_mandates.c.status).where(trading_mandates.c.id == old)
+            )
+            _, policy = await active_policy(conn)
+        assert ended == "REVOKED"
+        assert (m.capital, m.risk_pct, m.max_loss_per_trade) == (D(100), D(10), D(10))
+        assert (m.daily_loss_limit, m.total_limit, m.max_open_positions) == (D(30), D(60), 2)
+        mine = policy.for_account(spec.alias, "SANDBOX")
+        assert (mine.max_order_notional, mine.max_position_notional) == (25_000, 50_000)
+        assert (mine.max_drawdown_pct, mine.max_open_risk_pct) == (60, 20)
+        assert mine.margin_for("EXNESS", "CFD", "SANDBOX") == 500
+        robot_a = policy.for_account(robot_setup.ROBOT_A.alias, "SANDBOX")
+        assert robot_a.max_order_notional == D(PRODUCTION_V8["max_order_notional"])
+        assert robot_a.margin_for("EXNESS", "CFD", "SANDBOX") == 50
 
 
 async def test_an_entry_the_price_has_left_is_not_filled_never_chased_and_never_a_trade(

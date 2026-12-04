@@ -9,6 +9,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from cosmic.core.labels import DataLabel
+from cosmic.gold.hfm_demo import robot_b_limits
 from cosmic.trading.modes import Mode
 from cosmic.trading.policy import BlackoutWindow, VenueFee, VenueMargin
 from cosmic.trading.risk import checks
@@ -460,3 +461,83 @@ def test_margin_is_capped_at_50_and_only_for_allowed_venues() -> None:
         )
     with pytest.raises(ValueError):  # the spot rule itself is unchanged
         POLICY.model_validate({**POLICY.model_dump(), "max_leverage": "2"})
+
+
+# ---- S134: Robot B's own Exness demo at 10 % of its balance a trade ------------------------------
+
+
+def _robot_b_gold(qty: str = "4", alias: str = "exness-demo-1", kind: str = "SANDBOX") -> object:
+    """``qty`` ounces of Exness gold at 3,728.48 on Robot B's 98.11 USD demo (2026-12-04), its
+    stop 2.00 below: 4 ounces are 10 % of the balance (8.00 at the stop)."""
+    return context(
+        request=request(
+            account_alias=alias,
+            instrument_key="CFD:XAU/USD@EXNESS",
+            quantity=D(qty),
+            limit_price=D("3728.48"),
+            price_band_low=D("3727.98"),
+            price_band_high=D("3728.98"),
+            stop_limit_price=D("3726.48"),
+            time_in_force="IOC",
+        ),
+        account=account(
+            alias=alias,
+            kind=kind,
+            venue_key="EXNESS",
+            cash_available=D("98.11"),
+            equity=D("98.11"),
+            high_water_mark=D("100"),
+        ),
+        instrument=instrument(
+            canonical_key="CFD:XAU/USD@EXNESS",
+            venue_key="EXNESS",
+            asset_class="CFD",
+            lot_size=D("1"),
+            min_qty=D("1"),
+            min_notional=None,
+        ),
+        market=market(bid=D("3728.34"), ask=D("3728.48"), last=D("3728.40")),
+    )
+
+
+def test_robot_bs_ten_percent_trade_fits_its_own_demos_limits_and_no_other_account() -> None:
+    # The policy as on production (v10): 5,000 an order, 10,000 held, 50 × on margin, 4 % at risk.
+    production = POLICY.model_copy(
+        update={
+            "allowed_venues": (*POLICY.allowed_venues, "EXNESS"),
+            "max_order_notional": D(5000),
+            "max_position_notional": D(10000),
+            "max_gross_exposure": D(20000),
+            "max_open_risk_pct": D(4),
+            "venue_fees": (VenueFee(venue="EXNESS", bps=D(0)),),
+            "margin_venues": (VenueMargin(venue="EXNESS", max_leverage=D(50)),),
+        }
+    )
+    own = production.model_copy(update={"account_limits": (robot_b_limits("exness-demo-1"),)})
+
+    def status(code: str, ctx: object, policy: object) -> Status:
+        return _result(code, ctx, policy).status  # type: ignore[attr-defined,no-any-return]
+
+    # Without its own limits: 14,913.92 of gold is refused three times (and 8.15 % at risk).
+    for code in ("R05", "R06", "R19"):
+        assert status(code, _robot_b_gold(), production) is Status.FAIL, code
+    # With them: 152 × its equity on margin (at most 500), 29.83 held back, 8.15 % at risk.
+    for code in ("R05", "R06", "R07", "R19"):
+        assert status(code, _robot_b_gold(), own) is Status.PASS, code
+    r06 = _result("R06", _robot_b_gold(), own)
+    assert "152.0× equity, on margin, at most 500×" in r06.message  # type: ignore[attr-defined]
+    # Its second trade beside the first: 8 ounces held, 304 × its equity, still within 500.
+    two = replace(
+        _robot_b_gold(),  # type: ignore[type-var]
+        account=replace(
+            _robot_b_gold().account,  # type: ignore[attr-defined]
+            positions=(PositionState("CFD:XAU/USD@EXNESS", D("4"), D("3728.40"), D("1")),),
+        ),
+    )
+    assert status("R06", two, own) is Status.PASS
+    # Never more than its own limit an order: 7 ounces are 26,099.36.
+    assert status("R05", _robot_b_gold("7"), own) is Status.FAIL
+    # Robot A's demo and a real account keep the policy's own limits.
+    for other in (_robot_b_gold(alias="exness-demo-2"), _robot_b_gold(kind="LIVE")):
+        assert status("R05", other, own) is Status.FAIL
+        assert status("R06", other, own) is Status.FAIL

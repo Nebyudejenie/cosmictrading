@@ -1190,7 +1190,7 @@ async def test_robot_as_demo_may_risk_up_to_30_percent_and_blocks_downgrade(
                 "VALUES ($1, $2, $3, ARRAY['CFD:XAU/USD@HFM'], 30, 10, 1, 30, 'ACTIVE', $4, "
                 "now(), now() + interval '1 day', 100, $5, 'AUTO', '1h')"
             )
-            for rule, pct in (("gold_trend_buy", 31), ("gold_daily", 16), ("gold_m1", 6)):
+            for rule, pct in (("gold_trend_buy", 31), ("gold_daily", 16), ("gold_m1", 11)):
                 with pytest.raises(asyncpg.CheckViolationError, match="risk_pct"):
                     await conn.execute(row, uuid.uuid4(), account, rule, owner, pct)
             await conn.execute(row, uuid.uuid4(), account, "gold_trend_buy", owner, 30)
@@ -1513,6 +1513,52 @@ async def test_both_robots_exness_demos_and_robot_bs_start_and_block_downgrade(
             await conn.close()
         await asyncio.to_thread(downgrade, settings, "0040_exness_demo", name)
         await asyncio.to_thread(upgrade, settings, "head", name)
+    finally:
+        await bootstrap.drop_database(settings, name)
+
+
+async def test_robot_bs_demo_may_risk_up_to_10_percent_and_blocks_downgrade(
+    settings: Settings,
+) -> None:
+    """0042 (S134): the 1-minute rule (Robot B) may risk up to 10 % a trade, on its own demo;
+    every other rule keeps its ceiling; the downgrade runs while no such mandate exists and
+    refuses once one does."""
+    name = f"cosmic_migr_{secrets.token_hex(3)}"
+    await bootstrap.bootstrap(settings, name)
+    try:
+        await asyncio.to_thread(upgrade, settings, "head", name)
+        await asyncio.to_thread(downgrade, settings, "0041_robots_on_exness", name)
+        await asyncio.to_thread(upgrade, settings, "head", name)
+        conn = await _superuser(settings, name)
+        try:
+            venue, account, owner = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+            await conn.execute(
+                "INSERT INTO venues (id, key, name, kind, timezone, session, created_at) "
+                "VALUES ($1, 'EXNESS', 'Exness', 'BROKER', 'UTC', 'weekdays', now())",
+                venue,
+            )
+            await conn.execute(SANDBOX_ROW, account, "exness-demo-1", venue, "exness_mt5_demo_1")
+            await conn.execute(
+                "INSERT INTO users (id, username, display_name, password_hash, roles, "
+                "password_changed_at, created_at, updated_at) VALUES ($1, 'owner', 'o', 'x', "
+                "ARRAY['OWNER'], now(), now(), now())",
+                owner,
+            )
+            row = (
+                "INSERT INTO trading_mandates (id, account_id, strategy_key, instruments, "
+                "max_loss_per_trade, max_trades_per_day, max_open_positions, daily_loss_limit, "
+                "status, granted_by, granted_at, expires_at, capital, risk_pct, mode, timeframe) "
+                "VALUES ($1, $2, $3, ARRAY['CFD:XAU/USD@EXNESS'], 9.81, 5, 2, 29.43, 'ACTIVE', "
+                "$4, now(), now() + interval '1 day', 98.11, $5, 'AUTO', '1h')"
+            )
+            for rule, pct in (("gold_m1", 11), ("gold_reading", 6), ("turtle_20_10", 6)):
+                with pytest.raises(asyncpg.CheckViolationError, match="risk_pct"):
+                    await conn.execute(row, uuid.uuid4(), account, rule, owner, pct)
+            await conn.execute(row, uuid.uuid4(), account, "gold_m1", owner, 10)
+        finally:
+            await conn.close()
+        with pytest.raises(Exception, match="the schema before 0042 cannot hold it"):
+            await asyncio.to_thread(downgrade, settings, "0041_robots_on_exness", name)
     finally:
         await bootstrap.drop_database(settings, name)
 

@@ -80,18 +80,42 @@ Pct = Decimal
 ACCOUNT_LIMIT_KINDS = frozenset({"SANDBOX"})
 MAX_ACCOUNT_DRAWDOWN_PCT = Decimal(60)
 MAX_ACCOUNT_OPEN_RISK_PCT = Decimal(75)
+# A demo account's own size limits (S134), never more than these: the value of one order, of
+# its position and of everything it holds, and the leverage its CFDs may be held at on margin.
+MAX_ACCOUNT_NOTIONAL = Decimal(100_000)
+MAX_ACCOUNT_MARGIN_LEVERAGE = Decimal(500)
+# Added to an account's own limits after policies were stored (S134): left out of the hash while
+# unset, so the hashes of the versions stored before stay valid. Never give them a default but
+# None.
+ACCOUNT_LIMITS_ADDED_LATER = (
+    "max_order_notional",
+    "max_position_notional",
+    "max_gross_exposure",
+    "margin_leverage",
+)
 
 
 class AccountLimits(BaseModel):
     """One demo account's own loss limits in place of the policy's (S110, the owner's choice of
     2026-11-20 for Robot A's own HFM demo, "real demo orders at 1 oz"): the largest drop below its
     best (R08) and the loss at once if every stop is hit (R19). HFM's smallest gold trade at that
-    robot's stop is about 10 to 25 USD of 100, which the policy's 20 % and 4 % would refuse."""
+    robot's stop is about 10 to 25 USD of 100, which the policy's 20 % and 4 % would refuse.
+
+    Since S134 (the owner's choice of 2026-12-04 for Robot B's own Exness demo, "take 10 % of the
+    balance for each trade") it may also have its own size limits: the largest order (R05),
+    position (R06) and exposure (R07), and the leverage its CFDs are held at on a venue that
+    allows margin at all (R06, R07). At Robot B's stop (2.00 an ounce) 10 % of about 100 USD is
+    4 to 5 ounces of gold, some 15,000 to 25,000 USD of it: more than the policy's 5,000 an order
+    and 50 × the account. Unset (None): the policy's own, as before."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     account: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{1,40}$")
     max_drawdown_pct: Pct = Field(gt=0, le=MAX_ACCOUNT_DRAWDOWN_PCT)
     max_open_risk_pct: Pct = Field(gt=0, le=MAX_ACCOUNT_OPEN_RISK_PCT)
+    max_order_notional: Decimal | None = Field(default=None, gt=0, le=MAX_ACCOUNT_NOTIONAL)
+    max_position_notional: Decimal | None = Field(default=None, gt=0, le=MAX_ACCOUNT_NOTIONAL)
+    max_gross_exposure: Decimal | None = Field(default=None, gt=0, le=MAX_ACCOUNT_NOTIONAL)
+    margin_leverage: Decimal | None = Field(default=None, gt=1, le=MAX_ACCOUNT_MARGIN_LEVERAGE)
 
 
 class RiskPolicyParams(BaseModel):
@@ -205,19 +229,32 @@ class RiskPolicyParams(BaseModel):
 
     def for_account(self, alias: str, account_kind: str) -> RiskPolicyParams:
         """The policy as it applies to one account (S110): a demo account listed in
-        ``account_limits`` has its own largest drop and open risk; every other account, and any
-        account that is not a demo, has the policy's own."""
+        ``account_limits`` has its own largest drop and open risk, and those of its own size
+        limits it has (S134); every other account, and any account that is not a demo, has the
+        policy's own."""
         if account_kind not in ACCOUNT_LIMIT_KINDS:
             return self
         own = next((x for x in self.account_limits if x.account == alias), None)
         if own is None:
             return self
-        return self.model_copy(
-            update={
-                "max_drawdown_pct": own.max_drawdown_pct,
-                "max_open_risk_pct": own.max_open_risk_pct,
-            }
-        )
+        update: dict[str, Any] = {
+            "max_drawdown_pct": own.max_drawdown_pct,
+            "max_open_risk_pct": own.max_open_risk_pct,
+        }
+        for key in ("max_order_notional", "max_position_notional", "max_gross_exposure"):
+            value = getattr(own, key)
+            if value is not None:
+                update[key] = value
+        if own.margin_leverage is not None:
+            # Only on the venues that allow margin at all, and only for this one account. Built
+            # without validation: the account's leverage was checked against its own ceiling
+            # (MAX_ACCOUNT_MARGIN_LEVERAGE) when the policy was stored, and this copy is only
+            # ever used for its checks, never stored.
+            update["margin_venues"] = tuple(
+                VenueMargin.model_construct(venue=m.venue, max_leverage=own.margin_leverage)
+                for m in self.margin_venues
+            )
+        return self.model_copy(update=update)
 
     def fee_bps_for(self, venue: str) -> Decimal:
         """The fee assumption for one venue: its own entry, else the general assumption."""
@@ -237,6 +274,15 @@ class RiskPolicyParams(BaseModel):
         stray = [m.venue for m in self.margin_venues if m.venue not in self.allowed_venues]
         if stray:
             raise ValueError(f"margin_venues must be allowed venues: {', '.join(stray)}")
+        for x in self.account_limits:  # S134: an account's own sizes keep the same order
+            order = x.max_order_notional or self.max_order_notional
+            position = x.max_position_notional or self.max_position_notional
+            gross = x.max_gross_exposure or self.max_gross_exposure
+            if not order <= position <= gross:
+                raise ValueError(
+                    f"account_limits {x.account}: its largest order cannot exceed its largest "
+                    "position, nor that its largest exposure"
+                )
         return self
 
 
@@ -435,6 +481,10 @@ ADDED_LATER: dict[str, Any] = {
 
 def policy_hash(params: RiskPolicyParams) -> str:
     data = params.model_dump(mode="python")
+    data["account_limits"] = tuple(
+        {k: v for k, v in row.items() if not (k in ACCOUNT_LIMITS_ADDED_LATER and v is None)}
+        for row in data["account_limits"]
+    )
     for key, default in ADDED_LATER.items():
         if data[key] == default:
             del data[key]

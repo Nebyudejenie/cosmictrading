@@ -461,7 +461,10 @@ async def instrument_needs(
     3×ATR(20) of those bars below an entry at the ask + 0.1 %, its stop-limit 0.5 % lower where
     the venue does not fill stops at market, and fees on both sides."""
     inst = await md.instrument_by_key(conn, key)
-    market = await auto.load_bars(conn, mandates.AUTO_SIGNAL_SERIES[key], timeframe)
+    # A robot's own broker's gold has no stored signal series here (it reads its own candles,
+    # S125): no data on this board, never an error on the home page (S134).
+    series = mandates.AUTO_SIGNAL_SERIES.get(key)
+    market = await auto.load_bars(conn, series, timeframe) if series is not None else None
     q = await md.latest_quote(conn, inst.id, now)
     lot = inst.min_qty or inst.lot_size
     if market is None or q.ask is None or lot is None:

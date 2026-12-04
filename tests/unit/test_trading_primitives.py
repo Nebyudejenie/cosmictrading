@@ -19,6 +19,7 @@ from cosmic.trading.modes import (
     selectable_targets,
 )
 from cosmic.trading.policy import (
+    ADDED_LATER,
     DEFAULT_POLICY,
     LIMIT_SEMANTICS,
     AccountLimits,
@@ -366,6 +367,77 @@ def test_a_demo_accounts_own_loss_limits_apply_to_it_alone() -> None:
         RiskPolicyParams.model_validate(
             {**DEFAULT_POLICY.model_dump(), "account_limits": [own.model_dump(), own.model_dump()]}
         )
+
+
+def test_an_accounts_own_limits_stored_before_its_size_limits_keep_their_hash() -> None:
+    """S134: an account's own size limits are hashed only when set, so the policy versions
+    stored with S110's own limits (production's among them) still pass active_policy's
+    integrity check, which fails closed."""
+    stored = {"account": "hfm-demo-2", "max_drawdown_pct": "60", "max_open_risk_pct": "75"}
+    p = RiskPolicyParams.model_validate({**DEFAULT_POLICY.model_dump(), "account_limits": [stored]})
+    before = p.model_dump(mode="python")
+    before["account_limits"] = [
+        {"account": "hfm-demo-2", "max_drawdown_pct": D(60), "max_open_risk_pct": D(75)}
+    ]
+    for key, default in ADDED_LATER.items():
+        if before[key] == default:
+            del before[key]
+    assert policy_hash(p) == canonical_hash(before)
+    for change in ({"max_order_notional": D(25000)}, {"margin_leverage": D(500)}):
+        row = p.account_limits[0].model_copy(update=change)
+        assert policy_hash(p.model_copy(update={"account_limits": (row,)})) != policy_hash(p)
+
+
+def test_a_demo_accounts_own_sizes_and_leverage_apply_to_it_alone() -> None:
+    """S134: Robot B's demo holds its trades of 10 % (4 to 5 ounces of gold, 15,000 to 25,000
+    USD of it) on margin at up to 500 × its equity; every other account, and one that is not a
+    demo, keeps the policy's; never above the code's ceilings; its sizes stay in order."""
+    own = {
+        "account": "exness-demo-1",
+        "max_drawdown_pct": "60",
+        "max_open_risk_pct": "20",
+        "max_order_notional": "25000",
+        "max_position_notional": "50000",
+        "max_gross_exposure": "50000",
+        "margin_leverage": "500",
+    }
+    base = {
+        **DEFAULT_POLICY.model_dump(),
+        "allowed_venues": ["BINANCE", "COINBASE", "EXNESS"],
+        "margin_venues": [{"venue": "EXNESS", "max_leverage": "50"}],
+    }
+    p = RiskPolicyParams.model_validate({**base, "account_limits": [own]})
+    mine = p.for_account("exness-demo-1", "SANDBOX")
+    assert (mine.max_order_notional, mine.max_position_notional, mine.max_gross_exposure) == (
+        25000,
+        50000,
+        50000,
+    )
+    assert (mine.max_drawdown_pct, mine.max_open_risk_pct) == (60, 20)
+    assert mine.margin_for("EXNESS", "CFD", "SANDBOX") == 500
+    assert mine.margin_for("EXNESS", "CFD", "LIVE") is None  # real money never on margin
+    assert mine.margin_for("BINANCE", "CFD", "SANDBOX") is None  # only where margin is allowed
+    for alias, kind in (
+        ("exness-demo-2", "SANDBOX"),
+        ("exness-demo-1", "LIVE"),
+        ("exness-demo-1", "PAPER"),
+    ):
+        assert p.for_account(alias, kind) is p
+    assert p.margin_for("EXNESS", "CFD", "SANDBOX") == 50
+    for too_much in (
+        {"margin_leverage": "501"},
+        {"max_order_notional": "100001"},
+        {"max_gross_exposure": "0"},
+    ):
+        with pytest.raises(ValueError):
+            AccountLimits.model_validate(own | too_much)
+    for unordered in (
+        {"max_order_notional": "60000"},
+        {"max_position_notional": "60000"},
+        {"max_position_notional": None, "max_gross_exposure": None},  # the policy's 1,000
+    ):
+        with pytest.raises(ValueError, match="its largest order cannot exceed"):
+            RiskPolicyParams.model_validate({**base, "account_limits": [own | unordered]})
 
 
 def test_venue_fees_are_validated_and_fall_back_to_the_general_fee() -> None:

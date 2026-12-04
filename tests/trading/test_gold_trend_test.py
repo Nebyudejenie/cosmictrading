@@ -311,8 +311,11 @@ async def test_robot_a_is_only_for_the_second_demo_automatic_and_at_most_30_perc
     }
     with pytest.raises(ConflictError, match=r"between 0\.1 % and 30 %"):
         mandates.terms_from_money(strategy_key=mandates.GOLD_TREND_BUY, risk_pct=D(31), **common)
+    # S134: Robot B's rule up to 10 % (its share of the balance); every other rule 5 %
+    with pytest.raises(ConflictError, match=r"between 0\.1 % and 10 %"):
+        mandates.terms_from_money(strategy_key=mandates.GOLD_M1, risk_pct=D(11), **common)
     with pytest.raises(ConflictError, match=r"between 0\.1 % and 5 %"):
-        mandates.terms_from_money(strategy_key=mandates.GOLD_M1, risk_pct=D(6), **common)
+        mandates.terms_from_money(strategy_key=mandates.GOLD_READING, risk_pct=D(6), **common)
     with pytest.raises(ConflictError, match=r"the total stop must be from 30\.00"):
         mandates.terms_from_money(
             strategy_key=mandates.GOLD_TREND_BUY, risk_pct=D(30), total_loss=D(20), **common

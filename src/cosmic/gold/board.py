@@ -418,10 +418,31 @@ async def test_trader(conn: AsyncConnection, now: datetime) -> TestTrader:
 
 @dataclass
 class RobotBSetup:
-    """Robot B's own Exness demo setting itself up (S125), until it runs there."""
+    """Robot B's own Exness demo setting itself up (S125), until it runs there; since S134 also
+    the run going there (its terms, to offer 10 % of the balance a trade) and whether its account
+    is open (to START it now with the owner's code)."""
 
     setup: robot_setup.Setup
     running: bool
+    mandate: mandates.Mandate | None = None
+    account_open: bool = False
+
+    @property
+    def of_balance(self) -> bool:
+        """The run going risks its share of the balance at each trade (S134: 10 %)."""
+        return self.mandate is not None and hfm_demo.of_balance(self.mandate)
+
+    @property
+    def ten_percent(self) -> Decimal:
+        return hfm_demo.ROBOT_B_RISK_PCT
+
+    @property
+    def amount(self) -> Decimal:
+        return hfm_demo.ROBOT_B_AMOUNT
+
+    @property
+    def total_pct(self) -> Decimal:
+        return hfm_demo.ROBOT_B_TOTAL_PCT
 
 
 async def robot_b_setup(conn: AsyncConnection, now: datetime) -> RobotBSetup | None:
@@ -430,8 +451,12 @@ async def robot_b_setup(conn: AsyncConnection, now: datetime) -> RobotBSetup | N
     if not specs:
         return None
     spec = specs[0]
+    running = await robot_setup.running(conn, now, spec)
     return RobotBSetup(
-        await robot_setup.status(conn, now, spec), bool(await robot_setup.running(conn, now, spec))
+        await robot_setup.status(conn, now, spec),
+        bool(running),
+        running[0] if running else None,
+        await robot_setup.own_account(conn, spec) is not None,
     )
 
 

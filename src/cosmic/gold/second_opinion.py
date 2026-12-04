@@ -60,7 +60,7 @@ def note(row: Any, side: str) -> str | None:
     (learning mode on a demo, S133), or None when it agrees."""
     if row is None or row.recommendation == side:
         return None
-    return (
-        f"NOTE — {_says(row)}. A note only: on the demo in learning mode every setup opens "
-        "(your choice of 2026-12-04)"
+    return (  # one full stop after the AI's own reason, which may end with one (S134)
+        f"NOTE — {_says(row).rstrip('. ')}. A note only: on the demo in learning mode every setup "
+        "opens (your choice of 2026-12-04)"
     )

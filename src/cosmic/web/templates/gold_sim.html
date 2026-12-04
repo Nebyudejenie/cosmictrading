@@ -295,11 +295,23 @@
     <span class="pill pill-on"><span class="dot" aria-hidden="true"></span>{{ rb.setup.stage }}</span>
   </div>
   <p role="status"><strong>{{ rb.setup.stage }}</strong> — {{ rb.setup.text }}.</p>
-  <p>The 1-minute rule: when gold's 15- and 5-minute trends agree and the 1-minute momentum turns with them, it buys or sells 1 ounce with a stop-loss 1.90 and a target 4.00 from the price, both held by Exness. Learning mode on the demo: it takes every setup by itself; its tested record says the target comes first about 27 times in 100 (33.3 needed to break even), so expect it to lose a little on average until its own trades show otherwise. Its results are on the home page.</p>
+  {% if request.query_params.get("started") == "robot-b" and rb.of_balance %}{% set bm = rb.mandate %}<p class="pos" role="status">✓ Robot B now risks {{ bm.risk_pct|plain }} % of its balance a trade: of {{ bm.capital|dec(2) }} USD, at most {{ bm.max_loss_per_trade|dec(2) }} at the stop a trade (less after a loss), at most {{ bm.daily_loss_limit|dec(2) }} lost a day, a stop after {{ bm.total_limit|dec(2) }} lost. Its demo's own limits are in the risk policy. Robot A's demo is untouched.</p>{% endif %}
+  <p>The 1-minute rule: when gold's 15- and 5-minute trends agree and the 1-minute momentum turns with them, it buys or sells {% if rb.of_balance %}as many whole ounces as {{ rb.mandate.risk_pct|plain }} % of its balance at that moment can lose at the stop (about 4 ounces at 100 USD; fewer after a loss){% else %}1 ounce{% endif %} with a stop-loss 1.90 and a target 4.00 from the price, both held by Exness. Learning mode on the demo: it takes every setup by itself; its tested record says the target comes first about 27 times in 100 (33.3 needed to break even), so expect it to lose a little on average until its own trades show otherwise{% if rb.of_balance %}, and at {{ rb.mandate.risk_pct|plain }} % a trade those losses are larger{% endif %}. Its results are on the home page.</p>
+  {% if rb.running and rb.mandate and not rb.of_balance and rb.account_open and principal.has("APPROVE_TRADE") %}
+  <form method="post" action="/gold/robot-b/start" class="stack" aria-labelledby="robot-b-ten-h">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <h3 id="robot-b-ten-h">Your choice of 4 Dec: {{ rb.ten_percent|plain }} % of its balance a trade</h3>
+    <p>Now: at most {{ rb.mandate.max_loss_per_trade|dec(2) }} USD at the stop a trade ({{ rb.mandate.risk_pct|plain }} % of {{ rb.mandate.capital|dec(2) }}), 1 ounce.</p>
+    <p class="muted">With your code, Robot B starts again at once: each trade risks {{ rb.ten_percent|plain }} % of its balance at that moment (about 9.80 USD of 98; less after a loss; never more than {{ (rb.amount * rb.ten_percent / 100)|dec(2) }}), about 4 ounces at its 2.00 stop. No new trade after a day's loss of three trades' worth, or after three losses in a row; a stop for good after {{ rb.total_pct|plain }} % of its money lost; at most two trades open at once. For that its demo alone gets its own limits in the risk policy: orders of up to 25,000 USD of gold and 50,000 held, on margin at up to 500 × its balance (Exness allows its demo 1:2000), two trades of 10 % at risk at once, new trades stopped 60 % below its best. A trade still loses at most its stop, held by Exness, but a sudden jump past the stop costs about 4 times what it does at 1 ounce. A trade open now keeps its stop and target. Virtual money; Robot A's demo is untouched.</p>
+    {{ code_field(mfa_fresh, "code-start-b") }}
+    <button type="submit">Robot B: risk {{ rb.ten_percent|plain }} % of its balance a trade</button>
+  </form>
+  {% endif %}
   {% if not rb.running and principal.has("APPROVE_TRADE") %}
   {% if request.query_params.get("armed") == "robot-b" %}<p class="pos" role="status">✓ START when ready approved with your code.</p>{% endif %}
   {% if rb.setup.armed %}
-  <p><strong>START when ready is approved</strong> (with your code, {{ rb.setup.armed.armed_at.strftime("%d %b %H:%M") }} UTC): Robot B starts by itself the moment its own Exness demo is ready, with 1 ounce a trade, at most 2 USD at risk, 6 a day and a stop after 20 lost; until {{ rb.setup.armed.expires_at.strftime("%d %b %H:%M") }} UTC. You are told on Telegram.</p>
+  {% set at = rb.setup.armed.terms or {} %}
+  <p><strong>START when ready is approved</strong> (with your code, {{ rb.setup.armed.armed_at.strftime("%d %b %H:%M") }} UTC): Robot B starts by itself the moment its own Exness demo is ready, {% if at.get("risk_pct") %}with {{ at.get("risk_pct") }} % of its balance a trade (at most {{ at.get("max_loss_per_trade") }} USD at the stop), {{ at.get("daily_loss_limit") }} a day and a stop after {{ at.get("total_loss_limit") }} lost{% else %}with the terms approved then{% endif %}; until {{ rb.setup.armed.expires_at.strftime("%d %b %H:%M") }} UTC. You are told on Telegram.</p>
   <form method="post" action="/gold/robot-b/disarm" class="hero-actions">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit" class="secondary">Cancel START when ready</button>
@@ -307,7 +319,7 @@
   {% else %}
   <form method="post" action="/gold/robot-b/arm" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <p class="muted">Its Exness demo on terminal 1 sets itself up: when gold's market opens, terminal 1's safety check runs and its account opens by themselves. Approve now, with your code, that Robot B then starts by itself: real orders on its own demo at 1 ounce, at most 2 USD of its 100 a trade, 6 a day, a stop for the day after three losses in a row, a stop after 20 USD lost; learning mode: every setup by itself. Used once; it lapses after 3 days; you can cancel it. Robot A's demo is never touched.</p>
+    <p class="muted">Its Exness demo on terminal 1 sets itself up: when gold's market opens, terminal 1's safety check runs and its account opens by themselves. Approve now, with your code, that Robot B then starts by itself: real orders on its own demo, each risking {{ rb.ten_percent|plain }} % of its balance at that moment (of at most {{ rb.amount|dec(0) }} USD: at most {{ (rb.amount * rb.ten_percent / 100)|dec(2) }} a trade, about 4 ounces at its 2.00 stop), three trades' worth a day, a stop for the day after three losses in a row, a stop after {{ rb.total_pct|plain }} % lost; learning mode: every setup by itself. Its demo's own limits go into the risk policy now (orders of up to 25,000 USD of gold, 50,000 held, on margin at up to 500 × its balance). Used once; it lapses after 3 days; you can cancel it. Robot A's demo is never touched.</p>
     {{ code_field(mfa_fresh, "code-arm-b") }}
     <button type="submit">START Robot B as soon as its Exness demo is ready</button>
   </form>

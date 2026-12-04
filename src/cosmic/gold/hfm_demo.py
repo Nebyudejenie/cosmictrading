@@ -29,7 +29,9 @@ same engine and replaces the reading above for robots started since:
   the owner's choice of 2026-11-28) every setup opens by itself, a LEARNING trade, and the AI's
   second opinion is a note on it, never a stop (S133, the owner's choice of 2026-12-04);
 - one fixed shape: stop-loss 1.90 and take-profit 4.00 an ounce from the price, entered now
-  within 0.10 or not at all; whole ounces within the mandate's loss a trade, or none;
+  within 0.10 or not at all; whole ounces within the mandate's loss a trade, or none; Robot B
+  at 10 % (S134, the owner's choice of 2026-12-04, "take 10 % of the balance for each trade"):
+  within 10 % of its balance at that trade (less after a loss), never more than the mandate's;
 - the stop-loss and the take-profit both travel in the entry order and HFM holds them (bridge
   7); with an older bridge it opens nothing. No rule exit: HFM's stop or target closes it, or
   the robot's shutdown. A position whose protection HFM does not hold pauses the robot."""
@@ -46,12 +48,13 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import Actor
 from cosmic.core.config import Settings
+from cosmic.core.errors import ConflictError
 from cosmic.core.ids import uuid7
 from cosmic.core.money import ZERO
 from cosmic.db.engine import Database
 from cosmic.db.schema_execution import trade_intents, trading_mandates
 from cosmic.db.schema_gold import gold_hfm_decisions, gold_hfm_selftests
-from cosmic.db.schema_trading import bridge_fast, bridge_state
+from cosmic.db.schema_trading import bridge_fast, bridge_state, positions
 from cosmic.gold import analysis, controls, learning, predictions, probability, second_opinion, sim
 from cosmic.gold.home import Home
 from cosmic.gold.home import of as home_of
@@ -60,7 +63,7 @@ from cosmic.market import data as md
 from cosmic.market import hfm_candles
 from cosmic.notify.outbox import notify_owners
 from cosmic.ops.incidents import is_open
-from cosmic.trading import mandates
+from cosmic.trading import ledger, mandates
 from cosmic.trading.accounts import Account, get_account
 from cosmic.trading.brokers.mt5_bridge import (
     ATTACHED_TP_VERSION,
@@ -68,7 +71,13 @@ from cosmic.trading.brokers.mt5_bridge import (
     SHORTS_VERSION,
     bridge_version,
 )
-from cosmic.trading.policy import active_policy
+from cosmic.trading.context_builder import mark_price
+from cosmic.trading.policy import (
+    MAX_ACCOUNT_DRAWDOWN_PCT,
+    AccountLimits,
+    active_policy,
+    change_policy,
+)
 from cosmic.trading.proposals import Candidate, create_candidate, entry_available
 
 ACTOR = Actor.worker("gold_trader")
@@ -99,6 +108,10 @@ TOO_SLOW = (
 )
 # The incidents that mean HFM does not hold a position's protection (trading.execution).
 UNPROTECTED = ("trading.protection_degraded:", "trading.take_profit_not_held:")
+
+
+def _ounces(qty: Decimal) -> str:
+    return "ounce" if qty == 1 else "ounces"
 
 
 def _tick(value: Decimal, tick: Decimal, rounding: str = ROUND_DOWN) -> Decimal:
@@ -138,20 +151,39 @@ def size(
     )
 
 
-# Robot B's START on its own demo (S125, ADR-046): its terms as they were on its HFM demo (the
-# owner's 100 USD rules of 2026-11-10: 2 a trade, 6 a day; 20 in all), on its own broker's gold.
+# Robot B's START on its own demo (S125, ADR-046). Since S134 (the owner's choice of 2026-12-04,
+# "take 10 % of the balance for each trade", after the 2 USD a trade of their 100 USD rules of
+# 2026-11-10): 10 % of its balance at each trade, of at most 100 USD (never more than 10 USD a
+# trade); no new trade after a day's loss of three trades' worth (and, in learning mode, after
+# three losses in a row); a stop for good after 60 % of its money lost; two trades open at most.
 ROBOT_B_AMOUNT = Decimal(100)
-ROBOT_B_RISK_PCT = Decimal(2)
-ROBOT_B_DAILY_LOSS = Decimal(6)
-ROBOT_B_TOTAL_LOSS = Decimal(20)
+ROBOT_B_RISK_PCT = Decimal(10)
+ROBOT_B_TOTAL_PCT = Decimal(60)
 ROBOT_B_OPEN = 2
+# Its demo's own limits in the risk policy (S134), set with the owner's code when they start it
+# or approve its START when ready: new trades stop 60 % below its best (as the owner's other
+# demos); two trades of 10 % may be at risk at once; an order of up to 5 ounces (10 USD at its
+# 2.00 stop) at up to 5,000 an ounce, two at once, held on margin at up to 500 x its equity
+# (Exness gives its demo 1:2000). Its loss stays bounded by its stops held by Exness; a jump
+# past a stop costs that much more than at 1 ounce.
+ROBOT_B_DRAWDOWN_PCT = MAX_ACCOUNT_DRAWDOWN_PCT
+ROBOT_B_OPEN_RISK_PCT = Decimal(20)
+ROBOT_B_ORDER = Decimal(25_000)
+ROBOT_B_HELD = Decimal(50_000)
+ROBOT_B_LEVERAGE = Decimal(500)
+NO_LIMITS = (
+    "Robot B's demo does not have its own limits for trades of 10 % in the risk policy: START "
+    "it with your code on the gold page"
+)
 
 
-def robot_b_terms(alias: str, gold: str = GOLD) -> mandates.MandateTerms:
-    """What START grants Robot B on its own demo account."""
+def robot_b_terms(
+    alias: str, gold: str = GOLD, money: Decimal = ROBOT_B_AMOUNT
+) -> mandates.MandateTerms:
+    """What START grants Robot B on its own demo account, of ``money`` (at most 100 USD)."""
     return mandates.terms_from_money(
         account_alias=alias,
-        money=ROBOT_B_AMOUNT,
+        money=money,
         care="NORMAL",
         mode="AUTO",
         instruments=(gold,),
@@ -160,9 +192,92 @@ def robot_b_terms(alias: str, gold: str = GOLD) -> mandates.MandateTerms:
         days=mandates.UNTIL_STOPPED_DAYS,
         risk_pct=ROBOT_B_RISK_PCT,
         open_positions=ROBOT_B_OPEN,
-        daily_loss=ROBOT_B_DAILY_LOSS,
-        total_loss=ROBOT_B_TOTAL_LOSS,
+        total_loss=(money * ROBOT_B_TOTAL_PCT / 100).quantize(Decimal("0.01"), ROUND_DOWN),
     )
+
+
+def robot_b_limits(alias: str) -> AccountLimits:
+    """Robot B's demo's own limits in the risk policy (S134)."""
+    return AccountLimits(
+        account=alias,
+        max_drawdown_pct=ROBOT_B_DRAWDOWN_PCT,
+        max_open_risk_pct=ROBOT_B_OPEN_RISK_PCT,
+        max_order_notional=ROBOT_B_ORDER,
+        max_position_notional=ROBOT_B_HELD,
+        max_gross_exposure=ROBOT_B_HELD,
+        margin_leverage=ROBOT_B_LEVERAGE,
+    )
+
+
+async def own_limits(
+    conn: AsyncConnection, *, principal: Principal, alias: str, now: datetime, settings: Settings
+) -> bool:
+    """Robot B's demo's own limits into the risk policy, with the owner's code (S134); every
+    other account keeps its own. True when the policy changed."""
+    version, policy = await active_policy(conn)
+    own = robot_b_limits(alias)
+    if own in policy.account_limits:
+        return False
+    params = policy.model_dump()
+    params["account_limits"] = [
+        x.model_dump() for x in policy.account_limits if x.account != alias
+    ] + [own.model_dump()]
+    await change_policy(
+        conn,
+        principal=principal,
+        new_params=params,
+        reason=(
+            f"Robot B on its own demo ({alias}) at 10 % of its balance a trade, the owner's "
+            f"choice of 2026-12-04: for that demo account alone, an order of up to "
+            f"{ROBOT_B_ORDER:,} and {ROBOT_B_HELD:,} held, on margin at up to {ROBOT_B_LEVERAGE} x "
+            f"its equity; {ROBOT_B_OPEN_RISK_PCT} % of its equity at risk at once; new trades "
+            f"stop {ROBOT_B_DRAWDOWN_PCT} % below its best; every other account keeps its own "
+            "limits; with the owner's code"
+        )[:500],
+        now=now,
+        settings=settings,
+        expected_version=version,
+    )
+    return True
+
+
+def of_balance(m: mandates.Mandate) -> bool:
+    """Robot B above the usual 5 % (S134: 10 %): each trade risks that share of its balance at
+    that trade, never more than the mandate's loss a trade."""
+    return (
+        m.strategy_key == mandates.GOLD_M1
+        and m.risk_pct is not None
+        and m.risk_pct > mandates.MAX_RISK
+    )
+
+
+def trade_budget(m: mandates.Mandate, base: Decimal | None) -> Decimal:
+    """The most a trade may lose at its stop: the mandate's loss a trade; for Robot B above 5 %
+    (S134: 10 %) never more than that share of ``base``, its balance at that trade."""
+    if not of_balance(m) or base is None:
+        return m.max_loss_per_trade
+    assert m.risk_pct is not None
+    share = (base * m.risk_pct / 100).quantize(Decimal("0.01"), ROUND_DOWN)
+    return min(m.max_loss_per_trade, max(share, ZERO))
+
+
+async def balance_base(conn: AsyncConnection, account: Account, now: datetime) -> Decimal | None:
+    """What a trade's share is taken of (S134): the account's balance in its books, or its
+    equity when that is lower (a trade open at a loss), so that an open loss shrinks the next
+    trade too. None while an open trade has no fresh price."""
+    cash = await ledger.book_balance(conn, account.id, "CASH", account.base_currency)
+    balance = equity = cash
+    for p in await conn.execute(
+        select(positions.c.instrument_id, positions.c.quantity, positions.c.avg_cost).where(
+            positions.c.account_id == account.id, positions.c.quantity != 0
+        )
+    ):
+        mark = await mark_price(conn, p.instrument_id, now)
+        if mark is None or p.avg_cost is None:
+            return None
+        balance += p.quantity * p.avg_cost  # what the books paid (a short: received) for it
+        equity += p.quantity * mark
+    return min(balance, equity)
 
 
 async def start_robot_b(
@@ -177,15 +292,29 @@ async def start_robot_b(
 ) -> uuid.UUID:
     """START Robot B on its own demo account (S125): its mandate (with the owner's code now, or
     from their approval in advance: ``owner`` and ``actor``) and its rules beside it (a stop for
-    the day after three losses in a row, in learning mode; a 1:2 target). Robot A's account is
-    never touched."""
+    the day after three losses in a row, in learning mode; a 1:2 target). Since S134: 10 % of
+    its balance a trade, its demo's own limits in the risk policy. Robot A's account is never
+    touched."""
     running = await conn.scalar(
         select(trading_mandates.c.id).where(
             trading_mandates.c.account_id == account.id,
             trading_mandates.c.status == "ACTIVE",
         )
     )
-    terms = robot_b_terms(account.alias, home_of(account).gold)
+    # S134: its demo's own limits for trades of 10 %, with the owner's code now, or already set
+    # when they approved its START in advance (with their code then).
+    if principal is not None:
+        await own_limits(conn, principal=principal, alias=account.alias, now=now, settings=settings)
+    elif robot_b_limits(account.alias) not in (await active_policy(conn))[1].account_limits:
+        raise ConflictError(NO_LIMITS)
+    # Of its balance now, at most 100 USD: the grant refuses more money than the account holds.
+    base = await balance_base(conn, account, now)
+    money = ROBOT_B_AMOUNT
+    if base is not None:
+        money = min(money, base.quantize(Decimal("0.01"), ROUND_DOWN))
+    if money <= 0:
+        raise ConflictError(f"{account.alias} holds no money for Robot B to trade")
+    terms = robot_b_terms(account.alias, home_of(account).gold, money)
     if principal is not None:
         granted = await mandates.grant(
             conn,
@@ -663,10 +792,16 @@ async def _decide_m1(
             f"NO TRADE — the commission counted for HFM ({fee:.2f} an ounce, both ways) is more "
             "than the estimate was measured with"
         )
+    base = m.capital
+    if of_balance(m):  # S134: its share of the balance at this trade, never more
+        base = await balance_base(conn, account, now)
+        if base is None:
+            return no("WAIT — its balance is not known now: an open trade has no fresh price")
+    budget = trade_budget(m, base)
     qty, why = size(
-        m.max_loss_per_trade,
+        budget,
         m.risk_pct,
-        m.capital,
+        base,
         found.limit,
         found.stop,
         fee_bps,
@@ -730,6 +865,9 @@ async def _decide_m1(
         # can be compared with the trades' outcomes
         "ai_opinion": opinion.recommendation if opinion is not None else None,
         "ai_model": opinion.model_id if opinion is not None else None,
+        # S134: the most this trade may lose, and the balance its share was taken of
+        "risk_budget": str(budget),
+        "balance_base": str(base) if of_balance(m) else None,
         # S87: the order leaves within a second of this prediction, or not at all
         "decided_at": now.isoformat(),
         "send_within_ms": int(SEND_WITHIN.total_seconds() * 1000),
@@ -746,10 +884,17 @@ async def _decide_m1(
     if ticket is not None:
         how = predictions.USED if refused is None else predictions.REFUSED
         await predictions.end(conn, ticket.id, how, now, intent_id)
+    if of_balance(m):
+        assert m.risk_pct is not None and base is not None
+        reasons.append(
+            f"SIZE — {m.risk_pct.normalize():f} % of its balance {base:,.2f} is {budget:,.2f} at "
+            f"most at the stop: {qty.normalize():f} {_ounces(qty)}"
+        )
     reasons.append(
         f"{'LEARNING ' if learn else 'PRACTICE ' if practice else ''}"
         f"{'SELL (short)' if short else 'BUY'} "
-        f"{qty.normalize():f} ounce at {'least' if short else 'most'} {found.limit}, stop-loss "
+        f"{qty.normalize():f} {_ounces(qty)} at {'least' if short else 'most'} {found.limit}, "
+        f"stop-loss "
         f"{found.stop}, take-profit {found.take_profit}, both held by {home.broker}; probability "
         f"{p:.1%} "
         f"that the take-profit comes first ({1 - p:.1%} the stop-loss); at most {eco.max_loss} "
@@ -824,7 +969,7 @@ def _m1_entry(
                 f"{lv.stop} and take-profit {lv.take_profit}, both held by {b}; {numbers}."
             )[:4000],
             "plain_summary": (
-                f"{home.word}: {verb} {qty.normalize():f} ounce of gold. {label}stop-loss "
+                f"{home.word}: {verb} {qty.normalize():f} {_ounces(qty)} of gold. {label}stop-loss "
                 f"{lv.stop}, take-profit {lv.take_profit}; {numbers}."
             )[:600],
             "evidence": [

@@ -908,17 +908,44 @@ async def gold_test_disarm(request: Request) -> Response:
 async def gold_robot_b_arm(request: Request) -> Response:
     """START when ready for Robot B (S125, ADR-046): the owner approves, with their code, that
     Robot B starts the moment its own Exness demo on terminal 1 is ready (its safety check
-    passed and its account opened by itself), with the terms shown: 100 USD, at most 2 a trade,
-    6 a day, a stop after 20 lost; learning mode on the demo. Used once; the owner may cancel
-    it; it lapses after three days. Robot A's account is never touched."""
+    passed and its account opened by itself), with the terms shown: since S134 10 % of its
+    balance a trade (of at most 100 USD), three trades' worth a day, a stop after 60 % lost;
+    learning mode on the demo. Its demo's own limits go into the risk policy now. Used once; the
+    owner may cancel it; it lapses after three days. Robot A's account is never touched."""
     st = state(request)
     principal, _ = await _owner(request)
     now = st.clock.now()
+    spec = robot_setup.spec_of(robot_setup.ROBOT_B.key)
     async with st.db.transaction() as conn:
-        await robot_setup.arm(
-            conn, principal=principal, now=now, spec=robot_setup.spec_of(robot_setup.ROBOT_B.key)
+        await hfm_demo.own_limits(
+            conn, principal=principal, alias=spec.alias, now=now, settings=st.settings
         )
+        await robot_setup.arm(conn, principal=principal, now=now, spec=spec)
     return RedirectResponse("/gold/sim?armed=robot-b#robot-b-h", status_code=303)
+
+
+@router.post("/gold/robot-b/start", include_in_schema=False)
+async def gold_robot_b_start(request: Request) -> Response:
+    """START Robot B now at 10 % of its balance a trade (S134, the owner's choice of 2026-12-04,
+    "take 10 % of the balance for each trade"), with the owner's code: its demo's own limits into
+    the risk policy, then its mandate of at most 100 USD of the balance; a run already going is
+    replaced (a trade it has open keeps the stop-loss and target Exness holds). Robot A's
+    account is never touched."""
+    st = state(request)
+    principal, _ = await _owner(request)
+    now = st.clock.now()
+    spec = robot_setup.spec_of(robot_setup.ROBOT_B.key)
+    async with st.db.transaction() as conn:
+        found = await robot_setup.own_account(conn, spec)
+        if found is None:
+            raise ConflictError(f"Robot B's own {spec.broker} demo account is not open yet")
+        account = await get_account(conn, account_id=found)
+        await hfm_demo.start_robot_b(
+            conn, account=account, now=now, settings=st.settings, principal=principal
+        )
+        await robot_setup.cancel(conn, actor=principal.actor, now=now, why="started now", spec=spec)
+        await robot_setup.retire(conn, now, spec)  # S128: its earlier run opens nothing more
+    return RedirectResponse("/gold/sim?started=robot-b#robot-b-h", status_code=303)
 
 
 @router.post("/gold/robot-b/disarm", include_in_schema=False)

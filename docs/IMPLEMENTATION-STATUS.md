@@ -3457,6 +3457,8 @@ The owner asked to trade their real account from the dashboard now. That stays l
 
 ## S132 — Maintenance off the candle closes; Robot A's second starts when it decides (2026-12-04)
 
+- **In production** since 2026-12-04 09:34 UTC (9a612ec).
+
 - **What production showed (read-only probes, 2026-12-04):**
   - Robot A's first signal since START, BUY on the 00:45 candle, was not sent. Its time was 01:00:01.513 UTC; its order reached the bridge adapter at 01:00:02.569, 1,056 ms later, and was refused there as too late (S87). Nothing reached Exness.
   - That time was the start of the tick's round, not of Robot A's decision. The steps before it in the same round (the simulation, Robot B's decision and self-test, the predictions, the daily robot) had already used part of the second.
@@ -3475,6 +3477,8 @@ The owner asked to trade their real account from the dashboard now. That stays l
 
 ## S133 — Robot B's demo: the AI's second opinion as a note, not a stop (2026-12-04)
 
+- **In production** since 2026-12-04 11:50 UTC (bbb17a0).
+
 - **The request:** the owner, 2026-12-04, after being offered "keep AI veto" or "AI note only" for Robot B: "make the trade happen".
 - **What production showed (read-only probes, 2026-12-04):**
   - From START (2026-11-30 09:28 UTC) the gold second opinion (Groq `openai/gpt-oss-120b`) said WAIT 347 times in 348.
@@ -3488,3 +3492,37 @@ The owner asked to trade their real account from the dashboard now. That stays l
   - The AI page says the opinion is a note only on a demo in learning mode.
 - **Unchanged:** Robot A; the money limits; R01–R20; the one-second rule; the entry within 0.10 or not at all; the broker-held stop and target; the day stop after three losses; the mandate's daily and total loss limits.
 - **Tests:** `test_robot_b_takes_its_setup_on_its_demo_when_the_ai_says_wait_and_notes_it`. Also run: `test_gold_ai.py`, `test_gold_m1.py`, `test_robot_learning.py`, `test_gold_hfm_demo.py` and the AI integration tests, 71 passed.
+
+## S134 — Robot B at 10 % of its balance a trade, on its own demo (2026-12-04)
+
+- **The request:** the owner, 2026-12-04: "take 10 % of the balance for each trade risk the robots that way". Offered the choices, they answered "10 % for Robot B", then chose both offers: 10 %, and its limits raised for it.
+  - They were told first that 10 % would stop Robot A from trading at all: its stop of 15 to 17.50 an ounce does not fit 10 USD. Robot A keeps its terms.
+- **What production showed (read-only probes, 2026-12-04):**
+  - Robot B's demo: 98.11 USD, hedging, Exness's leverage 1:2000.
+  - Gold: 3,728.34 / 3,728.48.
+  - Risk policy v10 has no limits of that demo's own. Its 5,000 an order, 10,000 held, 50 × on margin and 4 % at risk would each refuse a trade of 10 % (4 ounces, 14,913.92 USD of gold, 8.00 at the stop).
+  - Robot B's mandate: 2 % (the database allowed 5 % at most for its rule), open trades worth at most 50 × its money.
+- **The change (ADR-047):**
+  - **Robot B's terms:** 10 % of its money a trade, of at most 100 USD of its demo's balance at START. Three trades' worth a day, a stop after 60 % lost, two open at most.
+  - **Each trade risks 10 % of the balance at that trade** (from the books, or the equity when lower), never more than the mandate's. At 98.11 that is 4 ounces.
+  - A Robot B run granted before, and every other rule, is sized as before.
+  - **Its rule's ceilings:** `max_risk(gold_m1)` = 10. Migration 0042 (the database's check, with a downgrade that refuses while such a mandate exists). Open trades up to 500 × its money above 5 %.
+  - **An account's own size limits** (`AccountLimits`, demo accounts only): order, held, exposure and margin leverage. Ceilings 100,000 and 500 ×; kept in order. Unset ones stay out of the policy's hash, so every stored version keeps its hash.
+  - **Robot B's demo** (`exness-demo-1`): 25,000 an order, 50,000 held, 500 × on margin, 20 % at risk, 60 % below its best.
+  - **The button:** the gold page's "Robot B: risk 10 % of its balance a trade" (`POST /gold/robot-b/start`, the owner's code). It sets those limits, then replaces Robot B's run with one at 10 %; a trade it has open keeps its stop and target. START when ready sets the same limits with the owner's code.
+  - **Texts:** the card, the START texts and the trade's summary say the share of the balance and the ounces (plural).
+  - **Two small fixes found on the way:**
+    - The AI's note had a double full stop.
+    - The home page's auto-trader board raised an error when its oldest running mandate traded a robot's own gold (no stored series). It now shows no data for that market. On production the oldest is still the simulated `hfm-sim` run, so the page was not affected.
+- **Unchanged:** Robot A; learning mode and its day stop; the one-second rule; the entry within 0.10 or not at all; the broker-held stop and target; every other risk check; every other account's limits; the owner's real account (read-only); no live adapter.
+- **Not in production** until the owner says "deploy". Nothing changes for Robot B there until the owner presses the button with their code.
+- **Tests:**
+  - `tests/unit/test_robot_b_ten_percent.py` (4);
+  - `test_an_accounts_own_limits_stored_before_its_size_limits_keep_their_hash`;
+  - `test_a_demo_accounts_own_sizes_and_leverage_apply_to_it_alone`;
+  - `test_robot_bs_ten_percent_trade_fits_its_own_demos_limits_and_no_other_account`;
+  - `test_the_owner_moves_robot_b_to_10_percent_of_its_balance_with_their_code`;
+  - `test_robot_b_sets_up_its_own_exness_demo_and_takes_a_setup_there_by_itself` (now 5 ounces, sent and filled);
+  - `test_robot_bs_demo_may_risk_up_to_10_percent_and_blocks_downgrade`;
+  - the security matrix (the new route).
+

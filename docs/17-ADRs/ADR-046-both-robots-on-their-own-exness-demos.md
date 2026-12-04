@@ -31,7 +31,7 @@
    - its terminal must report its own Exness demo in USD;
    - once gold's market is open, its safety check runs (the broker contract);
    - its account opens.
-   - With the owner's START when ready (their code, once per robot), the robot then starts by itself in learning mode on its demo. Robot B's terms: 100 USD, 2 a trade, 6 a day, 20 in all. Robot A's: 100 USD, 30 a trade, 30 a day, 60 in all, its demo's stop 60 % below its best.
+   - With the owner's START when ready (their code, once per robot), the robot then starts by itself in learning mode on its demo. Robot B's terms: 100 USD, 2 a trade, 6 a day, 20 in all (since S134, ADR-047: 10 % of its balance a trade, by the owner's choice of 2026-12-04). Robot A's: 100 USD, 30 a trade, 30 a day, 60 in all, its demo's stop 60 % below its best.
 4. **The HFM demos retire, only by the owner's START** (S128: "do not silently switch Robot B from HFM to Exness").
    - A robot's own Exness account merely opening changes nothing on its HFM demo.
    - Once the owner's START has the robot running on its Exness account, its HFM run opens nothing more. It is PAUSED while a trade of it is still open there (the broker holds that trade's stop and target), then it ends.

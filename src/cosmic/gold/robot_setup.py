@@ -137,11 +137,21 @@ class Spec:
             "max_loss_per_trade": str(terms.max_loss_per_trade),
             "daily_loss_limit": str(terms.daily_loss_limit),
             "total_loss_limit": str(terms.total_limit),
-            "ounces": "1",
         }
+        if self.rule == mandates.GOLD_M1:  # S134: a share of its balance at each trade
+            shown["risk_pct"] = str(terms.risk_pct)
+        else:
+            shown["ounces"] = "1"
         if self.rule == mandates.GOLD_TREND_BUY:
             shown["drawdown_pct"] = str(trend_test.DRAWDOWN_PCT)
         return shown
+
+    def size_words(self, risk_pct: object) -> str:
+        """A trade's size in the owner's words: Robot B's share of its balance (S134), Robot A's
+        1 ounce."""
+        if self.rule == mandates.GOLD_M1:
+            return f"{risk_pct} % of its balance a trade"
+        return "1 ounce a trade"
 
 
 ROBOT_A_HFM = Spec(
@@ -399,7 +409,7 @@ async def arm(
         f"{spec.name.upper()} — START WHEN READY approved with your code: {spec.name} starts by "
         f"itself on its own {spec.broker} demo ({spec.terminal}) the moment it is ready (its "
         "safety check passed and its account opened, as soon as gold's market is open), with "
-        f"1 ounce a trade, at most {terms.max_loss_per_trade:,.2f} USD at risk, "
+        f"{spec.size_words(terms.risk_pct)}, at most {terms.max_loss_per_trade:,.2f} USD at risk, "
         f"{terms.daily_loss_limit:,.2f} a day and a stop after {terms.total_limit:,.2f} lost. "
         f"It lapses on {now + LIFE:%d %b %H:%M} UTC; you can cancel it on the gold page.",
         now,
@@ -704,7 +714,8 @@ async def _start(
         conn,
         f"robot-start:{armed.id}:started",
         f"{upper} STARTED on its own {spec.broker} demo ({account.alias}), as you approved in "
-        f"advance on {armed.armed_at:%d %b %H:%M} UTC: 1 ounce a trade, BUY or SELL at its "
+        f"advance on {armed.armed_at:%d %b %H:%M} UTC: "
+        f"{spec.size_words(m_terms.get('risk_pct', '—'))}, BUY or SELL at its "
         f"signal, at most {m_terms.get('max_loss_per_trade', '—')} USD at risk a trade, a stop "
         f"after {m_terms.get('total_loss_limit', '—')} USD lost. Learning mode on the demo: it "
         "takes every signal of its own rule by itself.",
