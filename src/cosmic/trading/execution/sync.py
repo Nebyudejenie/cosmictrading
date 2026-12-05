@@ -195,6 +195,8 @@ class OrderSync(ExecutionBase):
                         "avg_price": o.avg_fill_price,
                         "simulated": o.is_simulated,
                         "basis": "BROKER_CONFIRMED",
+                        "purpose": o.purpose,  # S136: an entry, an exit, a stop or a target
+                        "side": o.side,
                     },
                 )
         return o

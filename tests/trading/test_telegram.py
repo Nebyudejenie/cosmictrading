@@ -342,8 +342,11 @@ async def test_a_linked_user_without_the_capability_is_refused(env: Env) -> None
     )
     stop = await h.handle(Update(OTHER_ID, OTHER_ID, "private", text="/stop someone is trading"))
     assert "not allowed" in stop[0].text
-    for command in ("/trader", "/gold"):  # account results need READ_ACCOUNT (review 2026-10-23)
+    for command in ("/trader", "/gold", "/robots", "/why"):  # need READ_ACCOUNT (2026-10-23)
         answer = await h.handle(Update(OTHER_ID, OTHER_ID, "private", text=command))
+        assert answer[0].text.startswith("Not allowed: this needs the right to read accounts")
+    for button in ("rb:r", "rb:w"):  # S136: nor the robots' buttons
+        answer = await h.handle(Update(OTHER_ID, OTHER_ID, "private", callback_data=button))
         assert answer[0].text.startswith("Not allowed: this needs the right to read accounts")
     p = await env.propose()
     approve = await h.handle(
@@ -371,3 +374,20 @@ async def test_codes_guessed_on_telegram_are_limited(env: Env) -> None:
     limited = await h.handle(Update(TG_ID, TG_ID, "private", text=right))
     assert limited[0].text.startswith("Too many codes tried") and "Nothing" in limited[0].text
     assert (await env.count(trade_intents, trade_intents.c.status == "APPROVED")) == 0
+
+
+async def test_robots_and_why_answer_with_their_buttons(env: Env) -> None:
+    """S136: /robots and /why for the owner, each with its buttons; /help leads with them."""
+    h, _ = await linked(env)
+    helped = await h.handle(Update(TG_ID, TG_ID, "private", text="/help"))
+    assert helped[0].text.startswith("Your robots and your money, on demand:\n/robots")
+    robots = await h.handle(Update(TG_ID, TG_ID, "private", text="/robots"))
+    assert "🤖 Robot A" in robots[0].text and "virtual money (demos)" in robots[0].text
+    assert robots[0].buttons == [[("🔄 Refresh", "rb:r"), ("❓ Why no trade?", "rb:w")]]
+    why = await h.handle(Update(TG_ID, TG_ID, "private", callback_data="rb:w"))
+    assert why[0].text.startswith("🤖 Robot A: not running")
+    assert why[0].buttons == [[("🤖 Robots now", "rb:r")]]
+    again = await h.handle(Update(TG_ID, TG_ID, "private", callback_data="rb:r"))
+    assert again[0].text.split("\n")[0] == robots[0].text.split("\n")[0]
+    odd = await h.handle(Update(TG_ID, TG_ID, "private", callback_data="rb:x"))
+    assert odd[0].text == "Unknown action."

@@ -33,4 +33,21 @@ Implementation: server-rendered HTML (Jinja2), one CSS file, no JavaScript frame
 - No secrets, keys, full account numbers or e-mail addresses are ever sent; account aliases only.
 - If Telegram is down the portal remains a complete route; approvals are never inferred from another channel.
 
+### 3.1 The robots on Telegram (S136, the owner's request of 2026-12-05)
+
+- **Commands, and Telegram's command menu** (`set_my_commands`):
+  - `/robots`: each robot's card, with Refresh and "Why no trade?" buttons. It shows status, balance at its broker, what a trade risks now, today, the open trade, the learning record and the last setup.
+  - `/why`: each robot's recent setups and what came of each (sent, refused by which check, waited and why), and what it waits for now.
+  - `/status`, `/approvals`, `/stop <reason>` and `/help` as before. `/gold`, `/trader`, `/rehearsal` and `/golive` still answer.
+  - `/robots`, `/why` and their buttons need the right to read accounts.
+- **The robots' own messages** (`notify/telegram/robots.robot_text`, for the robots' own demo accounts only) are short and plain:
+  1. 🤖 sent: the robot, BUY or SELL, ounces, entry, stop, target, and what it can lose;
+  2. ✅ filled;
+  3. ⏭️ not filled, or ⛔ not placed, with the reason in words (a requote, the one-second rule, the price moving past the entry allowance);
+  4. ✅/❌ the result;
+  5. the learning card in three lines.
+- They carry no order codes, environment tags or long decimals.
+- A stop or target filling is said by the close message that follows. For Telegram it is recorded SKIPPED, and the portal still has it.
+- Every other account's messages are unchanged.
+
 The Telegram Mini App is deferred (ADR-021): the portal covers the same functions with less attack surface while the first release is built.

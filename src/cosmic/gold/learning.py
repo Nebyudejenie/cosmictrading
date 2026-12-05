@@ -157,6 +157,29 @@ class Card:
         )
 
 
+def closed_message(card: Card, code: str | None, net: Decimal) -> str:
+    """A closed learning trade told to the owner with the card after it (S136: short lines, the
+    owner's Telegram; the page keeps ``line``)."""
+    word = "WON" if net > 0 else "LOST" if net < 0 else "EVEN"
+    mark = "✅" if net > 0 else "❌" if net < 0 else "➖"
+    rates = f" ({pct(card.win_rate)})" if card.win_rate is not None else ""
+    lost = f" ({pct(card.loss_rate)})" if card.loss_rate is not None else ""
+    orders_line = (
+        f"\nOrders sent {card.sent}: filled {card.filled}, not filled {card.expired}"
+        + (f", refused {card.rejected}" if card.rejected else "")
+        if card.sent
+        else ""
+    )
+    return (
+        f"{mark} {card.record.robot} · trade {code or ''} closed: {word} {net:+,.2f} USD "
+        f"(learning mode, demo)\n"
+        f"Its record: {card.trades} trade(s) · won {card.won}{rates} · lost {card.lost}{lost} · "
+        f"net {card.net:+,.2f} USD\n"
+        f"Chance of a win now {pct(card.chance)} (tested {pct(card.record.p_win)}; break-even "
+        f"{pct(card.record.break_even)}) · {card.label}{orders_line}"
+    )
+
+
 async def _closed(
     conn: AsyncConnection, m: mandates.Mandate
 ) -> list[tuple[object, Decimal, datetime, str | None]]:
@@ -238,14 +261,10 @@ async def tell_closed(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         if now - at > TOLD_WITHIN:
             continue
         after = _card(record, [n for _, n, _, _ in closed[: i + 1]])
-        word = "WON" if net > 0 else "LOST" if net < 0 else "EVEN"
         told += await notify_owners(
             conn,
             kind="gold_sim",
-            payload={
-                "text": f"{record.robot} (demo, learning mode): trade {code or ''} closed, "
-                f"{word} {net:+,.2f} USD. {after.line()}."
-            },
+            payload={"text": closed_message(after, code, net)},
             now=now,
             dedup_key=f"learning:{review}",
         )

@@ -1460,6 +1460,7 @@ async def approve(
         },
     )
     raw = (packet.packet.get("risk") or {}).get("estimated_max_loss")
+    plan = intent.management_plan or {}
     await notify_owners(
         conn,
         kind="auto_trade",
@@ -1472,6 +1473,13 @@ async def approve(
             "max_loss": raw,
             "rule": AUTO_RULES.get(m.strategy_key, m.strategy_key),
             "bars": m.bars,
+            # S136: the trade itself, for the robots' messages in plain words
+            "side": intent.side,
+            "effect": intent.effect,
+            "quantity": intent.quantity,
+            "limit_price": intent.limit_price,
+            "stop_price": (plan.get("stop_loss") or {}).get("stop_price"),
+            "take_profit": plan.get("take_profit_price"),
         },
     )
     return True, "approved"

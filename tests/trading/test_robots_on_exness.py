@@ -37,6 +37,7 @@ from cosmic.db.schema_market import bars, instruments, sources
 from cosmic.db.schema_trading import accounts, bridge_state
 from cosmic.gold import controls, hfm_demo, learning, robot_setup, sim, trend_test
 from cosmic.market import hfm_candles
+from cosmic.notify.telegram import robots as telegram_robots
 from cosmic.trading import mandates
 from cosmic.trading.bridge_fast import BridgeFast, apply_fast
 from cosmic.trading.bridge_sync import BridgeSync, apply_sync
@@ -409,6 +410,20 @@ async def test_robot_b_sets_up_its_own_exness_demo_and_takes_a_setup_there_by_it
         assert intent.plain_summary.startswith("Exness demo 1: buy 5 ounces of gold. LEARNING")
         assert card is not None and card.record.robot == "Robot B" and card.trades == 0
         assert (card.sent, card.filled, card.expired) == (1, 1, 0)  # S127: its orders at Exness
+        # S136: the owner's /robots and /why on Telegram, from the same records
+        async with db.connect() as conn:
+            robots_now = await telegram_robots.card(conn, h.env.clock.now())
+            why = await telegram_robots.why(conn, h.env.clock.now())
+        assert "🤖 Robot B · Exness demo · RUNNING" in robots_now
+        # 10 % of its balance, or of its equity while its open BUY is below its entry
+        risk_now = robots_now.split("A trade risks 10 % of its balance: now at most ")[1]
+        assert D("9.00") <= D(risk_now.split(" USD")[0]) <= D("10.00")
+        assert "Open: BUY 5 oz (its stop and target held by Exness)" in robots_now
+        assert "Record: 0 trade(s)" in robots_now and "LEARNING · DEMO" in robots_now
+        assert "Last setup" in robots_now and "BUY, sent to the broker" in robots_now
+        assert "🤖 Robot A · Exness demo" in robots_now  # not started: its setup stage
+        assert "🤖 Robot B · Exness demo" in why and "BUY: sent to the broker" in why
+        assert "🤖 Robot A: not running" in why
 
 
 async def test_the_owner_moves_robot_b_to_10_percent_of_its_balance_with_their_code(

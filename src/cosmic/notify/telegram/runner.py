@@ -10,7 +10,13 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from aiogram import Bot, Dispatcher
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    BotCommand,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 from sqlalchemy import select, update
 
 from cosmic.core.clock import SystemClock
@@ -22,6 +28,7 @@ from cosmic.db.engine import Database
 from cosmic.db.schema import notifications, users
 from cosmic.notify.alerts import FIELDS, LABELS, alert_from_payload, alert_headline
 from cosmic.notify.telegram.handlers import Reply, TelegramHandlers, Update
+from cosmic.notify.telegram.robots import robot_text
 from cosmic.ops.heartbeat import beat
 from cosmic.trading.services import TradingServices
 
@@ -40,7 +47,22 @@ def _markup(reply: Reply) -> InlineKeyboardMarkup | None:
     )
 
 
+# Telegram's command menu (S136): what the owner sees when they type "/" or open the menu.
+COMMANDS = (
+    ("robots", "Both robots now: balance, risk, today, open trade"),
+    ("why", "Why each robot did or did not trade"),
+    ("status", "Is everything running"),
+    ("approvals", "Trades waiting for your decision"),
+    ("stop", "Emergency stop: no new trades (add a reason)"),
+    ("help", "What this bot can do"),
+)
+
+
 def notification_text(kind: str, payload: dict[str, Any]) -> str:
+    """The message for one notification; "" when another message says it (recorded SKIPPED)."""
+    robot = robot_text(kind, payload)  # S136: a robot's own demo, in plain words
+    if robot is not None:
+        return robot
     alert = alert_from_payload(payload)
     if alert is not None:  # every alert answers the same six questions (TRD-33)
         head = f"{alert['severity']}: {alert_headline(alert)}"
@@ -163,9 +185,13 @@ async def deliver_outbox(bot: Bot, db: Database, handlers: TelegramHandlers) -> 
                 )
             else:
                 reply = Reply(n.telegram_user_id, notification_text(n.kind, n.payload))
-            await bot.send_message(reply.chat_id, reply.text, reply_markup=_markup(reply))
-            values: dict[str, Any] = {"status": "SENT", "sent_at": SystemClock().now()}
-            sent += 1
+            values: dict[str, Any]
+            if not reply.text:  # S136: said by the message that follows (a trade's close)
+                values = {"status": "SKIPPED", "last_error": "said by the close message"}
+            else:
+                await bot.send_message(reply.chat_id, reply.text, reply_markup=_markup(reply))
+                values = {"status": "SENT", "sent_at": SystemClock().now()}
+                sent += 1
         except Exception as exc:  # delivery failures are recorded, never hidden
             values = {
                 "status": "FAILED" if n.attempts >= 4 else "PENDING",
@@ -221,6 +247,10 @@ async def run_bot(settings: Settings) -> int:
 
     bot_id = f"{socket.gethostname()}-{os.getpid()}-bot"
     started = clock.now()
+    try:  # S136: the command menu; never in the way of the bot starting
+        await bot.set_my_commands([BotCommand(command=c, description=d) for c, d in COMMANDS])
+    except Exception as exc:
+        log.warning("telegram_commands_not_set", error=type(exc).__name__)
 
     async def outbox_loop() -> None:
         while True:

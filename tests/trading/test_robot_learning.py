@@ -158,9 +158,10 @@ async def test_robot_b_takes_every_setup_on_its_demo_and_learns_from_each_trade(
                     )
                 ]
             assert told and told[0].startswith(
-                f"Robot B (demo, learning mode): trade {intent.trade_code} closed, LOST -"
-            )
-            assert "1 demo trade(s): won 0 (0.0 %), lost 1 (100.0 %)" in told[0]
+                f"❌ Robot B · trade {intent.trade_code} closed: LOST -"
+            )  # S136: short lines
+            assert "Its record: 1 trade(s) · won 0 (0.0 %) · lost 1 (100.0 %)" in told[0]
+            assert "LEARNING · DEMO · 1 of 30 trades" in told[0]
             home = (await c.get("/")).text
             assert "LEARNING · DEMO · 1 of 30 trades" in home and "lost 1 (100.0 %)" in home
 

@@ -3542,3 +3542,33 @@ The owner asked to trade their real account from the dashboard now. That stays l
 - **Unchanged:** the 50 bps limit; every other check; the pages' raw figures; both robots' rules.
 - **Tests:** four in `tests/trading/test_cross_check.py`; `test_r10_says_when_a_reference_was_compared_after_its_usual_gap`.
 
+## S136 — The robots on Telegram, in plain words (2026-12-05)
+
+- **The request:** the owner, 2026-12-05: "moderate the Telegram bot and make it amazing with your idea".
+- **What production showed (read-only probes, 2026-12-05):**
+  - Robot B's one trade of 2026-12-04 came as five messages: "AUTO TRADE …", the entry's fill, the stop's fill, "closed", and the learning card.
+  - They named the account (`exness-demo-1 [SIMULATED · DEMO]`), not the robot.
+  - They said "confirmed by HFM" and "on 1-hour bars" for Exness's 1-minute trade.
+  - They showed order codes (`ct-T-…-SL1`), quantities of 1.000000000000000000, and refusals as "10004 Requote".
+  - The commands (`/trader`, `/rehearsal`, `/gold`, `/golive`) predate the robots.
+  - `/trader` failed with the home page's error (fixed in S134).
+- **The change:**
+  - `/robots` and `/why`, with buttons (Refresh, "Why no trade?", "Robots now").
+  - Telegram's command menu.
+  - `/help` rewritten around the robots.
+  - The robots' own messages (`notify/telegram/robots.py`):
+    - 🤖 sent, with the trade's own numbers;
+    - ✅ filled;
+    - ⏭️ not filled or ⛔ not placed, with the reason in words;
+    - the result in one line;
+    - the learning card in three lines;
+    - a stop's or target's fill SKIPPED for Telegram.
+  - The trade's numbers in the `auto_trade` payload (side, effect, quantity, entry, stop, target). The fill's purpose and side in `order_fill`.
+- **Unchanged:** every other account's messages; the approval path (in the portal); the emergency stop; read-only answers.
+- **Tests:**
+  - `tests/unit/test_telegram_robots.py` (6);
+  - `test_robots_and_why_answer_with_their_buttons`;
+  - the capability test (`/robots`, `/why` and the buttons need the right to read accounts);
+  - `/robots` and `/why` on the emulated Exness demos (`test_robot_b_sets_up_its_own_exness_demo_and_takes_a_setup_there_by_itself`);
+  - the learning message (`test_robot_learning.py`).
+

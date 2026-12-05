@@ -28,6 +28,7 @@ from cosmic.identity.capabilities import Capability
 from cosmic.identity.ratelimit import RateLimiter
 from cosmic.identity.service import Principal, verify_totp_for_user
 from cosmic.notify.telegram import format as fmt
+from cosmic.notify.telegram import robots
 from cosmic.notify.telegram.linking import link, principal_for_telegram
 from cosmic.reporting import autotrader, decision, edge, gold, rehearsal, road, rule_watch
 from cosmic.reporting.daily import health_lines
@@ -41,6 +42,18 @@ Button = tuple[str, str]
 log = get_logger(__name__)
 PENDING_TTL = timedelta(minutes=3)
 _CODE = re.compile(r"^\d{6}$")
+# S136: under /robots, to look again or ask why
+ROBOT_BUTTONS: list[list[Button]] = [[("🔄 Refresh", "rb:r"), ("❓ Why no trade?", "rb:w")]]
+HELP = (
+    "Your robots and your money, on demand:\n"
+    "/robots — both robots now: balance, what a trade risks, today, open trade, record\n"
+    "/why — why each robot did or did not trade\n"
+    "/status — is everything running\n"
+    "/approvals — trades waiting for your decision\n"
+    "/stop <reason> — emergency stop: no new trades (open trades keep their stops)\n"
+    "More: /gold, /trader, /rehearsal, /golive.\n"
+    "Each robot trade is told as it happens: sent, filled or not (and why), and its result. "
+)
 
 
 @dataclass(frozen=True)
@@ -126,11 +139,7 @@ class TelegramHandlers:
             return [
                 Reply(
                     u.chat_id,
-                    "Commands: /trader (your auto-trader: money, results, open trades), "
-                    "/rehearsal (your $100 rehearsal), "
-                    "/gold (gold now, its trend and why the rule lost or won), "
-                    "/golive (the road to real money), /status, "
-                    "/approvals, /stop <reason>. "
+                    HELP
                     + (
                         "Approvals need the APPROVE EXACT TRADE button, a confirmation and your "
                         "authenticator code."
@@ -140,10 +149,14 @@ class TelegramHandlers:
                     ),
                 )
             ]
-        if text in ("/trader", "/gold", "/rehearsal", "/golive") and not p.has(
+        if text in ("/trader", "/gold", "/rehearsal", "/golive", "/robots", "/why") and not p.has(
             Capability.READ_ACCOUNT
         ):
             return [Reply(u.chat_id, "Not allowed: this needs the right to read accounts.")]
+        if text == "/robots":
+            return [await self._robots(u.chat_id)]
+        if text == "/why":
+            return [await self._why(u.chat_id)]
         if text == "/trader":
             now = self.clock.now()
             parts: list[str] = []
@@ -220,8 +233,26 @@ class TelegramHandlers:
 
     # ---- callbacks ----------------------------------------------------------------------
 
+    async def _robots(self, chat_id: int) -> Reply:
+        async with self.db.connect() as conn:
+            text = await robots.card(conn, self.clock.now())
+        return Reply(chat_id, text, ROBOT_BUTTONS)
+
+    async def _why(self, chat_id: int) -> Reply:
+        async with self.db.connect() as conn:
+            text = await robots.why(conn, self.clock.now())
+        return Reply(chat_id, text, [[("🤖 Robots now", "rb:r")]])
+
     async def _callback(self, u: Update, p: Principal, data: str) -> list[Reply]:
         kind, _, ref = data.partition(":")
+        if kind == "rb":  # S136: the robots' buttons, read-only
+            if not p.has(Capability.READ_ACCOUNT):
+                return [Reply(u.chat_id, "Not allowed: this needs the right to read accounts.")]
+            if ref == "r":
+                return [await self._robots(u.chat_id)]
+            if ref == "w":
+                return [await self._why(u.chat_id)]
+            return [Reply(u.chat_id, "Unknown action.")]
         if kind == "v":  # view section: v:<intent>:<section>
             intent_ref, _, name = ref.partition(":")
             intent_id = _uuid_or_none(intent_ref)
