@@ -3515,7 +3515,7 @@ The owner asked to trade their real account from the dashboard now. That stays l
     - The AI's note had a double full stop.
     - The home page's auto-trader board raised an error when its oldest running mandate traded a robot's own gold (no stored series). It now shows no data for that market. On production the oldest is still the simulated `hfm-sim` run, so the page was not affected.
 - **Unchanged:** Robot A; learning mode and its day stop; the one-second rule; the entry within 0.10 or not at all; the broker-held stop and target; every other risk check; every other account's limits; the owner's real account (read-only); no live adapter.
-- **Not in production** until the owner says "deploy". Nothing changes for Robot B there until the owner presses the button with their code.
+- **In production** since 2026-12-05 07:50 UTC (bbc11c4; full check 1,477 passed). The owner pressed the button at 08:02 UTC: risk policy version 11, with Robot B's demo's own limits only. Robot B's run is at 10 % of 98.11 (9.81 a trade, 29.43 a day, 58.86 in all, two open at most). Its run at 2 USD was replaced, with nothing open.
 - **Tests:**
   - `tests/unit/test_robot_b_ten_percent.py` (4);
   - `test_an_accounts_own_limits_stored_before_its_size_limits_keep_their_hash`;
