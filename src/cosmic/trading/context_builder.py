@@ -264,6 +264,7 @@ async def market_state(
         deviation_label=dev.label,
         venue_status=venue_status,
         venue_status_label=venue_label,
+        deviation_usual_gap_bps=dev.usual_gap_bps,
     )
 
 

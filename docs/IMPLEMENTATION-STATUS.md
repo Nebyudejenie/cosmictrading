@@ -3526,3 +3526,19 @@ The owner asked to trade their real account from the dashboard now. That stays l
   - `test_robot_bs_demo_may_risk_up_to_10_percent_and_blocks_downgrade`;
   - the security matrix (the new route).
 
+## S135 — R10 compares a reference market after its usual gap (2026-12-05)
+
+- **What production showed (read-only probes, 2026-12-05):**
+  - On 2026-12-04, 15:11 to 21:18 UTC, R10 refused all 20 of Robot B's setups: "venues differ by 56 to 74 bps (limit 50)".
+  - Exness's gold is compared with Binance's PAXG/USDT, its reference market. HFM's gold has been stale since the move (ADR-046).
+  - PAXG minus Exness's gold, by 4-hour median: −10 to −24 bps on 11-30 to 12-02, then −36 to −58 bps on 12-04 (96 to 99 % of the minutes beyond −50 from 16:00 UTC).
+  - The median over the last 1,440 shared minutes was −43.5 bps. Measuring it takes 90 to 170 ms.
+- **The owner's choice** (2026-12-05), of three offered: "compare to its usual gap".
+- **The change (ADR-048):**
+  - `market/usual_gap.py`: the median gap over the most recent 1,440 shared minutes within 7 days. At least 120 minutes are needed (else the comparison is raw, as before), and it is held to at most 150 bps either way.
+  - `md.cross_source_deviation`, with the instrument's venue: a reference market's price is divided by (1 + its usual gap) before comparing. The limit is unchanged.
+  - R10 says when it compared beyond the usual gap.
+  - The worker measures the gaps every 5 minutes (`market.usual_gaps`). The checks read the kept value, which is re-measured where needed after 30 minutes.
+- **Unchanged:** the 50 bps limit; every other check; the pages' raw figures; both robots' rules.
+- **Tests:** four in `tests/trading/test_cross_check.py`; `test_r10_says_when_a_reference_was_compared_after_its_usual_gap`.
+

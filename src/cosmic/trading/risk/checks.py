@@ -446,12 +446,17 @@ def r10_market_conditions(ctx: RiskContext, p: RiskPolicyParams) -> CheckResult:
                 Status.UNKNOWN,
                 f"cross-venue check unavailable ({m.deviation_label.value})",
             )
+        usual = (  # S135: the reference market's usual gap, taken off first
+            ""
+            if m.deviation_usual_gap_bps is None
+            else f" beyond the reference's usual gap of {m.deviation_usual_gap_bps:+.1f} bps"
+        )
         if m.deviation_bps > p.max_cross_source_deviation_bps:
             return _r(
                 "R10",
                 "Market conditions",
                 Status.FAIL,
-                f"venues differ by {m.deviation_bps:.1f} bps "
+                f"venues differ by {m.deviation_bps:.1f} bps{usual} "
                 f"(limit {p.max_cross_source_deviation_bps})",
             )
     return _r(

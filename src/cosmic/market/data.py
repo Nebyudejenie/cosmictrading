@@ -15,6 +15,7 @@ from cosmic.core.errors import NotFoundError
 from cosmic.core.labels import DataLabel
 from cosmic.core.money import BPS
 from cosmic.db.schema_market import assets, bars, instruments, quotes, sources, venue_status, venues
+from cosmic.market import usual_gap
 from cosmic.sources.freshness import age_seconds, classify
 from cosmic.sources.registry import MIRROR_VENUES, REFERENCE_PAIRS
 
@@ -83,6 +84,9 @@ class Deviation:
     bps: Decimal | None
     label: DataLabel  # DELAYED when both sides are fresh; otherwise STALE/UNKNOWN
     quotes: tuple[QuoteView, ...]
+    # S135: the reference market's usual gap taken off before comparing (bps of the market's
+    # price, negative: below it), or None when it was compared as it is
+    usual_gap_bps: Decimal | None = None
 
 
 async def instrument_by_key(conn: AsyncConnection, canonical_key: str) -> InstrumentView:
@@ -250,9 +254,11 @@ async def cross_source_deviation(
         return [v for v in vs if v.label is DataLabel.DELAYED and v.mid is not None]
 
     pairs = (pair_key, *REFERENCE_PAIRS.get(pair_key, ()))
+    own_views = views
     if len(fresh_of(views)) < 2:
         for ref in pairs[1:]:
             views += tuple(await _pair_views(conn, ref, now))
+    references = {v.instrument_id for v in views[len(own_views) :]}
     if len(fresh_of(views)) < 2:
         for pair in pairs:
             views += tuple(await _pair_views(conn, pair, now, venue_key, simulated=True))
@@ -260,9 +266,32 @@ async def cross_source_deviation(
     if len(fresh) < 2:
         label = DataLabel.UNKNOWN if len(views) < 2 else DataLabel.STALE
         return Deviation(pair_key, None, label, views)
-    mids = [v.mid for v in fresh if v.mid is not None]
+    mids: list[Decimal] = []
+    gap: Decimal | None = None
+    # S135: a reference market is compared with the instrument's own after its usual gap is
+    # taken off (``usual_gap``), where the instrument's own venue is known and fresh.
+    own = next(
+        (
+            v
+            for v in fresh_of(own_views)
+            if venue_key is not None and v.canonical_key.endswith(f"@{venue_key}")
+        ),
+        None,
+    )
+    for v in fresh:
+        assert v.mid is not None
+        usual = (
+            await usual_gap.usual(conn, own.instrument_id, v.instrument_id, now)
+            if own is not None and v.instrument_id in references
+            else None
+        )
+        if usual is None:
+            mids.append(v.mid)
+        else:
+            gap = usual.bps
+            mids.append(v.mid / (1 + usual.bps / BPS))
     lo, hi = min(mids), max(mids)
-    return Deviation(pair_key, (hi - lo) / lo * BPS, DataLabel.DELAYED, views)
+    return Deviation(pair_key, (hi - lo) / lo * BPS, DataLabel.DELAYED, views, gap)
 
 
 async def median_spread(

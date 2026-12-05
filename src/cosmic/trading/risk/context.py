@@ -121,6 +121,8 @@ class MarketState:
     deviation_label: DataLabel
     venue_status: str
     venue_status_label: DataLabel
+    # S135: the reference market's usual gap taken off before the comparison, or None
+    deviation_usual_gap_bps: Decimal | None = None
 
     @property
     def mid(self) -> Decimal | None:

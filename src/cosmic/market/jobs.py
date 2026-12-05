@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.db.schema_market import sources
 from cosmic.db.schema_trading import bridge_fast, bridge_state
+from cosmic.market import usual_gap
 from cosmic.notify.alerts import Alert
 from cosmic.ops.incidents import Category, raise_incident, resolve_by_key
 from cosmic.sources.connectors.binance import (
@@ -137,6 +138,13 @@ def register(registry: Registry, ctx: WorkerContext) -> None:
     async def freshness_check(ctx: WorkerContext, _p: dict[str, Any]) -> None:
         await check_source_freshness(ctx)
 
+    @registry.handler("market.usual_gaps")
+    async def usual_gaps(ctx: WorkerContext, _p: dict[str, Any]) -> None:
+        """S135: each market's usual gap from its reference market, measured here so that the
+        risk checks on the robots' one-second path read it as kept (``usual_gap``)."""
+        async with ctx.db.connect() as conn:
+            await usual_gap.refresh(conn, ctx.clock.now())
+
     for key in MARKET_SOURCES:
         live = _live(key)
         registry.every(Periodic("market.ingest_quotes", 60, PRIORITY_DATA, {"source": key}, live))
@@ -158,6 +166,7 @@ def register(registry: Registry, ctx: WorkerContext) -> None:
             Periodic("market.venue_status", 300, PRIORITY_DATA, {"source": key}, _live(key))
         )
     registry.every(Periodic("market.freshness_check", 120, PRIORITY_DATA, {}, _enabled))
+    registry.every(Periodic("market.usual_gaps", 300, PRIORITY_DATA, {}, _enabled))  # S135
     registry.every(Periodic("market.registry_sync", 3600, PRIORITY_DATA, {}, _enabled))
 
 

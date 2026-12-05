@@ -541,3 +541,16 @@ def test_robot_bs_ten_percent_trade_fits_its_own_demos_limits_and_no_other_accou
     for other in (_robot_b_gold(alias="exness-demo-2"), _robot_b_gold(kind="LIVE")):
         assert status("R05", other, own) is Status.FAIL
         assert status("R06", other, own) is Status.FAIL
+
+
+def test_r10_says_when_a_reference_was_compared_after_its_usual_gap() -> None:
+    """S135: beyond the reference's usual gap, the refusal says how far, and from what."""
+    beyond = _result(
+        "R10", context(market=market(deviation_bps=D("65.8"), deviation_usual_gap_bps=D("-60")))
+    )
+    assert beyond.status is Status.FAIL  # type: ignore[attr-defined]
+    assert beyond.message == (  # type: ignore[attr-defined]
+        "venues differ by 65.8 bps beyond the reference's usual gap of -60.0 bps (limit 50)"
+    )
+    within = context(market=market(deviation_bps=D("0.4"), deviation_usual_gap_bps=D("-60")))
+    assert _result("R10", within).status is Status.PASS  # type: ignore[attr-defined]
