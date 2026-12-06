@@ -21,6 +21,7 @@ from cosmic.db.schema_trading import accounts
 from cosmic.gold import (
     analysis,
     board,
+    cent_book,
     controls,
     daily,
     hfm_demo,
@@ -271,6 +272,7 @@ async def gold_sim(request: Request) -> Response:
     async with st.db.connect() as conn:
         b = await board.build(conn, st.clock.now())
         robot = await connections.robot_account(conn, "DEMO_ROBOT", st.clock.now())
+        cent = await cent_book.books(conn, st.clock.now())
     return await render(
         request,
         "gold_sim.html",
@@ -279,6 +281,7 @@ async def gold_sim(request: Request) -> Response:
         default=b.settings or DEFAULT,
         message=None,
         demo_robot=robot,
+        cent=cent,
     )
 
 
@@ -865,11 +868,44 @@ async def gold_test_start(request: Request) -> Response:
             raise ConflictError(f"Robot A's own {spec.broker} demo account is not open yet")
         account = await get_account(conn, account_id=found)
         alias = account.alias
+        # S138: its demo at 10,000 USD for learning (the owner's decision of 2026-12-06). This
+        # START, with their code, also accepts the broker's balance and gives Robot A all of it.
+        money = trend_test.AMOUNT
+        broker = await venue_balance.broker_balance(conn, account)
+        if broker is not None and broker >= trend_test.LEARNING_FROM:
+            if await venue_balance.gap(conn, account) is not None:
+                await venue_balance.accept(conn, account, actor=principal.actor, now=now)
+            money = await venue_balance.manage_all(
+                conn,
+                account,
+                actor=principal.actor,
+                now=now,
+                why="Robot A's learning run, the owner's decision of 2026-12-06",
+            )
+            # the worker checks the account against its broker again at once
+            await queue.enqueue(
+                conn,
+                kind="trading.reconcile",
+                now=now,
+                payload={"account_id": str(account.id), "trigger": "Robot A's learning run"},
+                priority=queue.PRIORITY_SAFETY,
+            )
+        learning = money >= trend_test.LEARNING_FROM
         await trend_test.own_limits(
-            conn, principal=principal, alias=alias, now=now, settings=st.settings
+            conn,
+            principal=principal,
+            alias=alias,
+            now=now,
+            settings=st.settings,
+            learning=learning,
         )
         await trend_test.start(
-            conn, account=account, now=now, settings=st.settings, principal=principal
+            conn,
+            account=account,
+            now=now,
+            settings=st.settings,
+            principal=principal,
+            money=money,
         )
         await robot_setup.cancel(conn, actor=principal.actor, now=now, why="started now")
         await robot_setup.retire(conn, now, spec)  # S128: its earlier run opens nothing more

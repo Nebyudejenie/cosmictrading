@@ -1,0 +1,31 @@
+"""Directive v3's switches, in one place (2026-12-06). Each is OFF, SHADOW or ENFORCE per robot
+rule: SHADOW works its answer out and records it beside the robot's decision without changing
+anything; ENFORCE uses it. They change only by a reviewed release the owner deploys, never at
+run time, and a real account is never switched by them (``adaptive_risk.Kind``)."""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Final
+
+
+class Mode(StrEnum):
+    OFF = "OFF"
+    SHADOW = "SHADOW"
+    ENFORCE = "ENFORCE"
+
+
+# capital.adaptive_risk (v3 §3), by mandate rule. S137: Robot B (gold_m1) sizes itself (the
+# owner's decision 1 of v3 §11: its fixed 10 % replaced; with no measured edge that is the probe
+# size). S138: Robot A (gold_trend_buy) too, on its learning run (the owner's decision of
+# 2026-12-06: its demo at 10,000 USD for learning, its results in R): ``trend_test.LEARNING_FROM``.
+# Its 100 USD run of 2026-11-20 stays in SHADOW (1 ounce) until the owner's new START: at 100 USD
+# its smallest trade is over every ceiling, so ENFORCE would stop it.
+ADAPTIVE_RISK: Final[dict[str, Mode]] = {
+    "gold_m1": Mode.ENFORCE,
+    "gold_trend_buy": Mode.ENFORCE,
+}
+
+
+def adaptive_risk(strategy_key: str) -> Mode:
+    return ADAPTIVE_RISK.get(strategy_key, Mode.OFF)

@@ -35,7 +35,7 @@ from cosmic.db.schema_execution import reconciliation_items, reconciliation_runs
 from cosmic.db.schema_trading import bridge_state
 from cosmic.trading import ledger
 from cosmic.trading.accounts import Account
-from cosmic.trading.brokers.mt5_bridge import BY_ADAPTER
+from cosmic.trading.brokers.mt5_bridge import BY_ADAPTER, VENUE_EXNESS
 
 STEP = "BALANCES"
 
@@ -47,9 +47,10 @@ class Gap:
     account_id: uuid.UUID
     alias: str
     currency: str
-    hfm: Decimal  # HFM's balance (nothing open)
+    hfm: Decimal  # the broker's balance (nothing open)
     managed: Decimal  # the money the system manages (CASH)
     outside: Decimal  # the owner's money outside it (UNMANAGED)
+    broker: str = "HFM"  # whose demo it is, as the owner knows it (S138: Exness's too)
 
     @property
     def books(self) -> Decimal:
@@ -115,6 +116,7 @@ async def gap(conn: AsyncConnection, account: Account) -> Gap | None:
         hfm,
         books.get(("CASH", quote), ZERO),
         books.get(("UNMANAGED", quote), ZERO),
+        "Exness" if bridge.venue.upper() == VENUE_EXNESS else "HFM",
     )
 
 
@@ -172,3 +174,87 @@ async def accept(conn: AsyncConnection, account: Account, *, actor: Actor, now: 
         },
     )
     return found
+
+
+async def amounts(conn: AsyncConnection, account: Account) -> tuple[Decimal, Decimal]:
+    """The money the system manages (CASH) and the owner's money kept apart (UNMANAGED)."""
+    books = await ledger.balances(conn, account.id)
+    quote = account.base_currency
+    return books.get(("CASH", quote), ZERO), books.get(("UNMANAGED", quote), ZERO)
+
+
+async def broker_balance(conn: AsyncConnection, account: Account) -> Decimal | None:
+    """The balance the account's own terminal reports, in its currency; None when unknown."""
+    bridge = BY_ADAPTER.get(account.broker_adapter or "")
+    if bridge is None:
+        return None
+    snap = await conn.scalar(
+        select(bridge_state.c.snapshot).where(bridge_state.c.bridge == bridge.name)
+    )
+    acct = (snap or {}).get("account") or {}
+    if acct.get("currency") != account.base_currency or acct.get("balance") is None:
+        return None
+    return Decimal(str(acct["balance"]))
+
+
+async def manage_all(
+    conn: AsyncConnection, account: Account, *, actor: Actor, now: datetime, why: str
+) -> Decimal:
+    """The owner gives the system all of their demo's money (S138: Robot A's learning run on its
+    demo at 10,000 USD, the owner's decision of 2026-12-06): the money kept apart as theirs
+    (UNMANAGED) joins the money the system manages (CASH). Only on a robot's demo account, only
+    while nothing is open there or in the books, and only when the books hold the broker's
+    balance (accept it first). R08's best counts from here, as after an acceptance. Audited; the
+    owner's code is the route's. Returns the money the system then manages."""
+    bridge = BY_ADAPTER.get(account.broker_adapter or "")
+    if bridge is None or account.kind != "SANDBOX" or account.status != "ACTIVE":
+        raise ConflictError("only a robot's own demo account can be given all its money")
+    snap = await conn.scalar(
+        select(bridge_state.c.snapshot).where(bridge_state.c.bridge == bridge.name)
+    )
+    acct = (snap or {}).get("account") or {}
+    if acct.get("positions_total") or acct.get("orders_total") or (snap or {}).get("positions"):
+        raise ConflictError("a trade or an order is open at the broker: wait until it closes")
+    books = await ledger.balances(conn, account.id)
+    if any(book == "POSITION" and amount != ZERO for (book, _), amount in books.items()):
+        raise ConflictError("a trade is open in the books: wait until it closes")
+    managed, outside = await amounts(conn, account)
+    broker = await broker_balance(conn, account)
+    if broker is None or broker != managed + outside:
+        raise ConflictError(
+            "the books do not hold the broker's balance yet: accept the broker's balance first"
+        )
+    if outside <= ZERO:
+        return managed
+    quote = account.base_currency
+    await ledger.post(
+        conn,
+        account_id=account.id,
+        kind="ADJUSTMENT_RECONCILE",
+        ref_type=ledger.BALANCE_ACCEPTED,
+        ref_id=f"{account.id}:{now.isoformat()}:all",
+        description=(
+            f"the owner gives the system all of the demo's {broker} {quote}: {outside} more "
+            f"managed ({why})"
+        )[:500],
+        entries=[ledger.Entry("CASH", quote, outside), ledger.Entry("UNMANAGED", quote, -outside)],
+        now=now,
+        is_simulated=True,  # a demo account's money
+    )
+    await record(
+        conn,
+        action="account.venue_balance_managed",
+        actor=actor,
+        occurred_at=now,
+        entity_type="account",
+        entity_id=account.id,
+        payload={
+            "alias": account.alias,
+            "currency": quote,
+            "broker_balance": str(broker),
+            "managed_before": str(managed),
+            "managed_after": str(managed + outside),
+            "why": why,
+        },
+    )
+    return managed + outside

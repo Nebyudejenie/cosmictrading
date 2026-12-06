@@ -3572,3 +3572,67 @@ The owner asked to trade their real account from the dashboard now. That stays l
   - `/robots` and `/why` on the emulated Exness demos (`test_robot_b_sets_up_its_own_exness_demo_and_takes_a_setup_there_by_itself`);
   - the learning message (`test_robot_learning.py`).
 
+## S137 — Each robot sizes itself from its measured edge (2026-12-06)
+
+- **The request:** Directive v3 of 2026-12-06 (the owner, with a reviewer).
+  - §3: AdaptiveRisk.
+  - Decision 1: "Replace Robot B's fixed 10 % with AdaptiveRisk on demo (the owner asked that the robot decide its own size)".
+- **The Day-0 report** (read-only probes and the lab's records, 2026-12-06) confirmed the reviewer's findings:
+  - Robot B: no edge (S126), −0.19 to −0.21 R a trade before costs.
+  - Robot B at 10 % since 2026-12-05 08:02 UTC: 4 oz at 98.11, no trade yet.
+  - Robot A: the only candidate edge (Run 8 BUY +0.177 R; 2026 −0.11 R). Median stop 11.84, so 1 oz is about 12 % of 100 USD.
+  - Exness's gold on both demos: 100 oz a lot, minimum and step 0.01, FOK filling, no commission; a spread of 0.14 in every session (median and p90; p99 0.154 late).
+  - The baseline: `make check` at 0e85197, 1,489 passed, 0 failed, 0 skipped.
+- **The change (ADR-049):**
+  - `trading/adaptive_risk.py`: v3's formula, pure and Decimal, with the DEMO and REAL constants (configuration may only lower them).
+  - `gold/edge.py`:
+    - Robot B's edge from its model's forward outcomes on its setups (Wilson lower bound);
+    - Robot A's from its record, the regime shrunk toward the side (k = 50).
+  - `trading/flags.py`: Robot B ENFORCE, Robot A SHADOW.
+  - Robot B's size is the smaller of its mandate's and its own. Production's measure (2026-12-06, read-only): 596 setups, 28.52 % target-first, so an edge of −0.144 R with a lower bound of −0.233 R. Unproven, so the probe: 1 ounce, 2.00 USD (2.04 % of 98.11, within a demo's 3 %), not 4.
+  - The edge is measured in 82 to 166 ms on production, so it is kept for 10 minutes (`edge.FRESH`), off the one-second path.
+  - Demo or real comes from the account's own kind: paper and sandbox are demos, any other account is real.
+  - Robot A's own size is recorded beside each decision ("SHADOW — …"), not used.
+  - Each trade's intent records the choice (`adaptive_risk`).
+  - Telegram /robots says how Robot B sizes itself. /why calls a decision older than 5 minutes "Last check …", not "Now".
+- **Unchanged:** every outside limit (the mandates, the risk policy, the checks, the broker's rules); both robots' rules; real accounts.
+- **Tests:**
+  - `tests/unit/test_adaptive_risk.py` (9, including 400 Hypothesis cases);
+  - `test_robot_b_sets_up_its_own_exness_demo_and_takes_a_setup_there_by_itself` (1 oz on the emulated Exness demo, the recorded choice, /robots).
+
+## S138 — The 100 USD real account simulated, and Robot A's learning run (2026-12-06)
+
+- **The request:**
+  - The owner's decisions of 2026-12-06:
+    - the real account starts with 100 USD;
+    - Robot A's demo at 10,000 USD for learning, in R;
+    - Option A: a SIMULATED 100 USD Cent book for both robots.
+  - Reply #1 of 2026-12-06, items 2, 5 and 8:
+    - Robot A ENFORCE at 10,000;
+    - multi-outcome Kelly;
+    - the reviewer's oracle in CI.
+- **Found (read-only probe, 2026-12-06 12:25 UTC):** both robots' demo balances were changed at Exness between 12:05 and 12:10 UTC (Robot B 98.11 → 101.00, Robot A 100.00 → 102.00). Every check of both accounts since has failed on the balance, so new trades are blocked until the owner accepts the broker's balance on the home page (existing since S99).
+- **The change (ADR-050):**
+  - **`gold/cent_book.py`:** each robot's filled Exness demo trades replayed in time order on a SIMULATED 100 USD Cent book.
+    - Size: 1 % for the first 100 trades, 2 % after, times the governor, within the real 3 % heat, in 0.01-ounce steps.
+    - Result: the demo's own result per ounce.
+    - Beside each trade, AdaptiveRisk's real verdict today.
+    - Computed when shown and never stored; on the gold page and in /robots.
+  - **`trading/governor.py`:** v3 §4's ladders and breakers, pure. Used by the Cent book only.
+  - **Robot A's learning run:**
+    - one START with the owner's code accepts the broker's balance, gives Robot A all of it, sets its demo's size limits (100,000 USD of gold, 50 × margin) and starts a run at 5 % / 6 % / 30 %;
+    - a learning run sizes itself (ENFORCE), within its mandate and 100,000 USD of gold: its probe, 0.5 % a trade, for every trade (calm-market BUY included) until 100 of its own Exness demo trades in R have a one-sided 95 % lower bound above 0 (`gold/edge.robot_a`, `choose(min_trades=100)`), or a reviewed Run 10 result (the owner's rule of 2026-12-06: the lab's trend trial failed its pre-registration, t 2.12 and random-entry p 0.115, and 2026 lost 0.110 R a trade, so its tested record is not evidence for its size);
+    - its 100 USD run stays at 1 ounce (SHADOW) until then;
+    - results in R on its card and its Telegram messages.
+  - **`adaptive_risk`:**
+    - `kelly_outcomes`, used by `choose(outcomes=…)` (Robot A's own demo results in R, to 0.05 R, once they count);
+    - `choose(min_trades=…)`: the measured trades an edge needs (never fewer than 30; Robot A's 100);
+    - `steps`, shared.
+  - **`tests/oracles/`:** the reviewer's oracle, byte for byte, run by pytest (numpy as a dev dependency).
+  - **Corrected:**
+    - the gold page's "about 4 ounces" for Robot B (1 ounce since S137);
+    - the home page's balance alert says the demo's broker.
+- **Unchanged:**
+  - Robot B and its demo;
+  - every real account, with no order path to one;
+  - the risk policy's own limits (only Robot A's demo gets its own, with the owner's code).

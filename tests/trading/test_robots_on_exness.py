@@ -38,7 +38,8 @@ from cosmic.db.schema_trading import accounts, bridge_state
 from cosmic.gold import controls, hfm_demo, learning, robot_setup, sim, trend_test
 from cosmic.market import hfm_candles
 from cosmic.notify.telegram import robots as telegram_robots
-from cosmic.trading import mandates
+from cosmic.trading import mandates, venue_balance
+from cosmic.trading.accounts import get_account
 from cosmic.trading.bridge_fast import BridgeFast, apply_fast
 from cosmic.trading.bridge_sync import BridgeSync, apply_sync
 from cosmic.trading.brokers.mt5_bridge import (
@@ -393,9 +394,11 @@ async def test_robot_b_sets_up_its_own_exness_demo_and_takes_a_setup_there_by_it
         for _ in range(4):
             await h.env.svc.execution.run_cycle()
         (pos,) = t1.positions.values()
-        # 10 % of its 100 USD is 10.00 at the stop: 5 ounces (0.05 lot) at its 2.00 an ounce,
-        # 20,000 USD of gold on 100: within its demo's own limits, which no other account has
-        assert pos.volume == D("0.05") and pos.sl is not None and pos.tp is not None
+        # S137 (Directive v3 §3): it sizes itself, inside the 10 % of its 100 USD (10.00 at the
+        # stop, 5 ounces at its 2.00 an ounce). With no measured edge yet that is its probe size,
+        # 0.50 USD: below Exness's smallest trade, which a demo allows up to 3 % of its money
+        # (2.00 is 2 %): 1 ounce (0.01 lot), not 5.
+        assert pos.volume == D("0.01") and pos.sl is not None and pos.tp is not None
         assert not t2.positions  # Robot A's terminal is never touched
         async with db.connect() as conn:
             (intent,) = list(
@@ -407,7 +410,10 @@ async def test_robot_b_sets_up_its_own_exness_demo_and_takes_a_setup_there_by_it
             )
             card = await learning.card(conn, m)
         assert intent.details["learning"] is True
-        assert intent.plain_summary.startswith("Exness demo 1: buy 5 ounces of gold. LEARNING")
+        assert intent.plain_summary.startswith("Exness demo 1: buy 1 ounce of gold. LEARNING")
+        sized = intent.details["adaptive_risk"]
+        assert (sized["mode"], sized["branch"], sized["quantity"]) == ("ENFORCE", "MIN_LOT", "1")
+        assert sized["reason"].startswith("unproven: no measured edge; probe size 0.50 %")
         assert card is not None and card.record.robot == "Robot B" and card.trades == 0
         assert (card.sent, card.filled, card.expired) == (1, 1, 0)  # S127: its orders at Exness
         # S136: the owner's /robots and /why on Telegram, from the same records
@@ -415,10 +421,15 @@ async def test_robot_b_sets_up_its_own_exness_demo_and_takes_a_setup_there_by_it
             robots_now = await telegram_robots.card(conn, h.env.clock.now())
             why = await telegram_robots.why(conn, h.env.clock.now())
         assert "🤖 Robot B · Exness demo · RUNNING" in robots_now
-        # 10 % of its balance, or of its equity while its open BUY is below its entry
-        risk_now = robots_now.split("A trade risks 10 % of its balance: now at most ")[1]
+        # S137: its own size, never more than 10 % of its balance (or of its equity while its
+        # open BUY is below its entry)
+        assert (
+            "Its size: its own, from its measured edge. No measured edge yet: it trades its "
+            "probe size (its broker's smallest trade)" in robots_now
+        )
+        risk_now = robots_now.split("Never more than ")[1]
         assert D("9.00") <= D(risk_now.split(" USD")[0]) <= D("10.00")
-        assert "Open: BUY 5 oz (its stop and target held by Exness)" in robots_now
+        assert "Open: BUY 1 oz (its stop and target held by Exness)" in robots_now
         assert "Record: 0 trade(s)" in robots_now and "LEARNING · DEMO" in robots_now
         assert "Last setup" in robots_now and "BUY, sent to the broker" in robots_now
         assert "🤖 Robot A · Exness demo" in robots_now  # not started: its setup stage
@@ -565,6 +576,102 @@ async def test_robot_a_sets_up_its_own_exness_demo_and_trades_a_signal_there_by_
             )
         assert intent.details["learning"] is True
         assert intent.plain_summary.startswith("Exness demo 2 (Robot A): buy 1 ounce")
+
+
+async def test_robot_a_s_learning_run_on_its_10000_usd_demo_sizes_itself_with_the_owners_code(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """S138, the owner's decision of 2026-12-06: Robot A's demo at 10,000 USD for learning, its
+    results in R. Its 100 USD run trades 1 ounce; the owner sets the demo to 10,000 in Exness's
+    Personal Area (the books still hold 100: the check blocks new trades), then presses START on
+    the gold page with their code: Exness's balance is accepted, all of it is Robot A's, its run
+    of 10,000 replaces the 100 USD one, its demo alone gets its own size limits, and its trades
+    are its own size (AdaptiveRisk ENFORCE): its probe, 0.5 % a trade, until 100 of its own demo
+    trades show an edge (the owner's rule of 2026-12-06)."""
+    h, emus, adapters, w = await _exness_world(settings, db)
+    t1, t2 = emus[BRIDGE_EXNESS_1], emus[BRIDGE_EXNESS_2]
+    spec = robot_setup.ROBOT_A
+    async with _terminals(h, emus, tmp_path):
+        old = await _start(h, spec, adapters[BRIDGE_EXNESS_2], settings)
+        assert (old.capital, old.max_loss_per_trade) == (D(100), D(30))
+        async with db.connect() as conn:
+            (account_id,) = (
+                await conn.execute(select(accounts.c.id).where(accounts.c.alias == spec.alias))
+            ).one()
+        t2.balance = D(10_000)  # the owner's "Set balance" in their Exness Personal Area
+        await _reported(t2)
+        assert not (await h.env.svc.reconciler.reconcile(account_id, trigger="test")).passed
+        app = create_app(settings, db=db, clock=h.env.clock)
+        async with client_for(app) as c:
+            await full_login(c, h.env.owner, h.env.clock)
+            page = (await c.get("/gold/sim")).text
+            assert "a learning run on its demo's 10,000.00 USD" in page
+            assert "START Robot A's learning run with 10,000.00 USD" in page
+            r = await c.post("/gold/test/start", data={"csrf_token": csrf_from(page)})
+            assert r.status_code == 303
+            page = (await c.get("/gold/sim?started=test")).text
+            assert "Robot A's learning run started on all 10,000.00 USD" in page
+            assert "a learning run on its demo" not in page  # done: not offered again
+        async with db.connect() as conn:
+            (m,) = await robot_setup.running(conn, h.env.clock.now(), spec)
+            ended = await conn.scalar(
+                select(trading_mandates.c.status).where(trading_mandates.c.id == old.id)
+            )
+            account = await get_account(conn, account_id=account_id)
+            managed, outside = await venue_balance.amounts(conn, account)
+            _, policy = await active_policy(conn)
+        assert ended == "REVOKED"
+        assert (m.capital, m.risk_pct, m.max_loss_per_trade) == (D(10_000), D(5), D(500))
+        assert (m.daily_loss_limit, m.total_limit, m.max_open_positions) == (D(600), D(3000), 1)
+        assert (managed, outside) == (D(10_000), D(0))
+        mine = policy.for_account(spec.alias, "SANDBOX")
+        assert (mine.max_order_notional, mine.max_gross_exposure) == (100_000, 100_000)
+        assert mine.margin_for("EXNESS", "CFD", "SANDBOX") == 50
+        robot_b = policy.for_account(robot_setup.ROBOT_B.alias, "SANDBOX")
+        assert robot_b.max_order_notional == D(PRODUCTION_V8["max_order_notional"])  # untouched
+        assert (await h.env.svc.reconciler.reconcile(account_id, trigger="test")).passed
+        # A BUY signal: no demo trade of its own measured yet, so its probe size, 0.5 %
+        await w.candles("1h", RISING_HOURS, 3.0)
+        await w.candles("15m", TURN_UP, 3.0)
+        await _later(h, emus, 1)
+        decided: list[str] = []
+        for _ in range(50):
+            decided = await trend_test.decide(db, h.env.clock.now())
+            if decided:
+                break
+            await asyncio.sleep(0.05)
+        assert decided == [f"{m.id}:PROPOSED"]
+        for _ in range(4):
+            await h.env.svc.execution.run_cycle()
+        (pos,) = t2.positions.values()
+        assert not t1.positions  # Robot B's terminal is never touched
+        async with db.connect() as conn:
+            (intent,) = list(
+                await conn.execute(
+                    select(trade_intents).where(
+                        trade_intents.c.details["mandate_id"].astext == str(m.id)
+                    )
+                )
+            )
+        sized = intent.details["adaptive_risk"]
+        assert (sized["mode"], sized["branch"]) == ("ENFORCE", "PROBE")
+        assert sized["reason"].startswith("unproven: no measured edge; probe size 0.50 %")
+        assert D(sized["quantity"]) == intent.quantity > 1  # more than its 100 USD run's 1 oz
+        assert pos.volume == intent.quantity / 100  # lots of 100 ounces
+        assert D(0) < D(sized["risk_pct"]) <= D("0.5")
+        # Option A beside it: the robots' trades on a SIMULATED 100 USD Cent book
+        async with db.connect() as conn:
+            robots_now = await telegram_robots.card(conn, h.env.clock.now())
+        assert (
+            "Its size: its own (learning run; results in R). No measured edge yet: it trades its "
+            "probe size (0.5 % of its money)"
+        ) in robots_now
+        assert "Your 100 USD real account, SIMULATED" in robots_now
+        assert "Robot A: 100" in robots_now and "SIMULATED 100 USD Cent book" in robots_now
+        async with client_for(app) as c:
+            await full_login(c, h.env.owner, h.env.clock)
+            page = (await c.get("/gold/sim")).text
+        assert "Your 100 USD real account, simulated" in page
 
 
 async def _hfm_run_of_robot_b(h: Hfm, tmp_path: Path, settings: Settings) -> uuid.UUID:

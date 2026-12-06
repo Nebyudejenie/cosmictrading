@@ -55,7 +55,16 @@ from cosmic.db.engine import Database
 from cosmic.db.schema_execution import trade_intents, trading_mandates
 from cosmic.db.schema_gold import gold_hfm_decisions, gold_hfm_selftests
 from cosmic.db.schema_trading import bridge_fast, bridge_state, positions
-from cosmic.gold import analysis, controls, learning, predictions, probability, second_opinion, sim
+from cosmic.gold import (
+    analysis,
+    controls,
+    edge,
+    learning,
+    predictions,
+    probability,
+    second_opinion,
+    sim,
+)
 from cosmic.gold.home import Home
 from cosmic.gold.home import of as home_of
 from cosmic.identity.service import Principal
@@ -63,7 +72,7 @@ from cosmic.market import data as md
 from cosmic.market import hfm_candles
 from cosmic.notify.outbox import notify_owners
 from cosmic.ops.incidents import is_open
-from cosmic.trading import ledger, mandates
+from cosmic.trading import adaptive_risk, flags, ledger, mandates
 from cosmic.trading.accounts import Account, get_account
 from cosmic.trading.brokers.mt5_bridge import (
     ATTACHED_TP_VERSION,
@@ -175,6 +184,23 @@ NO_LIMITS = (
     "Robot B's demo does not have its own limits for trades of 10 % in the risk policy: START "
     "it with your code on the gold page"
 )
+
+
+def _chosen(mode: flags.Mode, c: adaptive_risk.RiskChoice | None) -> dict[str, Any] | None:
+    """The robot's own size as recorded with its trade (S137)."""
+    if c is None:
+        return None
+    return {
+        "mode": mode.value,
+        "branch": c.branch.value,
+        "quantity": f"{c.quantity.normalize():f}",
+        "risk_cash": str(c.risk_cash),
+        "risk_pct": str(c.risk_pct),
+        "target_pct": str(c.target_pct),
+        "p_used": None if c.p_used is None else str(c.p_used),
+        "kelly": None if c.kelly is None else str(c.kelly),
+        "reason": c.reason,
+    }
 
 
 def robot_b_terms(
@@ -816,6 +842,34 @@ async def _decide_m1(
             dedup_key=f"gold-hfm:{m.id}:too-small:{now:%Y-%m-%d}",
         )
         return no(why)
+    # S137 (Directive v3 §3): the robot sizes itself from its measured edge, inside the
+    # mandate's amount above (never more); SHADOW only records what it would have traded.
+    sizing_mode = flags.adaptive_risk(m.strategy_key)
+    chosen: adaptive_risk.RiskChoice | None = None
+    if sizing_mode is not flags.Mode.OFF:
+        equity = base if of_balance(m) else await balance_base(conn, account, now)
+        unit = abs(found.limit - found.stop) + fee
+        chosen = adaptive_risk.choose(
+            kind=adaptive_risk.kind_of(account.kind),
+            equity=equity if equity is not None else (m.capital or ZERO),
+            entry=found.limit,
+            stop=found.stop,
+            take_profit=found.take_profit,
+            cost_per_unit=fee,
+            step=inst.lot_size or Decimal(1),
+            minimum=inst.min_qty or inst.lot_size or Decimal(1),
+            open_risk=sum((q for _, q in held), ZERO) * unit,  # its trades share one shape
+            edge=await edge.robot_b(conn, now, model),
+        )
+        if sizing_mode is flags.Mode.ENFORCE:
+            if chosen.refused:
+                return no(f"WAIT — the robot's own size: {chosen.reason}")
+            qty = min(qty, chosen.quantity)
+        else:
+            reasons.append(
+                f"SHADOW — its own size would be {chosen.quantity.normalize():f} "
+                f"{_ounces(chosen.quantity)}: {chosen.reason}"
+            )
     eco = probability.economics(model, qty, fee, p)
     if res is not None:
         ceiling = controls.day_room(m, res, eco.max_loss)
@@ -868,6 +922,8 @@ async def _decide_m1(
         # S134: the most this trade may lose, and the balance its share was taken of
         "risk_budget": str(budget),
         "balance_base": str(base) if of_balance(m) else None,
+        # S137: the robot's own size (Directive v3 §3), enforced or in shadow
+        "adaptive_risk": _chosen(sizing_mode, chosen),
         # S87: the order leaves within a second of this prediction, or not at all
         "decided_at": now.isoformat(),
         "send_within_ms": int(SEND_WITHIN.total_seconds() * 1000),
@@ -884,7 +940,9 @@ async def _decide_m1(
     if ticket is not None:
         how = predictions.USED if refused is None else predictions.REFUSED
         await predictions.end(conn, ticket.id, how, now, intent_id)
-    if of_balance(m):
+    if chosen is not None and sizing_mode is flags.Mode.ENFORCE:
+        reasons.append(f"SIZE — {qty.normalize():f} {_ounces(qty)}, its own size: {chosen.reason}")
+    elif of_balance(m):
         assert m.risk_pct is not None and base is not None
         reasons.append(
             f"SIZE — {m.risk_pct.normalize():f} % of its balance {base:,.2f} is {budget:,.2f} at "
