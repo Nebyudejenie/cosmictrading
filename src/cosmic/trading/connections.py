@@ -40,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import Actor
 from cosmic.audit.service import record as audit
+from cosmic.core import exness_only
 from cosmic.core.config import Settings
 from cosmic.core.errors import ConflictError, NotFoundError, ValidationFailedError
 from cosmic.core.ids import uuid7
@@ -78,6 +79,7 @@ PASSWORD_SHAPE = re.compile(r"[\x20-\x7e]{6,64}")
 # S115: Exness for the owner's real account, read-only; S119: and their Exness demo, which
 # tests the portal's orders on terminal 3's demo bridge
 BROKERS = ("HFM", "EXNESS")
+DORMANT = "HFM's code is dormant: CosmicTrading uses Exness only (S139)"
 _BROKER_NAMES = {"HFM": HFM.name, "EXNESS": EXNESS.name}  # the column value → as pages say it
 SERVER_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{1,63}")
 FRESH = timedelta(seconds=60)  # a terminal's report older than this: the bridge is not running
@@ -1478,6 +1480,12 @@ async def check_health(db: Database, now: datetime) -> list[str]:
     out: list[str] = []
     async with db.transaction() as conn:
         for c in await all_connections(conn):
+            if c.broker == "HFM" and not exness_only.hfm():
+                # S139: HFM is dormant: its accounts are neither watched nor signed in, and an
+                # alarm of theirs still open is closed
+                for key in (f"broker.connection:{c.id}", f"broker.password_refused:{c.id}"):
+                    await resolve_by_key(conn, dedup_key=key, now=now, resolution=DORMANT)
+                continue
             if c.status not in ("CONNECTED", "FAILED") or c.slot is None:
                 continue
             t = await terminal(conn, c.slot)

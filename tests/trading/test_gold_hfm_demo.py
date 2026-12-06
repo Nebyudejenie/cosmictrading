@@ -12,13 +12,13 @@ from decimal import Decimal as D
 from pathlib import Path
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from cosmic.core.config import Settings
 from cosmic.db.engine import Database
 from cosmic.db.schema import notifications
 from cosmic.db.schema_execution import orders, trade_intents, trading_mandates
-from cosmic.db.schema_gold import gold_hfm_decisions
+from cosmic.db.schema_gold import gold_hfm_decisions, gold_hfm_selftests
 from cosmic.db.schema_trading import positions
 from cosmic.gold import hfm_demo, hfm_selftest
 from cosmic.trading import mandates
@@ -674,6 +674,22 @@ async def test_a_sell_skipped_for_an_old_bridge_follows_by_itself_on_bridge_5(
             first = await hfm_selftest.latest(conn)
         assert first.evidence["SELL"]["skipped"] == hfm_selftest.OLD_BRIDGE
         assert await hfm_selftest.advance(db, h.env.clock.now()) == []  # still bridge 4
+        # S139 (Qodo's review, finding 8): a run stored before the release says it the old way;
+        # its SELL still follows
+        async with db.transaction() as conn:
+            await conn.execute(
+                update(gold_hfm_selftests)
+                .where(gold_hfm_selftests.c.id == first.id)
+                .values(
+                    evidence={
+                        **first.evidence,
+                        "SELL": {
+                            **first.evidence["SELL"],
+                            "skipped": hfm_selftest.OLD_BRIDGE_BEFORE_S139,
+                        },
+                    }
+                )
+            )
         monkeypatch.setattr(bridge_program, "VERSION", "5")  # the owner's VM is updated
         await next_report(emu)
         await _until(h, "SELL_FOLLOWS", cycles=False)

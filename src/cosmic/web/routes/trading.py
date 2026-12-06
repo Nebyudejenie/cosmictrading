@@ -321,6 +321,8 @@ async def proposal_create(request: Request) -> Response:
     principal, form = await authorize_form(request, Capability.PROPOSE_TRADE)
     now = st.clock.now()
     key = str(form.get("instrument_key", ""))
+    if exness_only.hidden(key) or exness_only.hidden(str(form.get("account_alias", ""))):
+        raise ValidationFailedError("CosmicTrading uses Exness only: choose an Exness account")
     async with st.db.connect() as conn:
         inst = await md.instrument_by_key(conn, key)
         quote = await md.latest_quote(conn, inst.id, now)

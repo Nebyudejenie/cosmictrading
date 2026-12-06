@@ -36,6 +36,7 @@ from cosmic.db.schema_execution import (
     orders,
     reconciliation_runs,
     trade_intents,
+    trading_mandates,
 )
 from cosmic.db.schema_gold import gold_hfm_selftests
 from cosmic.db.schema_trading import accounts, bridge_state
@@ -50,6 +51,7 @@ from cosmic.trading.proposals import Candidate, entry_held
 
 TIME_LIMIT = timedelta(minutes=15)  # a test trade its target has not closed is closed then
 OLD_BRIDGE = "the bridge is older than version 5"  # the SELL then follows by itself
+OLD_BRIDGE_BEFORE_S139 = "the HFM bridge is older than version 5"  # as runs stored before say
 ENDED = ("BLOCKED", "REJECTED", "EXPIRED", "NON_EXECUTABLE", "CANCELLED", "SUPERSEDED")
 SIDES = ("BUY", "SELL")
 
@@ -117,11 +119,17 @@ async def advance(db: Database, now: datetime) -> list[str]:
     async with db.connect() as conn:
         runs = list(
             await conn.execute(
-                select(gold_hfm_selftests.c.id, gold_hfm_selftests.c.mandate_id).where(
-                    gold_hfm_selftests.c.finished_at.is_(None)
+                select(
+                    gold_hfm_selftests.c.id,
+                    gold_hfm_selftests.c.mandate_id,
+                    accounts.c.broker_adapter,
                 )
+                .join(trading_mandates, trading_mandates.c.id == gold_hfm_selftests.c.mandate_id)
+                .join(accounts, accounts.c.id == trading_mandates.c.account_id)
+                .where(gold_hfm_selftests.c.finished_at.is_(None))
             )
         )
+    runs = [r for r in runs if hfm_demo.served(r.broker_adapter)]  # S139: none of HFM's, dormant
     out = await _follow_up_sells(db, now)
     for r in runs:
         async with db.transaction() as conn:
@@ -161,7 +169,7 @@ async def _follow_up_sells(db: Database, now: datetime) -> list[str]:
                 )
             ).first()
             sell = ((last.evidence or {}).get("SELL") or {}) if last is not None else {}
-            if last is None or sell.get("skipped") != OLD_BRIDGE:
+            if last is None or sell.get("skipped") not in (OLD_BRIDGE, OLD_BRIDGE_BEFORE_S139):
                 continue
             await conn.execute(
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),

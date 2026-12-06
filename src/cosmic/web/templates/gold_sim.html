@@ -5,7 +5,7 @@
 <h1>My Gold Auto-Trader {{ label("SIMULATED") }}</h1>
 <p>Gold (XAUUSD), read from Exness's own prices and candles. You choose the amount, the mode, automation and permission; the system calculates the rest and says why it trades or waits. <strong>Simulation: nothing is sent to a broker. The robots: real orders on their own Exness demo accounts, with virtual money.</strong> Real money stays off.</p>
 
-{% if request.query_params.get("started") == "hundred" %}<p class="pos" role="status">✓ The 100 USD robot started: it trades 100 USD on Exness's live gold prices from 0.01 ounce, at most 2.00 USD a trade with its costs, a 4.00 USD target, at most 6.00 USD a day, and it pauses after 3 losses in a row. Your robots at HFM and their trades are untouched.</p>{% endif %}
+{% if request.query_params.get("started") == "hundred" %}<p class="pos" role="status">✓ The 100 USD robot started: it trades 100 USD on Exness's live gold prices from 0.01 ounce, at most 2.00 USD a trade with its costs, a 4.00 USD target, at most 6.00 USD a day, and it pauses after 3 losses in a row. Your robots' Exness demos and their trades are untouched.</p>{% endif %}
 {% set at_hundred = b.active and b.settings and b.settings.amount == 100 %}
 {% if not at_hundred and principal.has("APPROVE_TRADE") %}
 <section class="card" aria-labelledby="hundred-h">

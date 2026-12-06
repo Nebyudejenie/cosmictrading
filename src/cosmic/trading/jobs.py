@@ -10,8 +10,11 @@ from typing import Any
 from sqlalchemy import select
 
 from cosmic.audit.service import Actor
+from cosmic.core.clock import Clock
+from cosmic.core.config import Settings
 from cosmic.core.errors import ConflictError, NotFoundError, ValidationFailedError
 from cosmic.core.ids import uuid7
+from cosmic.db.engine import Database
 from cosmic.db.schema_execution import orders as orders_t
 from cosmic.db.schema_market import instruments, venues
 from cosmic.db.schema_trading import accounts, equity_snapshots, positions
@@ -45,25 +48,33 @@ async def startup(ctx: WorkerContext) -> None:
         await ensure_default_policy(conn, now)
         await authority.enforce_cap(conn, settings=ctx.settings, now=now)
     if "trading" not in ctx.services:
-        ctx.services["trading"] = TradingServices.build(
-            ctx.db,
-            ctx.clock,
-            ctx.settings,
-            sandbox=binance_testnet.build(ctx.settings, ctx.clock),
-            # S139 (Exness only): HFM's bridges are served only while its dormant code is on
-            hfm=HfmBridgeAdapter(ctx.db, ctx.clock, hfm_symbols())
-            if mt5_bridge.shown(mt5_bridge.BRIDGE)
-            else None,
-            live=binance_live.build(ctx.settings, ctx.clock),  # None in this build
-            hfm_more={  # the other demo bridges: HFM's second (S74), Exness's (S119)
-                b.adapter: HfmBridgeAdapter(
-                    ctx.db, ctx.clock, mt5_bridge.symbols_of(b), bridge=b.name
-                )
-                for b in mt5_bridge.served()
-                if not b.primary
-            },
-        )
+        ctx.services["trading"] = build_services(ctx.db, ctx.clock, ctx.settings)
     await services(ctx).execution.startup_recovery()
+
+
+def build_services(
+    db: Database, clock: Clock, settings: Settings, **timing: Any
+) -> TradingServices:
+    """The trading services as the worker builds them. S139 (Exness only): HFM's bridges are
+    served only while its dormant code is on (``mt5_bridge.served``). ``timing``: the bridge
+    adapters' waits, for tests only."""
+    return TradingServices.build(
+        db,
+        clock,
+        settings,
+        sandbox=binance_testnet.build(settings, clock),
+        hfm=HfmBridgeAdapter(db, clock, hfm_symbols(), **timing)
+        if mt5_bridge.shown(mt5_bridge.BRIDGE)
+        else None,
+        live=binance_live.build(settings, clock),  # None in this build
+        hfm_more={  # the other demo bridges: HFM's second (S74), Exness's (S119)
+            b.adapter: HfmBridgeAdapter(
+                db, clock, mt5_bridge.symbols_of(b), bridge=b.name, **timing
+            )
+            for b in mt5_bridge.served()
+            if not b.primary
+        },
+    )
 
 
 async def record_equity(ctx: WorkerContext) -> int:

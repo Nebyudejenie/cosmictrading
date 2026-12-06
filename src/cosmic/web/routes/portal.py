@@ -257,9 +257,15 @@ def _without_hfm(value: Any) -> Any:
 
 
 def _keep_hfm(new: tuple[Any, ...], current: Sequence[Any], name_of: Any = None) -> tuple[Any, ...]:
-    """The entries of HFM's the page did not show, kept after the owner's own (S139)."""
-    hidden = tuple(x for x in current if exness_only.hidden(str(name_of(x) if name_of else x)))
-    return (*new, *(x for x in hidden if x not in new))
+    """The entries of HFM's the page did not show, kept after the owner's own (S139); one the
+    owner typed themselves (by its name: a venue's fee, an instrument) replaces the kept one."""
+
+    def name(x: Any) -> str:
+        return str(name_of(x) if name_of else x).upper()
+
+    typed = {name(x) for x in new}
+    kept = (x for x in current if exness_only.hidden(name(x)) and name(x) not in typed)
+    return (*new, *kept)
 
 
 @router.get("/settings/risk", include_in_schema=False)

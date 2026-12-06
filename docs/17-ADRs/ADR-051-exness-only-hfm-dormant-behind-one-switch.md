@@ -7,11 +7,11 @@
 
 ## Decision
 
-1. **One switch, `trading/flags.HFM`, off.** It is read at each use (`flags.hfm()`) and changes only by a reviewed release. A release can never enable the HFM accounts themselves: they stay `DISABLED` in the database. While it is off:
+1. **One switch, `core/exness_only.HFM`, off.** It is read at each use (`exness_only.hfm()`) and changes only by a reviewed release. A release can never enable the HFM accounts themselves: they stay `DISABLED` in the database. While it is off:
    - **The worker** serves no HFM bridge (`mt5_bridge.served()`), so nothing is asked of HFM's terminals. It schedules no HFM job: `gold.hfm_deep_history` (HFM's older candles for the lab) is not scheduled, and the daily robot on the second HFM demo (`gold/daily`) never decides.
    - **Pages:** the "HFM demo" page and the HFM test trade answer 404, and the menu has no link to them. The home page's HFM account section and the gold page's HFM demo and daily robot cards are not built. The HFM mode of the simulation is refused. The HFM readiness section of Go-live is hidden, and so is the HFM Cent comparison of the rehearsal page.
    - **Broker Connections** lists no HFM account, terminal or server, and refuses a new HFM account ("CosmicTrading uses Exness only").
-   - **Names of HFM are kept out of sight** (`flags.hidden`): the paper accounts `hfm-sim` and `rehearsal-hfm-cent-100` (idle: no active run, no trade ever), the HFM instruments, venues and data sources. Their records are kept as they are.
+   - **Names of HFM are kept out of sight** (`exness_only.hidden`; terminal 3's bridge `hfm-real`, the owner's real Exness, is never hidden): the paper accounts `hfm-sim` and `rehearsal-hfm-cent-100` (idle: no active run, no trade ever), the HFM instruments, venues and data sources. Their records are kept as they are.
    - **The HFM Cent rehearsal** is neither renewed nor shown (`trading/rehearsal.rehearsals()`).
 2. **The words the owner reads say Exness, or the broker:**
    - every message of the code the Exness robots share (226 strings: the robots' reasons, the bridge adapter's refusals, the reconciliation's advice, the protection alerts, Broker Connections, the reports);

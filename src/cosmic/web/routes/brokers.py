@@ -49,6 +49,15 @@ def _shown(c: connections.Connection) -> bool:
     return c.broker != "HFM" or exness_only.hfm()
 
 
+async def _target(conn: Any, value: str) -> uuid.UUID:
+    """A connection an action may change: S139, never one of HFM's while it is dormant (it is
+    not shown, so it is not acted on either)."""
+    cid = _id(value)
+    if not _shown(await connections.get(conn, cid)):
+        raise NotFoundError("no such broker connection")
+    return cid
+
+
 def _slots() -> list[str]:
     """The terminals shown: those of an HFM demo only while HFM's dormant code is on."""
     return [n for n, s in SLOTS.items() if s.brokers != frozenset({"HFM"}) or exness_only.hfm()]
@@ -68,7 +77,10 @@ async def _overview(conn: Any, now: Any) -> dict[str, Any]:
     robots = []
     for key, name in connections.ROBOTS.items():
         ra = await connections.robot_account(conn, key, now)
-        robots.append({"key": key, "name": name, "account": ra, "id": assigned.get(key)})
+        cid = assigned.get(key)
+        if ra is not None and ra.connection is not None and not _shown(ra.connection):
+            ra, cid = None, None  # S139: an earlier assignment to HFM's account, out of sight
+        robots.append({"key": key, "name": name, "account": ra, "id": cid})
     terminals = [await connections.terminal(conn, s) for s in _slots()]
     return {"rows": rows, "robots": robots, "terminals": terminals}
 
@@ -168,7 +180,7 @@ async def broker_test(request: Request, connection_id: str) -> Response:
     st = state(request)
     principal, form = await _owner(request)
     async with st.db.transaction() as conn:
-        c = await connections.get(conn, _id(connection_id))
+        c = await connections.get(conn, await _target(conn, connection_id))
         command = await connections.start_test(
             conn, c, actor=principal.actor, now=st.clock.now(), leave_open=_tick(form, "leave_open")
         )
@@ -181,7 +193,9 @@ async def broker_save(request: Request, connection_id: str) -> Response:
     st = state(request)
     principal, _ = await _owner(request)
     async with st.db.transaction() as conn:
-        await connections.save(conn, _id(connection_id), actor=principal.actor, now=st.clock.now())
+        await connections.save(
+            conn, await _target(conn, connection_id), actor=principal.actor, now=st.clock.now()
+        )
     return RedirectResponse(f"/brokers/{connection_id}?saved=1", status_code=303)
 
 
@@ -193,7 +207,7 @@ async def broker_edit(request: Request, connection_id: str) -> Response:
         await connections.edit(
             conn,
             st.settings,
-            _id(connection_id),
+            await _target(conn, connection_id),
             nickname=str(form.get("nickname") or ""),
             login=str(form.get("login") or ""),
             server=str(form.get("server") or ""),
@@ -210,7 +224,7 @@ async def broker_password_revoke(request: Request, connection_id: str) -> Respon
     principal, _ = await _owner(request)
     async with st.db.transaction() as conn:
         await connections.revoke_password(
-            conn, _id(connection_id), actor=principal.actor, now=st.clock.now()
+            conn, await _target(conn, connection_id), actor=principal.actor, now=st.clock.now()
         )
     return RedirectResponse(f"/brokers/{connection_id}", status_code=303)
 
@@ -222,7 +236,7 @@ async def broker_disconnect(request: Request, connection_id: str) -> Response:
     async with st.db.transaction() as conn:
         await connections.disconnect(
             conn,
-            _id(connection_id),
+            await _target(conn, connection_id),
             actor=principal.actor,
             now=st.clock.now(),
             leave_open=_tick(form, "leave_open"),
@@ -236,7 +250,7 @@ async def broker_reconnect(request: Request, connection_id: str) -> Response:
     principal, _ = await _owner(request)
     async with st.db.transaction() as conn:
         await connections.reconnect(
-            conn, _id(connection_id), actor=principal.actor, now=st.clock.now()
+            conn, await _target(conn, connection_id), actor=principal.actor, now=st.clock.now()
         )
     return RedirectResponse(f"/brokers/{connection_id}", status_code=303)
 
@@ -250,7 +264,7 @@ async def broker_demo_robot(request: Request, connection_id: str) -> Response:
     principal, form = await _owner(request)
     now = st.clock.now()
     async with st.db.transaction() as conn:
-        target = _id(connection_id)
+        target = await _target(conn, connection_id)
         c = await connections.get(conn, target)
         if not c.execution_enabled:
             await connections.set_execution(conn, target, True, actor=principal.actor, now=now)
@@ -276,7 +290,7 @@ async def broker_execution(request: Request, connection_id: str) -> Response:
         principal, _ = await authorize_form(request, Capability.ADMINISTER_SYSTEM)
     async with st.db.transaction() as conn:
         await connections.set_execution(
-            conn, _id(connection_id), on, actor=principal.actor, now=st.clock.now()
+            conn, await _target(conn, connection_id), on, actor=principal.actor, now=st.clock.now()
         )
     return RedirectResponse(f"/brokers/{connection_id}", status_code=303)
 
@@ -294,6 +308,8 @@ async def broker_assign(request: Request) -> Response:
     else:
         raise ValidationFailedError("choose an account, or none")
     async with st.db.transaction() as conn:
+        if target is not None:
+            target = await _target(conn, str(target))
         await connections.assign(
             conn,
             robot,

@@ -47,6 +47,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import Actor
+from cosmic.core import exness_only
 from cosmic.core.config import Settings
 from cosmic.core.errors import ConflictError
 from cosmic.core.ids import uuid7
@@ -54,7 +55,7 @@ from cosmic.core.money import ZERO
 from cosmic.db.engine import Database
 from cosmic.db.schema_execution import trade_intents, trading_mandates
 from cosmic.db.schema_gold import gold_hfm_decisions, gold_hfm_selftests
-from cosmic.db.schema_trading import bridge_fast, bridge_state, positions
+from cosmic.db.schema_trading import accounts, bridge_fast, bridge_state, positions
 from cosmic.gold import (
     analysis,
     controls,
@@ -74,8 +75,10 @@ from cosmic.notify.outbox import notify_owners
 from cosmic.ops.incidents import is_open
 from cosmic.trading import adaptive_risk, flags, ledger, mandates
 from cosmic.trading.accounts import Account, get_account
+from cosmic.trading.brokers import mt5_bridge
 from cosmic.trading.brokers.mt5_bridge import (
     ATTACHED_TP_VERSION,
+    BY_ADAPTER,
     FAST_VERSION,
     SHORTS_VERSION,
     bridge_version,
@@ -377,11 +380,30 @@ async def start_robot_b(
 
 
 async def gold_mandates(conn: AsyncConnection, now: datetime) -> list[mandates.Mandate]:
-    return [
+    """The active runs of the demo robots' rules. S139: a run on an HFM account only while HFM's
+    code is on (``exness_only.HFM``): dormant, it neither decides, self-tests, nor shows."""
+    found = [
         m
         for m in await mandates.active_mandates(conn, now)
         if m.strategy_key in mandates.GOLD_HFM_RULES
     ]
+    if not found or exness_only.hfm():
+        return found
+    adapters = {
+        r.id: r.broker_adapter
+        for r in await conn.execute(
+            select(accounts.c.id, accounts.c.broker_adapter).where(
+                accounts.c.id.in_({m.account_id for m in found})
+            )
+        )
+    }
+    return [m for m in found if served(adapters.get(m.account_id))]
+
+
+def served(adapter: str | None) -> bool:
+    """Whether a demo robot's account is served now: an HFM demo's only while HFM is on."""
+    bridge = BY_ADAPTER.get(adapter or "")
+    return bridge is None or mt5_bridge.shown(bridge.name)
 
 
 async def _held_entries(

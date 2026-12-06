@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from cosmic.audit.service import record as audit
 from cosmic.core import exness_only
-from cosmic.core.errors import ConflictError, ValidationFailedError
+from cosmic.core.errors import ConflictError, NotFoundError, ValidationFailedError
 from cosmic.db.schema_execution import trading_mandates
 from cosmic.db.schema_trading import accounts
 from cosmic.gold import (
@@ -475,6 +475,8 @@ async def gold_hfm_selftest(request: Request) -> Response:
     each closed by itself, then reconciled. It places trades, so it needs the owner's code."""
     st = state(request)
     principal, _ = await _owner(request)
+    if not exness_only.hfm():  # S139: HFM's, dormant
+        raise NotFoundError("not found")
     now = st.clock.now()
     async with st.db.transaction() as conn:
         found = await hfm_demo.gold_mandates(conn, now)
@@ -729,6 +731,8 @@ async def gold_daily_start(request: Request) -> Response:
     earlier daily robot there is replaced; the hourly robot is never touched."""
     st = state(request)
     principal, form = await _owner(request)
+    if not exness_only.hfm():  # S139: the second HFM demo's robot, dormant
+        raise NotFoundError("not found")
     now = st.clock.now()
     async with st.db.transaction() as conn:
         alias = await conn.scalar(
