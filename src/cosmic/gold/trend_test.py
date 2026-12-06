@@ -51,6 +51,7 @@ from cosmic.db.schema_trading import bridge_fast
 from cosmic.gold import (
     controls,
     daily,
+    edge,
     hfm_demo,
     hfm_selftest,
     learning,
@@ -64,7 +65,7 @@ from cosmic.identity.service import Principal
 from cosmic.market import data as md
 from cosmic.market import hfm_candles
 from cosmic.notify.outbox import notify_owners
-from cosmic.trading import mandates
+from cosmic.trading import adaptive_risk, flags, mandates
 from cosmic.trading.accounts import Account, get_account
 from cosmic.trading.brokers.mt5_bridge import (
     BRIDGE,
@@ -432,6 +433,35 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         return await record()
     fee = 2 * found.limit * policy.fee_bps_for(inst.venue_key) / 10_000  # both ways, an ounce
     qty = step * STEPS
+    # S137 (Directive v3 §3): its own size from its measured edge. In SHADOW (recorded beside
+    # the decision, not used) until the owner answers on its demo's amount: at 100 USD its
+    # smallest trade is over every ceiling, so ENFORCE would stop it.
+    sizing_mode = flags.adaptive_risk(m.strategy_key)
+    chosen: adaptive_risk.RiskChoice | None = None
+    if sizing_mode is not flags.Mode.OFF:
+        equity = await hfm_demo.balance_base(conn, account, now)
+        chosen = adaptive_risk.choose(
+            kind=adaptive_risk.kind_of(account.kind),
+            equity=equity if equity is not None else (m.capital or ZERO),
+            entry=found.limit,
+            stop=found.stop,
+            take_profit=found.take_profit,
+            cost_per_unit=fee,
+            step=step,
+            minimum=step,
+            open_risk=ZERO,  # it opens only with nothing of its own open (one at a time)
+            edge=edge.robot_a(side, found.distance),
+        )
+        if sizing_mode is flags.Mode.ENFORCE:
+            if chosen.refused:
+                reasons.append(f"WAIT — its own size: {chosen.reason}")
+                return await record()
+            qty = chosen.quantity
+        else:
+            reasons.append(
+                f"SHADOW — its own size would be {chosen.quantity.normalize():f} oz: "
+                f"{chosen.reason}"
+            )
     risk = (qty * (found.distance + SLIPPAGE + fee)).quantize(CENT, ROUND_CEILING)
     rec = trend_sim.SIDES[side]
     now_r = rec.regime(found.distance)
@@ -501,6 +531,8 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         "decided_at": now.isoformat(),
         "send_within_ms": int(hfm_demo.SEND_WITHIN.total_seconds() * 1000),
         "learning": learn,
+        # S137: its own size (Directive v3 §3), in shadow
+        "adaptive_risk": hfm_demo._chosen(sizing_mode, chosen),
     }
     # The checks judge the trade by the price it was decided on (S87).
     await hfm_candles.record_quote(

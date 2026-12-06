@@ -31,16 +31,17 @@ from cosmic.core.money import ZERO
 from cosmic.db.schema_execution import trade_intents
 from cosmic.db.schema_gold import gold_hfm_decisions
 from cosmic.db.schema_trading import bridge_state
-from cosmic.gold import controls, hfm_demo, learning, robot_setup, sim
+from cosmic.gold import controls, edge, hfm_demo, learning, robot_setup, sim
 from cosmic.gold.home import of as home_of
 from cosmic.market import data as md
-from cosmic.trading import mandates
+from cosmic.trading import flags, mandates
 from cosmic.trading.accounts import get_account
 from cosmic.trading.brokers.mt5_bridge import BY_ADAPTER
 
 SAID_BY_THE_CLOSE = ("STOP_LOSS", "TAKE_PROFIT")
 REPORT_FRESH = timedelta(seconds=60)  # its terminal's report, as the robot panel reads it
 SETUPS = 6  # /why: the setups shown for each robot
+RECENT = timedelta(minutes=5)  # /why: a decision this recent is "now"
 # A risk check's code, as the owner reads it (trading.risk.checks).
 CHECKS = {
     "R05": "the size limit of one order",
@@ -218,6 +219,16 @@ def _outcome(d: Any) -> str:
     return last.removeprefix("WAIT — ").removeprefix("NO TRADE — ")[:220]
 
 
+def _edge_words(e: Any) -> str:
+    """Its edge in plain words (S137): proven, or the probe size until it is."""
+    if e is None:
+        return "No measured edge yet: it trades its probe size (its broker's smallest trade)"
+    said = f"Edge {e.mean_r:+.2f} R a trade (at worst {e.lcb95:+.2f} R, {e.n:,} setups measured)"
+    if e.n >= 30 and e.lcb95 > 0:
+        return f"{said}: proven, so it bets a quarter of what the edge allows"
+    return f"{said}: not proven, so it trades its probe size (its broker's smallest trade)"
+
+
 async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -> str:
     running = await robot_setup.running(conn, now, spec)
     if not running:
@@ -240,7 +251,15 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
     if equity is not None and balance is not None and _dec(equity) != _dec(balance):
         money += f" · equity {usd(equity)}"
     lines.append(money + ("" if fresh else " (last report)"))
-    if hfm_demo.of_balance(m):
+    if m.strategy_key == mandates.GOLD_M1 and (
+        flags.adaptive_risk(m.strategy_key) is flags.Mode.ENFORCE
+    ):  # S137: it sizes itself from its measured edge, inside its mandate's amount
+        base = await hfm_demo.balance_base(conn, account, now)
+        cap = hfm_demo.trade_budget(m, base) if hfm_demo.of_balance(m) else m.max_loss_per_trade
+        measured = _edge_words(await edge.robot_b(conn, now))
+        lines.append(f"Its size: its own, from its measured edge. {measured}")
+        lines.append(f"Never more than {usd(cap)} USD a trade")
+    elif hfm_demo.of_balance(m):
         base = await hfm_demo.balance_base(conn, account, now)
         budget = hfm_demo.trade_budget(m, base)
         lines.append(
@@ -306,8 +325,13 @@ async def why(conn: AsyncConnection, now: datetime) -> str:
         if now_d:
             d = now_d[0]
             waits = d.decision not in ("BUY", "SELL")
+            when = (  # S137: an old decision (a closed market) is not called "now"
+                f"Now ({d.at:%H:%M} UTC)"
+                if now - d.at <= RECENT
+                else f"Last check {d.at:%a %d %b %H:%M} UTC"
+            )
             lines.append(
-                f"Now ({d.at:%H:%M} UTC): "
+                f"{when}: "
                 + (f"waiting: {_outcome(d)}" if waits else f"{d.decision}, {_outcome(d)}")
             )
         setups = await _last(conn, m.id, setups=True, n=SETUPS)

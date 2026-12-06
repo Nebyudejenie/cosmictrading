@@ -185,3 +185,12 @@ def _hfm_market_data(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyP
     from cosmic.market import hfm_candles
 
     monkeypatch.setattr(hfm_candles, "FEED", hfm_candles.HFM)
+
+
+@pytest.fixture(autouse=True)
+def _robot_edges_measured_afresh() -> None:
+    """Robot B's measured edge is kept for 10 minutes in the process (S137): each test measures
+    its own database's."""
+    from cosmic.gold import edge
+
+    edge.forget()

@@ -50,3 +50,4 @@
 | [046](ADR-046-both-robots-on-their-own-exness-demos.md) | Both robots on their own Exness demos (terminals 1 and 2); gold's market data from Exness | Accepted |
 | [047](ADR-047-robot-b-at-ten-percent-of-its-balance.md) | Robot B at 10 % of its balance a trade, on its own Exness demo, with that demo's own limits | Accepted |
 | [048](ADR-048-a-reference-price-compared-after-its-usual-gap.md) | A reference market's price is compared after its usual gap (R10: Binance's PAXG for Exness's gold) | Accepted |
+| [049](ADR-049-each-robot-sizes-itself-from-its-measured-edge.md) | Each robot sizes itself from its measured edge (AdaptiveRisk, Directive v3 §3): Robot B enforced at its probe size, Robot A in shadow | Accepted |

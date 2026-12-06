@@ -3572,3 +3572,30 @@ The owner asked to trade their real account from the dashboard now. That stays l
   - `/robots` and `/why` on the emulated Exness demos (`test_robot_b_sets_up_its_own_exness_demo_and_takes_a_setup_there_by_itself`);
   - the learning message (`test_robot_learning.py`).
 
+## S137 — Each robot sizes itself from its measured edge (2026-12-06)
+
+- **The request:** Directive v3 of 2026-12-06 (the owner, with a reviewer).
+  - §3: AdaptiveRisk.
+  - Decision 1: "Replace Robot B's fixed 10 % with AdaptiveRisk on demo (the owner asked that the robot decide its own size)".
+- **The Day-0 report** (read-only probes and the lab's records, 2026-12-06) confirmed the reviewer's findings:
+  - Robot B: no edge (S126), −0.19 to −0.21 R a trade before costs.
+  - Robot B at 10 % since 2026-12-05 08:02 UTC: 4 oz at 98.11, no trade yet.
+  - Robot A: the only candidate edge (Run 8 BUY +0.177 R; 2026 −0.11 R). Median stop 11.84, so 1 oz is about 12 % of 100 USD.
+  - Exness's gold on both demos: 100 oz a lot, minimum and step 0.01, FOK filling, no commission; a spread of 0.14 in every session (median and p90; p99 0.154 late).
+  - The baseline: `make check` at 0e85197, 1,489 passed, 0 failed, 0 skipped.
+- **The change (ADR-049):**
+  - `trading/adaptive_risk.py`: v3's formula, pure and Decimal, with the DEMO and REAL constants (configuration may only lower them).
+  - `gold/edge.py`:
+    - Robot B's edge from its model's forward outcomes on its setups (Wilson lower bound);
+    - Robot A's from its record, the regime shrunk toward the side (k = 50).
+  - `trading/flags.py`: Robot B ENFORCE, Robot A SHADOW.
+  - Robot B's size is the smaller of its mandate's and its own. Production's measure (2026-12-06, read-only): 596 setups, 28.52 % target-first, so an edge of −0.144 R with a lower bound of −0.233 R. Unproven, so the probe: 1 ounce, 2.00 USD (2.04 % of 98.11, within a demo's 3 %), not 4.
+  - The edge is measured in 82 to 166 ms on production, so it is kept for 10 minutes (`edge.FRESH`), off the one-second path.
+  - Demo or real comes from the account's own kind: paper and sandbox are demos, any other account is real.
+  - Robot A's own size is recorded beside each decision ("SHADOW — …"), not used.
+  - Each trade's intent records the choice (`adaptive_risk`).
+  - Telegram /robots says how Robot B sizes itself. /why calls a decision older than 5 minutes "Last check …", not "Now".
+- **Unchanged:** every outside limit (the mandates, the risk policy, the checks, the broker's rules); both robots' rules; real accounts.
+- **Tests:**
+  - `tests/unit/test_adaptive_risk.py` (9, including 400 Hypothesis cases);
+  - `test_robot_b_sets_up_its_own_exness_demo_and_takes_a_setup_there_by_itself` (1 oz on the emulated Exness demo, the recorded choice, /robots).
