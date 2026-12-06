@@ -187,7 +187,7 @@ def closed_message(card: Card, code: str | None, net: Decimal, r: Decimal | None
     )
 
 
-def _in_r(net: Decimal, qty: object, entry: object, plan: object) -> Decimal | None:
+def result_in_r(net: Decimal, qty: object, entry: object, plan: object) -> Decimal | None:
     """A trade's result in R: its net over what it would lose at its stop (``qty`` x the stop's
     distance from its entry); None when that is unknown."""
     stop = (
@@ -233,7 +233,7 @@ async def _closed(
                 net,
                 r.created_at,
                 r.trade_code,
-                _in_r(net, r.quantity, r.limit_price, r.management_plan),
+                result_in_r(net, r.quantity, r.limit_price, r.management_plan),
             )
         )
     return out

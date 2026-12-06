@@ -7,24 +7,30 @@ the robots' own existing measurements, in R after costs:
   .accuracy``: the take-profit before the stop-loss, a candle at a time, since 2026-11-11). A
   trade at its shape makes ``p x b - (1 - p)`` R; the lower bound takes ``p``'s one-sided 95 %
   Wilson bound.
-- **Robot A** (``robot_a``): its tested record (lab Run 8 trial 24, ``trend_sim``) for this side,
-  the regime of this stop distance shrunk toward the side's whole record (``SHRINK`` = 50 trades),
-  the lower bound by its t (the side's spread of results).
+- **Robot A** (``robot_a``): its own closed Exness demo trades in R (S138, the owner's rule of
+  2026-12-06: its tested record is not evidence for its size), counted only from
+  ``ROBOT_A_MIN_TRADES``.
 
 Statistics, not money: the inputs are floats and counts; what AdaptiveRisk receives is Decimal."""
 
 from __future__ import annotations
 
+from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
+from sqlalchemy import Text, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from cosmic.db.schema_execution import post_trade_reviews, trade_intents, trading_mandates
+from cosmic.db.schema_trading import accounts
 from cosmic.gold import learning, predictions, probability
+from cosmic.trading import mandates
 from cosmic.trading.adaptive_risk import EdgeStats
+from cosmic.trading.brokers.mt5_bridge import ADAPTER_EXNESS_2
 
 Z95 = 1.645  # one-sided 95 %
-SHRINK = 50
 # Robot B's edge is measured over all its scored setups (82 to 166 ms on production, 2026-12-06):
 # kept for this long, off its one-second path (the owner's speed rule, S87)
 FRESH = timedelta(minutes=10)
@@ -64,21 +70,81 @@ async def robot_b(
 def forget() -> None:
     """Every kept measurement (tests)."""
     _kept.clear()
+    _kept_a.clear()
 
 
-def robot_a(side: str, distance: Decimal) -> EdgeStats:
-    """Robot A's edge on this side at this stop distance, from its tested record."""
-    from cosmic.gold import trend_sim  # its record imports Robot B's module, which imports this
+# Robot A (the owner's rule of 2026-12-06): the lab's trend trial failed its pre-registration
+# (t 2.12, random-entry p 0.115) and 2026 lost 0.110 R a trade, so its tested record is not
+# evidence for its size. Its edge is its own Exness demo trades in R (the same at any size), and
+# it counts only from 100 of them with a lower bound above 0; or from a reviewed Run 10 result.
+ROBOT_A_MIN_TRADES = 100
+_R_BIN = Decimal("0.05")
 
-    rec = trend_sim.SIDES[side]
-    reg = rec.regime(distance)
-    n = max(reg.trades, 1)
-    shrunk = (reg.trades * reg.expected_r + SHRINK * rec.expected_r) / (reg.trades + SHRINK)
-    sd = (
-        abs(rec.expected_r / rec.t) * Decimal(rec.trades).sqrt()
-        if rec.t
-        else Decimal(1)  # no t: an R's usual spread for a 1:2 trade
+
+@dataclass(frozen=True)
+class Measured:
+    """An edge from a robot's own closed demo trades, and their results in R (to 0.05 R) for
+    Kelly on many outcomes."""
+
+    stats: EdgeStats | None
+    outcomes: tuple[tuple[Decimal, int], ...] = ()
+
+
+_kept_a: dict[str, tuple[datetime, Measured]] = {}
+
+
+def of_results(rs: list[Decimal]) -> Measured:
+    """n, the mean and its one-sided 95 % lower bound (by the results' own spread)."""
+    n = len(rs)
+    if n == 0:
+        return Measured(None)
+    mean = sum(rs, Decimal(0)) / n
+    var = sum(((r - mean) ** 2 for r in rs), Decimal(0)) / (n - 1) if n > 1 else Decimal(1)
+    lcb = mean - Decimal(str(Z95)) * var.sqrt() / Decimal(n).sqrt()
+    bins = Counter((r / _R_BIN).quantize(Decimal(1), ROUND_HALF_UP) * _R_BIN for r in rs)
+    return Measured(
+        EdgeStats(n, _q(mean), _q(lcb)),
+        tuple(sorted((k.normalize(), v) for k, v in bins.items())),
     )
-    return EdgeStats(
-        reg.trades, _q(shrunk), _q(shrunk - Decimal(str(Z95)) * sd / Decimal(n).sqrt())
+
+
+async def robot_a(conn: AsyncConnection, now: datetime) -> Measured:
+    """Robot A's edge from its own closed trades on its Exness demo, in R (each its net over what
+    it would lose at its stop from its entry). Measured again when the kept one is older than
+    ``FRESH``."""
+    kept = _kept_a.get("robot_a")
+    if kept is not None and timedelta(0) <= now - kept[0] < FRESH:
+        return kept[1]
+    rows = await conn.execute(
+        select(
+            post_trade_reviews.c.realized_pnl,
+            trade_intents.c.quantity,
+            trade_intents.c.limit_price,
+            trade_intents.c.management_plan,
+        )
+        .select_from(post_trade_reviews)
+        .join(trade_intents, trade_intents.c.id == post_trade_reviews.c.intent_id)
+        .join(accounts, accounts.c.id == trade_intents.c.account_id)
+        .join(
+            trading_mandates,
+            trading_mandates.c.id.cast(Text) == trade_intents.c.details["mandate_id"].astext,
+        )
+        .where(
+            accounts.c.broker_adapter == ADAPTER_EXNESS_2,
+            trading_mandates.c.strategy_key == mandates.GOLD_TREND_BUY,
+            post_trade_reviews.c.realized_pnl.is_not(None),
+        )
     )
+    rs = [
+        r
+        for r in (
+            learning.result_in_r(
+                Decimal(str(x.realized_pnl)), x.quantity, x.limit_price, x.management_plan
+            )
+            for x in rows
+        )
+        if r is not None
+    ]
+    measured = of_results(rs)
+    _kept_a["robot_a"] = (now, measured)
+    return measured

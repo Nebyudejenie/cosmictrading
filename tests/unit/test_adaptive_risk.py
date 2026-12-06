@@ -225,35 +225,62 @@ def test_properties(
         assert c.quantity == 0
 
 
-def test_robot_a_at_10000_bets_a_quarter_of_its_many_outcome_kelly_in_calm_markets() -> None:
-    """S138 (Reply #1 of 2026-12-06): Robot A's learning run. Its 284 tested BUY results of
-    2025-2026, moved to the calm regime's lower bound (+0.105 R), give a Kelly of 5.36 %: a
-    quarter is 1.34 %, 16 ounces at an 8.00 stop. Elsewhere its edge is unproven: the probe."""
-    from cosmic.gold import edge, trend_sim
-    from cosmic.trading import adaptive_risk
+def _robot_a_at_10000(distance: str, measured: object) -> RiskChoice:
+    from cosmic.gold import edge
 
-    buy = trend_sim.SIDES["BUY"]
-    assert sum(n for _, n in buy.outcomes) == 284
+    assert isinstance(measured, edge.Measured)
+    d = D(distance)
+    return choose(
+        kind=Kind.DEMO,
+        equity=D(10_000),
+        entry=D(4200),
+        stop=D(4200) - d,
+        take_profit=D(4200) + 2 * d,
+        cost_per_unit=D("0.30"),
+        step=OZ,
+        minimum=OZ,
+        open_risk=D(0),
+        edge=measured.stats,
+        outcomes=measured.outcomes or None,
+        min_trades=edge.ROBOT_A_MIN_TRADES,
+    )
 
-    def at(distance: str) -> adaptive_risk.RiskChoice:
-        d = D(distance)
-        return adaptive_risk.choose(
-            kind=adaptive_risk.Kind.DEMO,
-            equity=D(10_000),
-            entry=D(4200),
-            stop=D(4200) - d,
-            take_profit=D(4200) + 2 * d,
-            cost_per_unit=D("0.30"),
-            step=D(1),
-            minimum=D(1),
-            open_risk=D(0),
-            edge=edge.robot_a("BUY", d),
-            outcomes=buy.outcomes,
-        )
 
-    calm = at("8")
-    assert calm.branch is adaptive_risk.Branch.EDGE and calm.quantity == 16
-    assert calm.kelly is not None and D("0.053") < calm.kelly < D("0.054")
-    assert "Kelly on its 284 tested results moved to the LCB" in calm.reason
-    normal = at("12")
-    assert normal.branch is adaptive_risk.Branch.PROBE and normal.quantity == 4
+def test_robot_a_trades_the_probe_everywhere_until_100_demo_trades_prove_an_edge() -> None:
+    """The owner's rule of 2026-12-06: the lab's trend trial failed its pre-registration, so its
+    tested record is not evidence. Robot A's edge is its own demo trades in R, counted only from
+    100 of them with a lower bound above 0 (or a reviewed Run 10 result)."""
+    from cosmic.gold import edge
+
+    nothing = edge.of_results([])
+    assert nothing.stats is None and nothing.outcomes == ()
+    calm = _robot_a_at_10000("8", nothing)  # a calm-market BUY: the probe too
+    assert calm.branch is Branch.PROBE and calm.quantity == 6  # 50 USD / 8.30 an ounce
+    assert calm.reason.startswith("unproven: no measured edge; probe size 0.5")
+    assert _robot_a_at_10000("12", nothing).quantity == 4  # 50 / 12.30
+
+    good_99 = edge.of_results([D(2)] * 45 + [D(-1)] * 54)
+    assert good_99.stats is not None and good_99.stats.lcb95 > 0
+    c = _robot_a_at_10000("8", good_99)
+    assert c.branch is Branch.PROBE and c.quantity == 6
+    assert "fewer than the 100 trades it needs" in c.reason
+
+    good_100 = edge.of_results([D(2)] * 45 + [D(-1)] * 55)
+    assert good_100.stats == EdgeStats(100, D("0.35"), D("0.1033"))
+    assert good_100.outcomes == ((D(-1), 55), (D(2), 45))
+    c = _robot_a_at_10000("8", good_100)
+    assert c.branch is Branch.EDGE and 6 < c.quantity <= D(500) / D("8.30")
+    assert "Kelly on its 100 measured results moved to the LCB" in c.reason
+
+    poor_100 = edge.of_results([D(2)] * 40 + [D(-1)] * 60)  # +0.2 R, its lower bound below 0
+    assert poor_100.stats is not None and poor_100.stats.lcb95 < 0
+    assert _robot_a_at_10000("8", poor_100).branch is Branch.PROBE
+
+
+def test_robot_a_s_results_are_binned_to_a_twentieth_of_r() -> None:
+    from cosmic.gold import edge
+
+    m = edge.of_results([D("0.512"), D("0.49"), D("-1.03"), D("1.976")])
+    assert m.outcomes == ((D("-1.05"), 1), (D("0.5"), 2), (D("2"), 1))
+    one = edge.of_results([D("-1")])
+    assert one.stats is not None and one.stats.n == 1 and one.stats.lcb95 < one.stats.mean_r

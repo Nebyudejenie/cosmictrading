@@ -156,14 +156,17 @@ def choose(
     governor: Decimal = ONE,
     lower: KindConstants | None = None,
     outcomes: Sequence[tuple[Decimal, int]] | None = None,
+    min_trades: int = MIN_TRADES,
 ) -> RiskChoice:
     """The trade's size and why, for a robot whose equity (the smaller of its balance and its
     equity) is ``equity``. ``cost_per_unit`` is everything a unit loses besides the stop's
     distance (spread, slippage allowance, fees both ways); ``step`` and ``minimum`` are the
     broker's volume step and smallest trade in the same units; ``open_risk`` is what the
-    robot's open trades lose at their stops. ``outcomes``: the robot's tested results in R after
+    robot's open trades lose at their stops. ``outcomes``: the robot's measured results in R after
     costs, as (R, how many), when they end in many sizes (Robot A's timed exits): its Kelly is
-    then ``kelly_outcomes`` on them moved to the edge's lower bound (Reply #1 of 2026-12-06)."""
+    then ``kelly_outcomes`` on them moved to the edge's lower bound (Reply #1 of 2026-12-06).
+    ``min_trades``: the measured trades an edge needs before it counts (never fewer than
+    ``MIN_TRADES``; Robot A's: 100, the owner's rule of 2026-12-06)."""
     k = constants(kind, lower)
     distance = abs(entry - stop)
     reward = abs(take_profit - entry)
@@ -191,9 +194,11 @@ def choose(
     b = reward / distance
     c = max(cost_per_unit, ZERO) / distance
     b_net = (b - c) / (ONE + c)
-    proven = edge is not None and edge.n >= MIN_TRADES and edge.lcb95 > 0
+    needed = max(min_trades, MIN_TRADES)
+    proven = edge is not None and edge.n >= needed and edge.lcb95 > 0
     stats = (
         f"edge LCB {_r(edge.lcb95)} (n={edge.n}, mean {_r(edge.mean_r)})"
+        + (f", fewer than the {needed} trades it needs" if edge.n < needed else "")
         if edge is not None
         else "no measured edge"
     )
@@ -218,7 +223,7 @@ def choose(
             kelly = kelly_outcomes(outcomes, edge.lcb95)
             r_edge = QUARTER * max(kelly, ZERO)
             why = (
-                f"{stats}; Kelly on its {sum(n for _, n in outcomes)} tested results moved to "
+                f"{stats}; Kelly on its {sum(n for _, n in outcomes)} measured results moved to "
                 f"the LCB {_pct(kelly)}; quarter Kelly {_pct(r_edge)}"
             )
         else:

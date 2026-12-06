@@ -518,6 +518,9 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
     chosen: adaptive_risk.RiskChoice | None = None
     if sizing_mode is not flags.Mode.OFF:
         equity = await hfm_demo.balance_base(conn, account, now)
+        # its edge is its own demo record in R (the owner's rule of 2026-12-06): the probe size
+        # until 100 of its trades have a lower bound above 0, or a reviewed Run 10 result
+        measured = await edge.robot_a(conn, now)
         chosen = adaptive_risk.choose(
             kind=adaptive_risk.kind_of(account.kind),
             equity=equity if equity is not None else (m.capital or ZERO),
@@ -528,8 +531,9 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
             step=step,
             minimum=step,
             open_risk=ZERO,  # it opens only with nothing of its own open (one at a time)
-            edge=edge.robot_a(side, found.distance),
-            outcomes=trend_sim.SIDES[side].outcomes,
+            edge=measured.stats,
+            outcomes=measured.outcomes or None,
+            min_trades=edge.ROBOT_A_MIN_TRADES,
         )
         if sizing_mode is flags.Mode.ENFORCE:
             if chosen.refused:

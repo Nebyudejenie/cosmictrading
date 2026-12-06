@@ -65,10 +65,11 @@ class Robot:
     key: str  # its mandate's strategy
     name: str
     adapter: str  # its own Exness demo
+    min_trades: int = adaptive_risk.MIN_TRADES  # the measured trades its edge needs to count
 
 
 ROBOTS = (
-    Robot("gold_trend_buy", "Robot A", ADAPTER_EXNESS_2),
+    Robot("gold_trend_buy", "Robot A", ADAPTER_EXNESS_2, edge.ROBOT_A_MIN_TRADES),
     Robot("gold_m1", "Robot B", ADAPTER_EXNESS_1),
 )
 
@@ -215,6 +216,7 @@ def run(robot: Robot, trades: Iterable[DemoTrade], edge_of: EdgeOf) -> Book:
             open_risk=held,
             edge=edge_of(t),
             lower=FIRST_LIMITS,
+            min_trades=robot.min_trades,
         )
         real_today = (
             f"a real account would not take it today: {real.reason}"
@@ -336,9 +338,10 @@ async def demo_trades(conn: AsyncConnection, robot: Robot) -> list[DemoTrade]:
 async def books(conn: AsyncConnection, now: datetime) -> list[Book]:
     """Both robots' SIMULATED 100 USD Cent books, Robot A first."""
     b_edge = await edge.robot_b(conn, now)
+    a_edge = (await edge.robot_a(conn, now)).stats
     edges: dict[str, EdgeOf] = {
         "gold_m1": lambda _t: b_edge,
-        "gold_trend_buy": lambda t: edge.robot_a(t.side, abs(t.entry - t.stop)),
+        "gold_trend_buy": lambda _t: a_edge,
     }
     return [run(r, await demo_trades(conn, r), edges[r.key]) for r in ROBOTS]
 

@@ -3621,11 +3621,12 @@ The owner asked to trade their real account from the dashboard now. That stays l
   - **`trading/governor.py`:** v3 §4's ladders and breakers, pure. Used by the Cent book only.
   - **Robot A's learning run:**
     - one START with the owner's code accepts the broker's balance, gives Robot A all of it, sets its demo's size limits (100,000 USD of gold, 50 × margin) and starts a run at 5 % / 6 % / 30 %;
-    - a learning run sizes itself (ENFORCE), within its mandate and 100,000 USD of gold;
+    - a learning run sizes itself (ENFORCE), within its mandate and 100,000 USD of gold: its probe, 0.5 % a trade, for every trade (calm-market BUY included) until 100 of its own Exness demo trades in R have a one-sided 95 % lower bound above 0 (`gold/edge.robot_a`, `choose(min_trades=100)`), or a reviewed Run 10 result (the owner's rule of 2026-12-06: the lab's trend trial failed its pre-registration, t 2.12 and random-entry p 0.115, and 2026 lost 0.110 R a trade, so its tested record is not evidence for its size);
     - its 100 USD run stays at 1 ounce (SHADOW) until then;
     - results in R on its card and its Telegram messages.
   - **`adaptive_risk`:**
-    - `kelly_outcomes`, used by `choose(outcomes=…)`;
+    - `kelly_outcomes`, used by `choose(outcomes=…)` (Robot A's own demo results in R, to 0.05 R, once they count);
+    - `choose(min_trades=…)`: the measured trades an edge needs (never fewer than 30; Robot A's 100);
     - `steps`, shared.
   - **`tests/oracles/`:** the reviewer's oracle, byte for byte, run by pytest (numpy as a dev dependency).
   - **Corrected:**

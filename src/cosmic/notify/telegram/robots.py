@@ -228,14 +228,22 @@ def _outcome(d: Any) -> str:
     return last.removeprefix("WAIT — ").removeprefix("NO TRADE — ")[:220]
 
 
-def _edge_words(e: Any) -> str:
-    """Its edge in plain words (S137): proven, or the probe size until it is."""
+def _edge_words(
+    e: Any,
+    *,
+    needed: int = 30,
+    probe: str = "its broker's smallest trade",
+    what: str = "setups",
+) -> str:
+    """Its edge in plain words (S137): proven, or the probe size until it is. ``needed``: the
+    measured trades its edge needs to count (Robot A's: 100, the owner's rule of 2026-12-06)."""
     if e is None:
-        return "No measured edge yet: it trades its probe size (its broker's smallest trade)"
-    said = f"Edge {e.mean_r:+.2f} R a trade (at worst {e.lcb95:+.2f} R, {e.n:,} setups measured)"
-    if e.n >= 30 and e.lcb95 > 0:
+        return f"No measured edge yet: it trades its probe size ({probe})"
+    said = f"Edge {e.mean_r:+.2f} R a trade (at worst {e.lcb95:+.2f} R, {e.n:,} {what} measured)"
+    if e.n >= needed and e.lcb95 > 0:
         return f"{said}: proven, so it bets a quarter of what the edge allows"
-    return f"{said}: not proven, so it trades its probe size (its broker's smallest trade)"
+    short = f", fewer than the {needed} it needs" if e.n < needed else ""
+    return f"{said}: not proven{short}, so it trades its probe size ({probe})"
 
 
 async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -> str:
@@ -272,11 +280,14 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
         m.strategy_key == mandates.GOLD_TREND_BUY
         and trend_test.is_learning(m)
         and (flags.adaptive_risk(m.strategy_key) is flags.Mode.ENFORCE)
-    ):  # S138: its learning run sizes itself from its measured edge, by the market's regime
-        lines.append(
-            "Its size: its own, from its measured edge in markets like the one at each signal "
-            "(learning run; its results counted in R)"
+    ):  # S138: its learning run, the probe size until its own demo trades prove an edge
+        measured = _edge_words(
+            (await edge.robot_a(conn, now)).stats,
+            needed=edge.ROBOT_A_MIN_TRADES,
+            probe="0.5 % of its money",
+            what="of its demo trades",
         )
+        lines.append(f"Its size: its own (learning run; results in R). {measured}")
         lines.append(f"Never more than {usd(m.max_loss_per_trade)} USD a trade")
     elif hfm_demo.of_balance(m):
         base = await hfm_demo.balance_base(conn, account, now)

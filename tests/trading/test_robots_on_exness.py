@@ -586,7 +586,8 @@ async def test_robot_a_s_learning_run_on_its_10000_usd_demo_sizes_itself_with_th
     Personal Area (the books still hold 100: the check blocks new trades), then presses START on
     the gold page with their code: Exness's balance is accepted, all of it is Robot A's, its run
     of 10,000 replaces the 100 USD one, its demo alone gets its own size limits, and its trades
-    are its own size from its measured edge (AdaptiveRisk ENFORCE), within 5 % a trade."""
+    are its own size (AdaptiveRisk ENFORCE): its probe, 0.5 % a trade, until 100 of its own demo
+    trades show an edge (the owner's rule of 2026-12-06)."""
     h, emus, adapters, w = await _exness_world(settings, db)
     t1, t2 = emus[BRIDGE_EXNESS_1], emus[BRIDGE_EXNESS_2]
     spec = robot_setup.ROBOT_A
@@ -629,7 +630,7 @@ async def test_robot_a_s_learning_run_on_its_10000_usd_demo_sizes_itself_with_th
         robot_b = policy.for_account(robot_setup.ROBOT_B.alias, "SANDBOX")
         assert robot_b.max_order_notional == D(PRODUCTION_V8["max_order_notional"])  # untouched
         assert (await h.env.svc.reconciler.reconcile(account_id, trigger="test")).passed
-        # A BUY signal: its own size from its measured edge, never more than 5 % a trade
+        # A BUY signal: no demo trade of its own measured yet, so its probe size, 0.5 %
         await w.candles("1h", RISING_HOURS, 3.0)
         await w.candles("15m", TURN_UP, 3.0)
         await _later(h, emus, 1)
@@ -653,13 +654,18 @@ async def test_robot_a_s_learning_run_on_its_10000_usd_demo_sizes_itself_with_th
                 )
             )
         sized = intent.details["adaptive_risk"]
-        assert sized["mode"] == "ENFORCE" and sized["branch"] in ("PROBE", "EDGE", "CEILING")
+        assert (sized["mode"], sized["branch"]) == ("ENFORCE", "PROBE")
+        assert sized["reason"].startswith("unproven: no measured edge; probe size 0.50 %")
         assert D(sized["quantity"]) == intent.quantity > 1  # more than its 100 USD run's 1 oz
         assert pos.volume == intent.quantity / 100  # lots of 100 ounces
-        assert D(0) < D(sized["risk_pct"]) <= D(5)
+        assert D(0) < D(sized["risk_pct"]) <= D("0.5")
         # Option A beside it: the robots' trades on a SIMULATED 100 USD Cent book
         async with db.connect() as conn:
             robots_now = await telegram_robots.card(conn, h.env.clock.now())
+        assert (
+            "Its size: its own (learning run; results in R). No measured edge yet: it trades its "
+            "probe size (0.5 % of its money)"
+        ) in robots_now
         assert "Your 100 USD real account, SIMULATED" in robots_now
         assert "Robot A: 100" in robots_now and "SIMULATED 100 USD Cent book" in robots_now
         async with client_for(app) as c:

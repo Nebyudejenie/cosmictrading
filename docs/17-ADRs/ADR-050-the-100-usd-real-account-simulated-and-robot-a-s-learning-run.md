@@ -10,6 +10,7 @@
     - Robot A sizes itself (AdaptiveRisk ENFORCE) at 10,000;
     - its Kelly comes from its many outcomes (target, stop, timed exits), moved so their mean is the edge's lower bound;
     - the reviewer's oracle (`reference_risk_math.py`) runs in CI.
+  - The owner's rule, later on 2026-12-06: the lab's trend trial failed its pre-registration (t 2.12, random-entry p 0.115) and 2026 lost 0.110 R a trade, so the 2025-2026 test's lower bound of +0.105 R is not trusted evidence. Until Run 10 gives a verdict, Robot A uses the 0.5 % probe for every trade, calm-market BUY included; on a demo, R results are the same at any size, so no learning is lost. Raised only by a Run 10 result or 100+ demo trades with a 95 % lower bound above 0.
   - Found on 2026-12-06 (read-only): a demo balance changed in the broker's Personal Area blocks that robot. The books keep the old money, so every check fails on it (both demos from 12:10 UTC). The owner's existing "Accept the broker's balance" keeps the system's money when the broker holds more; the rest stays apart as the owner's.
 
 ## Decision
@@ -38,11 +39,12 @@
      - sets its demo's own size limits in the risk policy: 100,000 USD of gold an order, held and in all, on margin at up to 50 × its money;
      - replaces its run with a learning run: at most 5 % a trade (its ceiling), 6 % a day (v3's day breaker), a stop for good after 30 % lost (v3's demo breaker), one trade at a time.
    - **Sizing.** A learning run sizes itself (`flags`: Robot A ENFORCE).
+     - Its edge is its own closed Exness demo trades in R (`gold/edge.robot_a`: each net over what it would lose at its stop from its entry; n, the mean and a one-sided 95 % lower bound by their own spread). It counts only from 100 of them (`choose(min_trades=100)`) with a lower bound above 0; until then every trade is the probe, 0.5 %. The lab's record is not used.
      - It is never more than its mandate's loss a trade or 100,000 USD of gold.
      - Costs include its 0.30 entry allowance.
      - Its 100 USD run keeps 1 ounce and records its own size beside it (SHADOW) until the owner presses START.
    - **Results in R.** Each closed trade's result in R (its net over what it would lose at its stop from its entry) is on its learning card and in its Telegram message.
-4. **`adaptive_risk.kelly_outcomes` and `choose(outcomes=…)`:** for a robot whose trades end in many sizes, the Kelly fraction maximises the mean of ln(1 + f·R) over its tested outcomes, moved so that their mean is the edge's lower bound, then quartered. Robot A's outcomes come from its record (`trend_sim.Side.outcomes`): the lab's Run 8, unchanged, on the years kept apart for testing (2025-01 to 2026-11), binned to 0.05 R. BUY: 284 trades, +0.159 R. SELL: 189 trades, +0.066 R.
+4. **`adaptive_risk.kelly_outcomes`, `choose(outcomes=…)` and `choose(min_trades=…)`:** for a robot whose trades end in many sizes, the Kelly fraction maximises the mean of ln(1 + f·R) over its measured outcomes, moved so that their mean is the edge's lower bound, then quartered. Robot A's outcomes are its own demo results in R, binned to 0.05 R, used only once its edge counts. `min_trades`: the measured trades an edge needs before it counts (never fewer than 30; Robot A's 100).
 5. **The reviewer's oracle in CI (`tests/oracles/`):**
    - kept byte for byte (its hash is checked) and excluded from ruff;
    - numpy, a development dependency only (the production image installs none).
@@ -56,11 +58,8 @@
 
 - The owner can see what their 100 USD real account would have done with each robot's trades, labelled SIMULATED, before any switch.
   - Today Robot B would not trade there at all (no proven edge).
-  - Robot A trades only where its record's lower bound is above zero.
-- **Robot A at 10,000:**
-  - 0.5 % a trade (2 to 6 ounces) where its record is unproven: SELL, and BUY in normal or volatile markets;
-  - in calm markets (BUY, a lower bound of +0.105 R): Kelly on its 284 tested results of 2025-2026 is 5.36 %, so a quarter is 1.34 % (16 ounces, about 133 USD, at an 8.00 stop);
-  - never 5 %, which 100,000 USD of gold stops first.
+  - Robot A would not trade there either until 100 of its own demo trades show a lower bound above zero.
+- **Robot A at 10,000:** 0.5 % a trade (about 50 USD: 2 to 6 ounces by its stop) on every trade, calm markets included, until Run 10 or 100 of its own demo trades say otherwise; never 5 %, which 100,000 USD of gold stops first.
 - Robot B and its demo are untouched. A real account is never traded; no live order path is added.
 - **Not yet built (Directive v3):**
   - the governor in the robots (shadow, then enforce);
