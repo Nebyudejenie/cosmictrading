@@ -347,6 +347,8 @@ async def test_the_owner_starts_robot_a_on_its_demo_and_its_simulation_stops(
             r = await c.post("/gold/testsim/start", data={"csrf_token": csrf_from(page)})
             assert r.status_code == 303
             assert await open_second(h, second) is not None  # type: ignore[arg-type]
+            # its demo at 100 USD at HFM, as then (S138: from 1,000 USD START is a learning run)
+            emu2.balance = D(100)
             await next_report(emu2)
             page = (await c.get("/gold/sim")).text
             assert "START Robot A on its HFM demo" in page and "Your choice of 20 Nov" in page

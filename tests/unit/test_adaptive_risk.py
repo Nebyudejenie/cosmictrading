@@ -223,3 +223,37 @@ def test_properties(
     assert smaller.quantity <= c.quantity
     if c.refused:
         assert c.quantity == 0
+
+
+def test_robot_a_at_10000_bets_a_quarter_of_its_many_outcome_kelly_in_calm_markets() -> None:
+    """S138 (Reply #1 of 2026-12-06): Robot A's learning run. Its 284 tested BUY results of
+    2025-2026, moved to the calm regime's lower bound (+0.105 R), give a Kelly of 5.36 %: a
+    quarter is 1.34 %, 16 ounces at an 8.00 stop. Elsewhere its edge is unproven: the probe."""
+    from cosmic.gold import edge, trend_sim
+    from cosmic.trading import adaptive_risk
+
+    buy = trend_sim.SIDES["BUY"]
+    assert sum(n for _, n in buy.outcomes) == 284
+
+    def at(distance: str) -> adaptive_risk.RiskChoice:
+        d = D(distance)
+        return adaptive_risk.choose(
+            kind=adaptive_risk.Kind.DEMO,
+            equity=D(10_000),
+            entry=D(4200),
+            stop=D(4200) - d,
+            take_profit=D(4200) + 2 * d,
+            cost_per_unit=D("0.30"),
+            step=D(1),
+            minimum=D(1),
+            open_risk=D(0),
+            edge=edge.robot_a("BUY", d),
+            outcomes=buy.outcomes,
+        )
+
+    calm = at("8")
+    assert calm.branch is adaptive_risk.Branch.EDGE and calm.quantity == 16
+    assert calm.kelly is not None and D("0.053") < calm.kelly < D("0.054")
+    assert "Kelly on its 284 tested results moved to the LCB" in calm.reason
+    normal = at("12")
+    assert normal.branch is adaptive_risk.Branch.PROBE and normal.quantity == 4

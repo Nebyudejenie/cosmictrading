@@ -38,6 +38,7 @@ dev = [
   "pip-audit",
   "bandit",
   "pyyaml>=6.0.3",
+  "numpy>=2.5.5",
 ]
 
 [build-system]
@@ -51,6 +52,8 @@ packages = ["src/cosmic"]
 line-length = 100
 target-version = "py312"
 src = ["src", "tests"]
+# The reviewer's independent oracle, kept byte for byte as received (its test checks the hash)
+extend-exclude = ["tests/oracles/reference_risk_math.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S", "ASYNC", "C4", "SIM", "RUF", "DTZ", "PT"]

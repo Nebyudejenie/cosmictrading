@@ -33,7 +33,7 @@ from cosmic.gold import (
 )
 from cosmic.gold.home import of as home_of
 from cosmic.market import data as md
-from cosmic.trading import mandates
+from cosmic.trading import mandates, venue_balance
 from cosmic.trading.accounts import get_account
 from cosmic.trading.brokers.mt5_bridge import ADAPTER_2, BRIDGE_2
 from cosmic.trading.policy import active_policy
@@ -346,6 +346,15 @@ class TestTrader:
     setup: robot_setup.Setup | None = None  # its demo's setup by itself (S111)
     learning: learning.Card | None = None  # S124: its learning card on the demo
     broker: str = "HFM"  # S125: its own demo's broker
+    # S138: its demo's balance at the broker and the part the system manages; ``offer``: START
+    # may begin a learning run on all of it (the owner's decision of 2026-12-06)
+    money: Decimal | None = None
+    managed: Decimal | None = None
+    offer: bool = False
+
+    @property
+    def learning_run(self) -> bool:
+        return self.mandate is not None and trend_test.is_learning(self.mandate)
 
 
 async def test_trader(conn: AsyncConnection, now: datetime) -> TestTrader:
@@ -382,6 +391,16 @@ async def test_trader(conn: AsyncConnection, now: datetime) -> TestTrader:
         select(bridge_state.c.received_at).where(bridge_state.c.bridge == spec.bridge)
     )
     setup = await robot_setup.status(conn, now, spec)
+    money = managed = None
+    if account is not None:
+        money = await venue_balance.broker_balance(conn, account)
+        managed, _ = await venue_balance.amounts(conn, account)
+    offer = (
+        money is not None
+        and money >= trend_test.LEARNING_FROM
+        and (m is None or not trend_test.is_learning(m))
+        and not held
+    )
     b = spec.broker
     if account is None:
         status = (WAITING, f"Robot A's own {b} demo sets itself up: {setup.text}")
@@ -413,6 +432,9 @@ async def test_trader(conn: AsyncConnection, now: datetime) -> TestTrader:
         setup,
         await learning.card(conn, m) if m is not None and account is not None else None,
         spec.broker,
+        money,
+        managed,
+        offer,
     )
 
 

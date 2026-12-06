@@ -29,8 +29,9 @@ raise them (``constants``)."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, fields, replace
-from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, localcontext
 from enum import StrEnum
 from typing import Final
 
@@ -131,6 +132,14 @@ def _r(x: Decimal) -> str:
     return f"{x.quantize(Decimal('0.001'), ROUND_HALF_UP):+} R"
 
 
+def steps(budget: Decimal, per_unit: Decimal, step: Decimal) -> Decimal:
+    """The whole volume steps that lose at most ``budget`` at ``per_unit`` a unit: never rounded
+    up, 0 when nothing fits."""
+    if budget <= 0 or per_unit <= 0 or step <= 0:
+        return ZERO
+    return (budget / per_unit / step).to_integral_value(ROUND_DOWN) * step
+
+
 def choose(
     *,
     kind: Kind,
@@ -146,12 +155,15 @@ def choose(
     p_cal: Decimal | None = None,
     governor: Decimal = ONE,
     lower: KindConstants | None = None,
+    outcomes: Sequence[tuple[Decimal, int]] | None = None,
 ) -> RiskChoice:
     """The trade's size and why, for a robot whose equity (the smaller of its balance and its
     equity) is ``equity``. ``cost_per_unit`` is everything a unit loses besides the stop's
     distance (spread, slippage allowance, fees both ways); ``step`` and ``minimum`` are the
     broker's volume step and smallest trade in the same units; ``open_risk`` is what the
-    robot's open trades lose at their stops."""
+    robot's open trades lose at their stops. ``outcomes``: the robot's tested results in R after
+    costs, as (R, how many), when they end in many sizes (Robot A's timed exits): its Kelly is
+    then ``kelly_outcomes`` on them moved to the edge's lower bound (Reply #1 of 2026-12-06)."""
     k = constants(kind, lower)
     distance = abs(entry - stop)
     reward = abs(take_profit - entry)
@@ -202,16 +214,29 @@ def choose(
             )
     else:
         assert edge is not None
-        if b_net <= 0:
-            return out(
-                Branch.REJ_NO_EDGE, ZERO, ZERO, None, None, f"{stats}; the costs eat the reward"
+        if outcomes:
+            kelly = kelly_outcomes(outcomes, edge.lcb95)
+            r_edge = QUARTER * max(kelly, ZERO)
+            why = (
+                f"{stats}; Kelly on its {sum(n for _, n in outcomes)} tested results moved to "
+                f"the LCB {_pct(kelly)}; quarter Kelly {_pct(r_edge)}"
             )
-        p = p_cal if p_cal is not None else (ONE + edge.lcb95) / (ONE + b_net)
-        p = min(max(p, ZERO), ONE)
-        kelly = p - (ONE - p) / b_net
-        r_edge = QUARTER * max(kelly, ZERO)
-        source = "calibrated" if p_cal is not None else "implied by the LCB"
-        why = f"{stats}; p {_pct(p)} ({source}); quarter Kelly {_pct(r_edge)}"
+        else:
+            if b_net <= 0:
+                return out(
+                    Branch.REJ_NO_EDGE,
+                    ZERO,
+                    ZERO,
+                    None,
+                    None,
+                    f"{stats}; the costs eat the reward",
+                )
+            p = p_cal if p_cal is not None else (ONE + edge.lcb95) / (ONE + b_net)
+            p = min(max(p, ZERO), ONE)
+            kelly = p - (ONE - p) / b_net
+            r_edge = QUARTER * max(kelly, ZERO)
+            source = "calibrated" if p_cal is not None else "implied by the LCB"
+            why = f"{stats}; p {_pct(p)} ({source}); quarter Kelly {_pct(r_edge)}"
         if r_edge <= 0:
             return out(Branch.REJ_NO_EDGE, ZERO, ZERO, p, kelly, f"{why}: Kelly says no bet")
         branch = Branch.CEILING if r_edge > k.ceiling else Branch.EDGE
@@ -231,7 +256,7 @@ def choose(
             f"{why}; open trades already risk the heat {_pct(k.heat)}",
         )
     budget = min(equity * target, room)
-    qty = (budget / per_unit / step).to_integral_value(ROUND_DOWN) * step
+    qty = steps(budget, per_unit, step)
     if qty >= minimum:
         return out(branch, qty, target, p, kelly, f"{why} → risk {_pct(target)}")
     smallest = minimum * per_unit
@@ -254,3 +279,43 @@ def choose(
         f"{why}; the smallest trade would risk {_pct(smallest / equity)}, over "
         f"{_pct(k.probe_max) if k.probe_max > 0 else 'the budget'}",
     )
+
+
+def kelly_outcomes(
+    outcomes: Sequence[tuple[Decimal, int]], target_mean: Decimal | None = None
+) -> Decimal:
+    """Full Kelly for trades that end in many sizes of result (Robot A: its target, its stop and
+    its 24-hour exits; the owner and the reviewer, Reply #1 of 2026-12-06): the fraction ``f``
+    that maximises the mean of ln(1 + f x R) over the robot's own out-of-sample outcomes, given
+    as (R, how many times). With ``target_mean`` (the edge's lower bound) every R is first moved
+    down by the same amount so that their mean is that bound, so the bet is sized on the cautious
+    edge. 0 when that mean is not above 0; 1 when no outcome loses.
+
+    The mean of R / (1 + f x R) falls as ``f`` rises, from the mean of R at 0 towards minus
+    infinity just below 1 / (the worst loss), so the maximum is found by halving that interval
+    (Decimal, 50 digits): for two outcomes it is p - (1 - p) / b' to well within 1e-9."""
+    with localcontext() as ctx:
+        ctx.prec = 50
+        n = sum(k for _, k in outcomes)
+        if n <= 0:
+            return ZERO
+        mean = sum((r * k for r, k in outcomes), ZERO) / n
+        shift = mean - target_mean if target_mean is not None else ZERO
+        rs = [(r - shift, k) for r, k in outcomes if k > 0]
+        if sum((r * k for r, k in rs), ZERO) / n <= 0:
+            return ZERO
+        worst = min(r for r, _ in rs)
+        if worst >= 0:
+            return ONE
+        lo, hi = ZERO, ONE / -worst
+
+        def slope(f: Decimal) -> Decimal:
+            return sum((k * r / (ONE + f * r) for r, k in rs), ZERO) / n
+
+        for _ in range(200):
+            mid = (lo + hi) / 2
+            if slope(mid) > 0:
+                lo = mid
+            else:
+                hi = mid
+        return +((lo + hi) / 2)

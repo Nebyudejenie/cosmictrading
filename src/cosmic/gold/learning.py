@@ -104,6 +104,13 @@ class Card:
     filled: int = 0
     expired: int = 0
     rejected: int = 0
+    # S138 (the owner's decision of 2026-12-06: Robot A's learning run counted in R): its trades'
+    # results in R, each its net over what it would lose at its stop; None when one is unknown
+    r_net: Decimal | None = None
+
+    @property
+    def in_r(self) -> str:
+        return f" ({self.r_net:+.2f} R)" if self.r_net is not None and self.trades else ""
 
     @property
     def even(self) -> int:
@@ -151,13 +158,13 @@ class Card:
         return (
             f"{self.record.robot}: {self.trades} demo trade(s): won {self.won} "
             f"({pct(self.win_rate)}), lost {self.lost} ({pct(self.loss_rate)}), net "
-            f"{self.net:+,.2f} USD; its win rate is between {pct(low)} and {pct(high)} (95 %); "
-            f"chance of winning now {pct(self.chance)}, learned from its {start}; break-even "
-            f"{pct(self.record.break_even)}{orders_line} [{self.label}]"
+            f"{self.net:+,.2f} USD{self.in_r}; its win rate is between {pct(low)} and "
+            f"{pct(high)} (95 %); chance of winning now {pct(self.chance)}, learned from its "
+            f"{start}; break-even {pct(self.record.break_even)}{orders_line} [{self.label}]"
         )
 
 
-def closed_message(card: Card, code: str | None, net: Decimal) -> str:
+def closed_message(card: Card, code: str | None, net: Decimal, r: Decimal | None = None) -> str:
     """A closed learning trade told to the owner with the card after it (S136: short lines, the
     owner's Telegram; the page keeps ``line``)."""
     word = "WON" if net > 0 else "LOST" if net < 0 else "EVEN"
@@ -171,26 +178,41 @@ def closed_message(card: Card, code: str | None, net: Decimal) -> str:
         else ""
     )
     return (
-        f"{mark} {card.record.robot} · trade {code or ''} closed: {word} {net:+,.2f} USD "
-        f"(learning mode, demo)\n"
+        f"{mark} {card.record.robot} · trade {code or ''} closed: {word} {net:+,.2f} USD"
+        f"{f' ({r:+.2f} R)' if r is not None else ''} (learning mode, demo)\n"
         f"Its record: {card.trades} trade(s) · won {card.won}{rates} · lost {card.lost}{lost} · "
-        f"net {card.net:+,.2f} USD\n"
+        f"net {card.net:+,.2f} USD{card.in_r}\n"
         f"Chance of a win now {pct(card.chance)} (tested {pct(card.record.p_win)}; break-even "
         f"{pct(card.record.break_even)}) · {card.label}{orders_line}"
     )
 
 
+def _in_r(net: Decimal, qty: object, entry: object, plan: object) -> Decimal | None:
+    """A trade's result in R: its net over what it would lose at its stop (``qty`` x the stop's
+    distance from its entry); None when that is unknown."""
+    stop = (
+        ((plan or {}).get("stop_loss") or {}).get("stop_price") if isinstance(plan, dict) else None
+    )
+    if qty is None or entry is None or stop is None:
+        return None
+    risk = Decimal(str(qty)) * abs(Decimal(str(entry)) - Decimal(str(stop)))
+    return (net / risk).quantize(Decimal("0.01"), ROUND_HALF_UP) if risk > 0 else None
+
+
 async def _closed(
     conn: AsyncConnection, m: mandates.Mandate
-) -> list[tuple[object, Decimal, datetime, str | None]]:
+) -> list[tuple[object, Decimal, datetime, str | None, Decimal | None]]:
     """This robot's closed learning trades (each opened in learning mode says so on its
-    intent): (review, net, when, trade code)."""
+    intent): (review, net, when, trade code, its result in R)."""
     rows = await conn.execute(
         select(
             post_trade_reviews.c.id,
             post_trade_reviews.c.realized_pnl,
             post_trade_reviews.c.created_at,
             trade_intents.c.trade_code,
+            trade_intents.c.quantity,
+            trade_intents.c.limit_price,
+            trade_intents.c.management_plan,
         )
         .select_from(post_trade_reviews)
         .join(trade_intents, trade_intents.c.id == post_trade_reviews.c.intent_id)
@@ -202,16 +224,30 @@ async def _closed(
         )
         .order_by(post_trade_reviews.c.created_at)
     )
-    return [(r.id, Decimal(str(r.realized_pnl)), r.created_at, r.trade_code) for r in rows]
+    out = []
+    for r in rows:
+        net = Decimal(str(r.realized_pnl))
+        out.append(
+            (
+                r.id,
+                net,
+                r.created_at,
+                r.trade_code,
+                _in_r(net, r.quantity, r.limit_price, r.management_plan),
+            )
+        )
+    return out
 
 
-def _card(record: Record, nets: list[Decimal]) -> Card:
+def _card(record: Record, nets: list[Decimal], rs: list[Decimal | None] | None = None) -> Card:
+    known = [x for x in rs or [] if x is not None]
     return Card(
         record,
         len(nets),
         sum(1 for n in nets if n > 0),
         sum(1 for n in nets if n < 0),
         sum(nets, ZERO),
+        r_net=sum(known, ZERO) if rs is not None and len(known) == len(nets) else None,
     )
 
 
@@ -238,7 +274,8 @@ async def card(conn: AsyncConnection, m: mandates.Mandate) -> Card | None:
     record = RECORDS.get(m.strategy_key or "")
     if record is None:
         return None
-    base = _card(record, [net for _, net, _, _ in await _closed(conn, m)])
+    closed = await _closed(conn, m)
+    base = _card(record, [c[1] for c in closed], [c[4] for c in closed])
     entries = await _entries(conn, m)
     sent = sum(n for status, n in entries.items() if status not in UNSENT)
     return replace(
@@ -257,14 +294,14 @@ async def tell_closed(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         return 0
     closed = await _closed(conn, m)
     told = 0
-    for i, (review, net, at, code) in enumerate(closed):
+    for i, (review, net, at, code, r) in enumerate(closed):
         if now - at > TOLD_WITHIN:
             continue
-        after = _card(record, [n for _, n, _, _ in closed[: i + 1]])
+        after = _card(record, [c[1] for c in closed[: i + 1]], [c[4] for c in closed[: i + 1]])
         told += await notify_owners(
             conn,
             kind="gold_sim",
-            payload={"text": closed_message(after, code, net)},
+            payload={"text": closed_message(after, code, net, r)},
             now=now,
             dedup_key=f"learning:{review}",
         )

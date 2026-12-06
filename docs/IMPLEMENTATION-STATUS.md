@@ -3599,3 +3599,39 @@ The owner asked to trade their real account from the dashboard now. That stays l
 - **Tests:**
   - `tests/unit/test_adaptive_risk.py` (9, including 400 Hypothesis cases);
   - `test_robot_b_sets_up_its_own_exness_demo_and_takes_a_setup_there_by_itself` (1 oz on the emulated Exness demo, the recorded choice, /robots).
+
+## S138 — The 100 USD real account simulated, and Robot A's learning run (2026-12-06)
+
+- **The request:**
+  - The owner's decisions of 2026-12-06:
+    - the real account starts with 100 USD;
+    - Robot A's demo at 10,000 USD for learning, in R;
+    - Option A: a SIMULATED 100 USD Cent book for both robots.
+  - Reply #1 of 2026-12-06, items 2, 5 and 8:
+    - Robot A ENFORCE at 10,000;
+    - multi-outcome Kelly;
+    - the reviewer's oracle in CI.
+- **Found (read-only probe, 2026-12-06 12:25 UTC):** both robots' demo balances were changed at Exness between 12:05 and 12:10 UTC (Robot B 98.11 → 101.00, Robot A 100.00 → 102.00). Every check of both accounts since has failed on the balance, so new trades are blocked until the owner accepts the broker's balance on the home page (existing since S99).
+- **The change (ADR-050):**
+  - **`gold/cent_book.py`:** each robot's filled Exness demo trades replayed in time order on a SIMULATED 100 USD Cent book.
+    - Size: 1 % for the first 100 trades, 2 % after, times the governor, within the real 3 % heat, in 0.01-ounce steps.
+    - Result: the demo's own result per ounce.
+    - Beside each trade, AdaptiveRisk's real verdict today.
+    - Computed when shown and never stored; on the gold page and in /robots.
+  - **`trading/governor.py`:** v3 §4's ladders and breakers, pure. Used by the Cent book only.
+  - **Robot A's learning run:**
+    - one START with the owner's code accepts the broker's balance, gives Robot A all of it, sets its demo's size limits (100,000 USD of gold, 50 × margin) and starts a run at 5 % / 6 % / 30 %;
+    - a learning run sizes itself (ENFORCE), within its mandate and 100,000 USD of gold;
+    - its 100 USD run stays at 1 ounce (SHADOW) until then;
+    - results in R on its card and its Telegram messages.
+  - **`adaptive_risk`:**
+    - `kelly_outcomes`, used by `choose(outcomes=…)`;
+    - `steps`, shared.
+  - **`tests/oracles/`:** the reviewer's oracle, byte for byte, run by pytest (numpy as a dev dependency).
+  - **Corrected:**
+    - the gold page's "about 4 ounces" for Robot B (1 ounce since S137);
+    - the home page's balance alert says the demo's broker.
+- **Unchanged:**
+  - Robot B and its demo;
+  - every real account, with no order path to one;
+  - the risk policy's own limits (only Robot A's demo gets its own, with the owner's code).

@@ -59,8 +59,8 @@ async def test_the_owner_accepts_hfms_new_balance_and_the_books_follow_it(
         async with client_for(app) as c:
             await full_login(c, h.env.owner, h.env.clock)
             home = (await c.get("/")).text
-            assert "Your HFM demo's balance changed outside the system" in home
-            assert "Accept HFM's balance (100.00 USD)" in home
+            assert "Your HFM demo's balance changed outside the system</strong> (hfm-demo)" in home
+            assert "Accept HFM's balance (100.00 USD, hfm-demo)" in home
             assert "at most 50 × the account" in home
             r2 = await c.post(
                 "/gold/hfm/accept-balance",
@@ -153,3 +153,53 @@ async def test_nothing_is_accepted_while_a_trade_is_open_or_for_another_reason(
                     actor=principal_for(h.env.owner, h.env.clock).actor,
                     now=h.env.clock.now(),
                 )
+
+
+async def test_the_owner_gives_a_robot_all_of_its_demos_money_only_once_the_books_hold_it(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """S138 (the owner's decision of 2026-12-06: Robot A's demo at 10,000 for learning): with
+    more at the broker than the system manages, the rest is kept apart as the owner's; the
+    owner may then give it all to the system. Never before the books hold the broker's
+    balance, never with nothing to give, and R08's best counts from there."""
+    emu = MT5Emulator()  # 100,000 at the broker; the system manages 20,000 of it
+    h = await build(settings, db, emu)
+    actor = principal_for(h.env.owner, h.env.clock).actor
+    async with bridge_running(db, h.env.clock, emu, tmp_path):
+        await open_account(h)
+        await _no_hfm_fee(h)
+        emu.balance = D(150_000)  # the owner sets the demo's balance higher
+        await next_report(emu)
+        assert not (await h.env.svc.reconciler.reconcile(h.env.account_id, trigger="test")).passed
+        async with db.transaction() as conn:
+            account = await get_account(conn, account_id=h.env.account_id)
+            assert await venue_balance.amounts(conn, account) == (D(20_000), D(80_000))
+            assert await venue_balance.broker_balance(conn, account) == D(150_000)
+            with pytest.raises(ConflictError, match="accept the broker's balance first"):
+                await venue_balance.manage_all(
+                    conn, account, actor=actor, now=h.env.clock.now(), why="test"
+                )
+        async with db.transaction() as conn:
+            accepted = await venue_balance.accept(conn, account, actor=actor, now=h.env.clock.now())
+            assert (accepted.managed_after, accepted.outside_after) == (D(20_000), D(130_000))
+        h.env.clock.advance(seconds=1)
+        async with db.transaction() as conn:
+            managed = await venue_balance.manage_all(
+                conn, account, actor=actor, now=h.env.clock.now(), why="test"
+            )
+            assert managed == D(150_000)
+            assert await venue_balance.amounts(conn, account) == (D(150_000), D(0))
+            # nothing more to give: the same answer, nothing booked
+            again = await venue_balance.manage_all(
+                conn, account, actor=actor, now=h.env.clock.now(), why="test"
+            )
+            assert again == D(150_000)
+            audit = await conn.scalar(
+                select(audit_events.c.payload).where(
+                    audit_events.c.action == "account.venue_balance_managed"
+                )
+            )
+            restarted = await money_restarted_at(conn, account.id)
+        assert D(audit["managed_after"]) == D(150_000) and audit["why"] == "test"
+        assert restarted == h.env.clock.now()  # R08's best counts from here
+        assert (await h.env.svc.reconciler.reconcile(h.env.account_id, trigger="test")).passed

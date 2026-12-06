@@ -17,11 +17,13 @@ class Mode(StrEnum):
 
 # capital.adaptive_risk (v3 §3), by mandate rule. S137: Robot B (gold_m1) sizes itself (the
 # owner's decision 1 of v3 §11: its fixed 10 % replaced; with no measured edge that is the probe
-# size). Robot A (gold_trend_buy) in SHADOW: at 100 USD its smallest trade is over every ceiling
-# (Day-0 report), so ENFORCE would stop it; that waits for the owner's answer on its demo amount.
+# size). S138: Robot A (gold_trend_buy) too, on its learning run (the owner's decision of
+# 2026-12-06: its demo at 10,000 USD for learning, its results in R): ``trend_test.LEARNING_FROM``.
+# Its 100 USD run of 2026-11-20 stays in SHADOW (1 ounce) until the owner's new START: at 100 USD
+# its smallest trade is over every ceiling, so ENFORCE would stop it.
 ADAPTIVE_RISK: Final[dict[str, Mode]] = {
     "gold_m1": Mode.ENFORCE,
-    "gold_trend_buy": Mode.SHADOW,
+    "gold_trend_buy": Mode.ENFORCE,
 }
 
 

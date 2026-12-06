@@ -100,6 +100,9 @@ class Side:
     worst_drawdown_r: Decimal
     worst_streak: int
     evidence: str
+    # S138: its trades' results in R after costs on the years kept apart for testing (2025-01 to
+    # 2026-11), as (R to 0.05, how many): AdaptiveRisk's Kelly on them (Reply #1 of 2026-12-06)
+    outcomes: tuple[tuple[Decimal, int], ...] = ()
 
     def regime(self, distance: Decimal) -> Record:
         """Its record in markets as volatile as this one (by its stop distance now)."""
@@ -152,6 +155,37 @@ BUY_SIDE = Side(
         "54.6 %, the rest closed after 24 hours; +0.177 R a trade after HFM's spread and swap "
         "(t 2.41)"
     ),
+    # S138: its 284 trades of 2025-01 to 2026-11 (kept apart for testing), +0.159 R a trade:
+    # the lab's outcomes138.py from Run 8 unchanged (spread 0.35), to 0.05 R
+    outcomes=(
+        (D_("-2.05"), 1),
+        (D_("-1.25"), 1),
+        (D_("-1.2"), 2),
+        (D_("-1.15"), 2),
+        (D_("-1.1"), 6),
+        (D_("-1.05"), 19),
+        (D_("-1"), 131),
+        (D_("-0.9"), 1),
+        (D_("-0.65"), 1),
+        (D_("-0.3"), 1),
+        (D_("-0.2"), 1),
+        (D_("-0.1"), 2),
+        (D_("0.15"), 1),
+        (D_("0.2"), 1),
+        (D_("0.3"), 1),
+        (D_("0.4"), 2),
+        (D_("0.7"), 1),
+        (D_("0.75"), 1),
+        (D_("0.8"), 2),
+        (D_("1.05"), 2),
+        (D_("1.2"), 1),
+        (D_("1.7"), 1),
+        (D_("1.75"), 3),
+        (D_("1.85"), 3),
+        (D_("1.9"), 8),
+        (D_("1.95"), 15),
+        (D_("2"), 74),
+    ),
 )
 # The mirror (S106; the owner's choice of 2026-11-18, "Add the SELL side"): about break-even.
 SELL_SIDE = Side(
@@ -179,6 +213,22 @@ SELL_SIDE = Side(
         "the SELL side's 224 trades on HFM's gold, 2022-11 to 2026-11 (the lab's Run 8): the "
         "target first 31.2 % (32.8 % on 2025-2026), the stop first 61.6 %; +0.030 R a trade "
         "after HFM's spread (t 0.32): about break-even, no evidence of an edge"
+    ),
+    # S138: its 189 trades of 2025-01 to 2026-11 (kept apart for testing), +0.066 R a trade
+    outcomes=(
+        (D_("-1.15"), 2),
+        (D_("-1.1"), 1),
+        (D_("-1"), 114),
+        (D_("-0.1"), 1),
+        (D_("-0.05"), 1),
+        (D_("0"), 1),
+        (D_("0.1"), 1),
+        (D_("0.55"), 1),
+        (D_("0.7"), 1),
+        (D_("1"), 3),
+        (D_("1.4"), 1),
+        (D_("2"), 60),
+        (D_("2.05"), 2),
     ),
 )
 SIDES = {trend_buy.BUY: BUY_SIDE, trend_buy.SELL: SELL_SIDE}

@@ -31,7 +31,16 @@ from cosmic.core.money import ZERO
 from cosmic.db.schema_execution import trade_intents
 from cosmic.db.schema_gold import gold_hfm_decisions
 from cosmic.db.schema_trading import bridge_state
-from cosmic.gold import controls, edge, hfm_demo, learning, robot_setup, sim
+from cosmic.gold import (
+    cent_book,
+    controls,
+    edge,
+    hfm_demo,
+    learning,
+    robot_setup,
+    sim,
+    trend_test,
+)
 from cosmic.gold.home import of as home_of
 from cosmic.market import data as md
 from cosmic.trading import flags, mandates
@@ -259,6 +268,16 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
         measured = _edge_words(await edge.robot_b(conn, now))
         lines.append(f"Its size: its own, from its measured edge. {measured}")
         lines.append(f"Never more than {usd(cap)} USD a trade")
+    elif (
+        m.strategy_key == mandates.GOLD_TREND_BUY
+        and trend_test.is_learning(m)
+        and (flags.adaptive_risk(m.strategy_key) is flags.Mode.ENFORCE)
+    ):  # S138: its learning run sizes itself from its measured edge, by the market's regime
+        lines.append(
+            "Its size: its own, from its measured edge in markets like the one at each signal "
+            "(learning run; its results counted in R)"
+        )
+        lines.append(f"Never more than {usd(m.max_loss_per_trade)} USD a trade")
     elif hfm_demo.of_balance(m):
         base = await hfm_demo.balance_base(conn, account, now)
         budget = hfm_demo.trade_budget(m, base)
@@ -295,7 +314,7 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
     if card is not None:
         lines.append(
             f"Record: {card.trades} trade(s) · won {card.won} · lost {card.lost} · net "
-            f"{usd(card.net, sign=True)} USD · chance of a win now {card.chance:.1%} "
+            f"{usd(card.net, sign=True)} USD{card.in_r} · chance of a win now {card.chance:.1%} "
             f"(break-even {card.record.break_even:.1%}) · {card.label}"
         )
     last = await _last(conn, m.id, setups=True)
@@ -308,6 +327,12 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
 async def card(conn: AsyncConnection, now: datetime) -> str:
     """/robots: each robot now."""
     parts = [await _robot(conn, now, spec) for spec in robot_setup.robots()]
+    books = await cent_book.books(conn, now)
+    parts.append(
+        "Your 100 USD real account, SIMULATED (the demos' trades replayed on a 100 USD Exness "
+        "Cent book, never an account):\n"
+        + "\n".join(f"• {line}" for line in cent_book.summary(books))
+    )
     return "\n\n".join(parts) + f"\n\nAs of {now:%d %b %H:%M:%S} UTC · virtual money (demos)."
 
 

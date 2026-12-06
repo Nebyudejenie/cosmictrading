@@ -229,7 +229,7 @@
     <span class="pill {{ {'RUNNING': 'pill-on', 'WAITING': 'pill-on', 'READY': 'pill-on', 'NEEDS ATTENTION': 'pill-bad'}[tst] }}"><span class="dot" aria-hidden="true"></span>{{ tst }}</span>
   </div>
   <p role="status"><strong>{{ tst }}</strong> — {{ tmeaning }}.</p>
-  {% if request.query_params.get("started") == "test" and tm %}<p class="pos">✓ Robot A started on its own {{ bk }} demo: real orders at {{ bk }}'s smallest gold trade (1 ounce), each risking at most {{ tm.max_loss_per_trade|dec(2) }} of its {{ tm.capital|dec(2) }} USD, at most {{ tm.daily_loss_limit|dec(2) }} lost a day, paused after three losses in a row, stopped for good after {{ tm.total_limit|dec(2) }} lost. It decides by itself every 15 minutes, BUY or SELL; every order goes through the risk checks with its stop-loss and target held by {{ bk }}. Its simulation is off.</p>{% endif %}
+  {% if request.query_params.get("started") == "test" and tm and tt.learning_run %}<p class="pos" role="status">✓ Robot A's learning run started on all {{ tm.capital|dec(2) }} USD of its {{ bk }} demo: each trade sized by itself from its measured edge, at most {{ tm.max_loss_per_trade|dec(2) }} a trade, {{ tm.daily_loss_limit|dec(2) }} a day, a stop for good after {{ tm.total_limit|dec(2) }} lost; its results are counted in R, apart from its 100 USD run.</p>{% elif request.query_params.get("started") == "test" and tm %}<p class="pos">✓ Robot A started on its own {{ bk }} demo: real orders at {{ bk }}'s smallest gold trade (1 ounce), each risking at most {{ tm.max_loss_per_trade|dec(2) }} of its {{ tm.capital|dec(2) }} USD, at most {{ tm.daily_loss_limit|dec(2) }} lost a day, paused after three losses in a row, stopped for good after {{ tm.total_limit|dec(2) }} lost. It decides by itself every 15 minutes, BUY or SELL; every order goes through the risk checks with its stop-loss and target held by {{ bk }}. Its simulation is off.</p>{% endif %}
   <p>The best idea the gold lab found in 24 tests on 4 years of HFM's prices: it <strong>buys</strong> when gold's 4-hour and 1-hour trends both point up and the 15-minute momentum has just turned up, and <strong>sells</strong> in the mirror case. {{ bk }} holds its stop-loss at 2 × the 15-minute average range and its target at twice that distance (1:2); it closes after 24 hours at the latest. {% if tt.learning or bk == "Exness" %}<strong>Learning mode on the demo</strong> (your choice of 28 Nov): it takes every signal by itself, below 30 % too, within its loss limits, and its chance of winning learns from each closed trade.{% else %}Before each trade it weighs its record in markets as volatile as now: below 30 % it rejects; it opens by itself only where that record made money, and tells you either way.{% endif %} It is <strong>not a proven edge</strong> (it did not beat random timing; its buys lost in 2026): on virtual money, this is how it earns that name or loses it.</p>
   <div class="hero-grid">
     <div><span class="k">4-hour · 1-hour trend</span><span class="v">{{ tr.h4 or "—" }} · {{ tr.h1 or "—" }}</span><span class="s">it buys when both are UP and sells when both are DOWN{% if tr.bar %}; 15-minute candle of {{ tr.bar.strftime("%H:%M") }} UTC{% endif %}</span></div>
@@ -240,7 +240,7 @@
   {% if tm %}
   <div class="hero-grid">
     <div><span class="k">Amount</span><span class="v">{{ tm.capital|dec(2) }}</span><span class="s">of its demo's money it manages</span></div>
-    <div><span class="k">Risk per trade</span><span class="v">{{ tm.max_loss_per_trade|dec(2) }}</span><span class="s">at most, at the stop, costs included; 1 ounce, never more</span></div>
+    <div><span class="k">Risk per trade</span><span class="v">{{ tm.max_loss_per_trade|dec(2) }}</span><span class="s">at most, at the stop, costs included; {% if tt.learning_run %}its own size from its measured edge, in whole steps (a learning run){% else %}1 ounce, never more{% endif %}</span></div>
     <div><span class="k">A day may lose</span><span class="v">{{ tm.daily_loss_limit|dec(2) }}</span><span class="s">then it waits for tomorrow</span></div>
     <div><span class="k">Stops for good</span><span class="v">{{ tm.total_limit|dec(2) }}</span><span class="s">lost in all; and 60 % below the demo's best</span></div>
     <div><span class="k">Trades open</span><span class="v">{{ tt.held }}</span><span class="s">one at a time</span></div>
@@ -252,6 +252,15 @@
   <form method="post" action="/gold/test/off" class="hero-actions">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit" class="secondary">Robot A OFF (an open trade keeps {{ bk }}'s stop-loss and target)</button>
+  </form>
+  {% endif %}
+  {% if tt.offer and principal.has("APPROVE_TRADE") %}
+  <form method="post" action="/gold/test/start" class="stack" aria-labelledby="test-learn-h">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <h3 id="test-learn-h">Your choice of 6 Dec: a learning run on its demo's {{ tt.money|dec(2) }} USD</h3>
+    <p class="muted">With your code, Robot A starts a new run on all {{ tt.money|dec(2) }} USD of its {{ bk }} demo (the system manages {{ (tt.managed or 0)|dec(2) }} of it now; your START also accepts {{ bk }}'s balance and gives Robot A the rest). It sizes each trade itself from its measured edge: about 0.5 % of its money a trade where its record is unproven, more where its record's lower bound is above zero, never more than 5 % ({{ (tt.money * 5 / 100)|dec(2) }}) a trade, 6 % a day, a stop for good after 30 % lost; at most 100,000 USD of gold at once (its demo's own limits in the risk policy, on margin at up to 50 × its money). Its results are counted in R, apart from its earlier 100 USD run{% if tm %}, which ends here{% endif %}. Virtual money; Robot B's demo is never touched.</p>
+    {{ code_field(mfa_fresh, "code-test-learn") }}
+    <button type="submit">START Robot A's learning run with {{ tt.money|dec(2) }} USD</button>
   </form>
   {% endif %}
   {% elif not tt.account and tt.setup and principal.has("APPROVE_TRADE") %}
@@ -270,6 +279,14 @@
     <button type="submit">START Robot A as soon as its demo is ready</button>
   </form>
   {% endif %}
+  {% elif tt.offer and principal.has("APPROVE_TRADE") %}
+  <form method="post" action="/gold/test/start" class="stack" aria-labelledby="test-learn-h2">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <h3 id="test-learn-h2">Your choice of 6 Dec: a learning run on its demo's {{ tt.money|dec(2) }} USD</h3>
+    <p class="muted">With your code, Robot A starts a new run on all {{ tt.money|dec(2) }} USD of its {{ bk }} demo (the system manages {{ (tt.managed or 0)|dec(2) }} of it now; your START also accepts {{ bk }}'s balance and gives Robot A the rest). It sizes each trade itself from its measured edge: about 0.5 % of its money a trade where its record is unproven, more where its record's lower bound is above zero, never more than 5 % ({{ (tt.money * 5 / 100)|dec(2) }}) a trade, 6 % a day, a stop for good after 30 % lost; at most 100,000 USD of gold at once (its demo's own limits in the risk policy, on margin at up to 50 × its money). Its results are counted in R, apart from its earlier 100 USD run{% if tm %}, which ends here{% endif %}. Virtual money; Robot B's demo is never touched.</p>
+    {{ code_field(mfa_fresh, "code-test-learn2") }}
+    <button type="submit">START Robot A's learning run with {{ tt.money|dec(2) }} USD</button>
+  </form>
   {% elif tt.account and principal.has("APPROVE_TRADE") %}
   <form method="post" action="/gold/test/start" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -296,13 +313,13 @@
   </div>
   <p role="status"><strong>{{ rb.setup.stage }}</strong> — {{ rb.setup.text }}.</p>
   {% if request.query_params.get("started") == "robot-b" and rb.of_balance %}{% set bm = rb.mandate %}<p class="pos" role="status">✓ Robot B now risks {{ bm.risk_pct|plain }} % of its balance a trade: of {{ bm.capital|dec(2) }} USD, at most {{ bm.max_loss_per_trade|dec(2) }} at the stop a trade (less after a loss), at most {{ bm.daily_loss_limit|dec(2) }} lost a day, a stop after {{ bm.total_limit|dec(2) }} lost. Its demo's own limits are in the risk policy. Robot A's demo is untouched.</p>{% endif %}
-  <p>The 1-minute rule: when gold's 15- and 5-minute trends agree and the 1-minute momentum turns with them, it buys or sells {% if rb.of_balance %}as many whole ounces as {{ rb.mandate.risk_pct|plain }} % of its balance at that moment can lose at the stop (about 4 ounces at 100 USD; fewer after a loss){% else %}1 ounce{% endif %} with a stop-loss 1.90 and a target 4.00 from the price, both held by Exness. Learning mode on the demo: it takes every setup by itself; its tested record says the target comes first about 27 times in 100 (33.3 needed to break even), so expect it to lose a little on average until its own trades show otherwise{% if rb.of_balance %}, and at {{ rb.mandate.risk_pct|plain }} % a trade those losses are larger{% endif %}. Its results are on the home page.</p>
+  <p>The 1-minute rule: when gold's 15- and 5-minute trends agree and the 1-minute momentum turns with them, it buys or sells {% if rb.of_balance %}the smaller of what {{ rb.mandate.risk_pct|plain }} % of its balance at that moment can lose at the stop and its own size from its measured edge: while its edge is unproven that is its smallest trade, 1 ounce (about 2 % of 100 USD){% else %}1 ounce{% endif %} with a stop-loss 1.90 and a target 4.00 from the price, both held by Exness. Learning mode on the demo: it takes every setup by itself; its tested record says the target comes first about 27 times in 100 (33.3 needed to break even), so expect it to lose a little on average until its own trades show otherwise{% if rb.of_balance %}; its own size keeps each loss at its smallest trade until its edge is proven{% endif %}. Its results are on the home page.</p>
   {% if rb.running and rb.mandate and not rb.of_balance and rb.account_open and principal.has("APPROVE_TRADE") %}
   <form method="post" action="/gold/robot-b/start" class="stack" aria-labelledby="robot-b-ten-h">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <h3 id="robot-b-ten-h">Your choice of 4 Dec: {{ rb.ten_percent|plain }} % of its balance a trade</h3>
     <p>Now: at most {{ rb.mandate.max_loss_per_trade|dec(2) }} USD at the stop a trade ({{ rb.mandate.risk_pct|plain }} % of {{ rb.mandate.capital|dec(2) }}), 1 ounce.</p>
-    <p class="muted">With your code, Robot B starts again at once: each trade risks {{ rb.ten_percent|plain }} % of its balance at that moment (about 9.80 USD of 98; less after a loss; never more than {{ (rb.amount * rb.ten_percent / 100)|dec(2) }}), about 4 ounces at its 2.00 stop. No new trade after a day's loss of three trades' worth, or after three losses in a row; a stop for good after {{ rb.total_pct|plain }} % of its money lost; at most two trades open at once. For that its demo alone gets its own limits in the risk policy: orders of up to 25,000 USD of gold and 50,000 held, on margin at up to 500 × its balance (Exness allows its demo 1:2000), two trades of 10 % at risk at once, new trades stopped 60 % below its best. A trade still loses at most its stop, held by Exness, but a sudden jump past the stop costs about 4 times what it does at 1 ounce. A trade open now keeps its stop and target. Virtual money; Robot A's demo is untouched.</p>
+    <p class="muted">With your code, Robot B starts again at once: each trade risks at most {{ rb.ten_percent|plain }} % of its balance at that moment (about 9.80 USD of 98; less after a loss; never more than {{ (rb.amount * rb.ten_percent / 100)|dec(2) }}), and less when its own size from its measured edge is smaller: 1 ounce while its edge is unproven. No new trade after a day's loss of three trades' worth, or after three losses in a row; a stop for good after {{ rb.total_pct|plain }} % of its money lost; at most two trades open at once. For that its demo alone gets its own limits in the risk policy: orders of up to 25,000 USD of gold and 50,000 held, on margin at up to 500 × its balance (Exness allows its demo 1:2000), two trades of 10 % at risk at once, new trades stopped 60 % below its best. A trade still loses at most its stop, held by Exness; a sudden jump past the stop costs more the more ounces it holds. A trade open now keeps its stop and target. Virtual money; Robot A's demo is untouched.</p>
     {{ code_field(mfa_fresh, "code-start-b") }}
     <button type="submit">Robot B: risk {{ rb.ten_percent|plain }} % of its balance a trade</button>
   </form>
@@ -319,12 +336,61 @@
   {% else %}
   <form method="post" action="/gold/robot-b/arm" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <p class="muted">Its Exness demo on terminal 1 sets itself up: when gold's market opens, terminal 1's safety check runs and its account opens by themselves. Approve now, with your code, that Robot B then starts by itself: real orders on its own demo, each risking {{ rb.ten_percent|plain }} % of its balance at that moment (of at most {{ rb.amount|dec(0) }} USD: at most {{ (rb.amount * rb.ten_percent / 100)|dec(2) }} a trade, about 4 ounces at its 2.00 stop), three trades' worth a day, a stop for the day after three losses in a row, a stop after {{ rb.total_pct|plain }} % lost; learning mode: every setup by itself. Its demo's own limits go into the risk policy now (orders of up to 25,000 USD of gold, 50,000 held, on margin at up to 500 × its balance). Used once; it lapses after 3 days; you can cancel it. Robot A's demo is never touched.</p>
+    <p class="muted">Its Exness demo on terminal 1 sets itself up: when gold's market opens, terminal 1's safety check runs and its account opens by themselves. Approve now, with your code, that Robot B then starts by itself: real orders on its own demo, each risking {{ rb.ten_percent|plain }} % of its balance at that moment (of at most {{ rb.amount|dec(0) }} USD: at most {{ (rb.amount * rb.ten_percent / 100)|dec(2) }} a trade; its own size from its measured edge decides below that: 1 ounce while its edge is unproven), three trades' worth a day, a stop for the day after three losses in a row, a stop after {{ rb.total_pct|plain }} % lost; learning mode: every setup by itself. Its demo's own limits go into the risk policy now (orders of up to 25,000 USD of gold, 50,000 held, on margin at up to 500 × its balance). Used once; it lapses after 3 days; you can cancel it. Robot A's demo is never touched.</p>
     {{ code_field(mfa_fresh, "code-arm-b") }}
     <button type="submit">START Robot B as soon as its Exness demo is ready</button>
   </form>
   {% endif %}
   {% endif %}
+</section>
+{% endif %}
+
+{% if cent %}
+<section class="card" aria-labelledby="cent-h">
+  <h2 id="cent-h">Your 100 USD real account, simulated {{ label("SIMULATED") }}</h2>
+  <p>Exness has no Cent demo. So each robot's trades on its own Exness demo are replayed here on a 100 USD Exness Standard Cent book, the way a real account would have to take them: at most 1 % of its balance a trade for its first 100 trades (2 % after), in 0.01-ounce steps, never more than 3 % at risk at once, no new trade after a day's loss of 6 %, suspended 15 % below its best. A trade's result is the demo trade's own result an ounce. Not an account: nothing is sent or stored, and no limit, report or robot reads it. Assumed until a real Cent account is read: the 0.01-ounce smallest trade, and the demo's spread.</p>
+  <div class="scroll"><table>
+    <caption class="muted">Each robot's simulated 100 USD Cent book</caption>
+    <thead><tr><th scope="col">Robot</th><th scope="col">Balance</th><th scope="col">Closed (won / lost)</th><th scope="col">Open</th><th scope="col">Refused</th><th scope="col">Worst fall</th><th scope="col">Typical smallest trade</th><th scope="col">A real account today</th></tr></thead>
+    <tbody>
+    {% for bk in cent %}
+      <tr>
+        <th scope="row">{{ bk.robot.name }}</th>
+        <td>{{ bk.balance|dec(2) }} USD{% if bk.rows %} ({{ "+" if bk.change_pct >= 0 else "" }}{{ bk.change_pct|plain }} %){% endif %}</td>
+        <td>{{ bk.closed|length }} ({{ bk.wins }} / {{ bk.losses }})</td>
+        <td>{{ bk.open|length }}</td>
+        <td>{{ bk.refused|length }}</td>
+        <td>{{ (bk.worst_drawdown * 100)|dec(2) }} %</td>
+        <td>{% if bk.smallest_pct is not none %}{{ bk.smallest_pct|plain }} % of 100 USD{% else %}—{% endif %}</td>
+        <td>{% if bk.rows %}would take {{ bk.real_takes }} of {{ bk.rows|length }}{% else %}no trade yet{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% for bk in cent %}{% if bk.rows %}
+  <details>
+    <summary>{{ bk.robot.name }}: each replayed trade ({{ bk.now }})</summary>
+    <div class="scroll"><table>
+      <caption class="muted">{{ bk.robot.name }}'s replayed trades</caption>
+      <thead><tr><th scope="col">Trade</th><th scope="col">Opened (UTC)</th><th scope="col">Side</th><th scope="col">Demo</th><th scope="col">Book</th><th scope="col">At the stop</th><th scope="col">Result</th><th scope="col">Balance after</th><th scope="col">Why</th></tr></thead>
+      <tbody>
+      {% for r in bk.rows %}
+        <tr>
+          <td>{{ r.trade.code }}</td>
+          <td>{{ r.trade.opened_at.strftime("%d %b %H:%M") }}</td>
+          <td>{{ r.trade.side }}</td>
+          <td>{{ r.trade.ounces|plain }} oz</td>
+          <td>{% if r.refused %}—{% else %}{{ r.ounces|plain }} oz{% endif %}</td>
+          <td>{% if r.refused %}—{% else %}{{ r.risk|dec(2) }} USD ({{ r.risk_pct|plain }} %){% endif %}</td>
+          <td>{% if r.net is not none %}{{ r.net|dec(2) }} USD{% elif not r.refused %}open{% else %}—{% endif %}</td>
+          <td>{% if r.balance is not none %}{{ r.balance|dec(2) }} USD{% else %}—{% endif %}</td>
+          <td>{% if r.refused %}Refused: {{ r.refused }}. {% endif %}{{ r.real_today }}.</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+  </details>
+  {% endif %}{% endfor %}
 </section>
 {% endif %}
 

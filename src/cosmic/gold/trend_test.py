@@ -33,7 +33,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
-from decimal import ROUND_CEILING, Decimal
+from decimal import ROUND_CEILING, ROUND_DOWN, Decimal
 from typing import Any
 
 from sqlalchemy import select, text
@@ -74,7 +74,12 @@ from cosmic.trading.brokers.mt5_bridge import (
     FAST_VERSION,
     bridge_version,
 )
-from cosmic.trading.policy import AccountLimits, active_policy, change_policy
+from cosmic.trading.policy import (
+    MAX_ACCOUNT_NOTIONAL,
+    AccountLimits,
+    active_policy,
+    change_policy,
+)
 from cosmic.trading.proposals import Candidate
 
 RULE = mandates.GOLD_TREND_BUY
@@ -95,6 +100,19 @@ DAILY_LOSS = Decimal(30)
 TOTAL_LOSS = Decimal(60)
 DRAWDOWN_PCT = Decimal(60)
 OPEN_RISK_PCT = Decimal(75)  # one trade of up to 30 USD while the account is down to its stop
+# S138, the owner's decision of 2026-12-06: Robot A's demo at 10,000 USD for learning, its
+# results counted in R. A run of at least LEARNING_FROM sizes itself (AdaptiveRisk, ENFORCE)
+# within Directive v3's demo limits: at most 5 % a trade (its ceiling), a day stops after 6 %
+# lost (v3's day breaker) and the run for good after 30 % (v3's demo breaker). Its 100 USD run of
+# 2026-11-20 keeps its terms and its 1 ounce (SHADOW) until the owner starts the new one.
+LEARNING_FROM = Decimal(1000)
+LEARNING_RISK_PCT = mandates.MAX_RISK  # 5 %
+LEARNING_DAY_PCT = Decimal(6)
+LEARNING_TOTAL_PCT = Decimal(30)
+# Its demo's own size limits on a learning run (R05 to R07): at 10,000 USD its own size is about 4
+# to 20 ounces, 17,000 to 85,000 USD of gold, where the policy allows 5,000 an order.
+LEARNING_NOTIONAL = MAX_ACCOUNT_NOTIONAL  # 100,000 USD of gold an order, held and in all
+LEARNING_LEVERAGE = Decimal(50)  # 100,000 of gold on 10,000 is 10 x: Exness's demo allows 2,000
 
 
 # Robot A's home on an HFM demo before S125: HFM's gold at terminal 1's price, through terminal 2.
@@ -137,9 +155,35 @@ async def decide(db: Database, now: datetime) -> list[str]:
     return [x for x in out if x]
 
 
-def terms_for(alias: str, gold: str = hfm_demo.GOLD) -> mandates.MandateTerms:
+def is_learning(m: mandates.Mandate) -> bool:
+    """A learning run (S138): at least ``LEARNING_FROM`` of its demo's money."""
+    return (m.capital or ZERO) >= LEARNING_FROM
+
+
+def terms_for(
+    alias: str, gold: str = hfm_demo.GOLD, money: Decimal = AMOUNT
+) -> mandates.MandateTerms:
     """What START grants on Robot A's demo account (the owner's choice of 2026-11-20), in the
-    gold of that demo's own broker (S125)."""
+    gold of that demo's own broker (S125); of at least ``LEARNING_FROM``, a learning run (S138)."""
+    if money >= LEARNING_FROM:
+
+        def share(pct: Decimal) -> Decimal:
+            return (money * pct / 100).quantize(CENT, ROUND_DOWN)
+
+        return mandates.terms_from_money(
+            account_alias=alias,
+            money=money,
+            care="NORMAL",
+            mode="AUTO",
+            instruments=(gold,),
+            strategy_key=RULE,
+            timeframe=mandates.HOURLY,
+            days=mandates.UNTIL_STOPPED_DAYS,
+            risk_pct=LEARNING_RISK_PCT,
+            open_positions=1,
+            daily_loss=share(LEARNING_DAY_PCT),
+            total_loss=share(LEARNING_TOTAL_PCT),
+        )
     return mandates.terms_from_money(
         account_alias=alias,
         money=AMOUNT,
@@ -157,13 +201,32 @@ def terms_for(alias: str, gold: str = hfm_demo.GOLD) -> mandates.MandateTerms:
 
 
 async def own_limits(
-    conn: AsyncConnection, *, principal: Principal, alias: str, now: datetime, settings: Settings
+    conn: AsyncConnection,
+    *,
+    principal: Principal,
+    alias: str,
+    now: datetime,
+    settings: Settings,
+    learning: bool = False,
 ) -> bool:
     """That demo account's own loss limits in the risk policy (60 % below its best; one trade of
-    up to 75 % of its equity at risk), with the owner's code; True when the policy changed."""
+    up to 75 % of its equity at risk), with the owner's code; on a learning run (S138) also its
+    own size limits. True when the policy changed."""
     version, policy = await active_policy(conn)
     own = AccountLimits(
-        account=alias, max_drawdown_pct=DRAWDOWN_PCT, max_open_risk_pct=OPEN_RISK_PCT
+        account=alias,
+        max_drawdown_pct=DRAWDOWN_PCT,
+        max_open_risk_pct=OPEN_RISK_PCT,
+        **(
+            {
+                "max_order_notional": LEARNING_NOTIONAL,
+                "max_position_notional": LEARNING_NOTIONAL,
+                "max_gross_exposure": LEARNING_NOTIONAL,
+                "margin_leverage": LEARNING_LEVERAGE,
+            }
+            if learning
+            else {}
+        ),
     )
     if own in policy.account_limits:
         return False
@@ -176,10 +239,22 @@ async def own_limits(
         principal=principal,
         new_params=params,
         reason=(
-            f"Robot A on its own HFM demo ({alias}), the owner's choice of 2026-11-20 (real demo "
-            f"orders at 1 oz): for that demo account alone, new trades stop {DRAWDOWN_PCT} % "
-            f"below its best, and one trade of up to {OPEN_RISK_PCT} % of its equity may be at "
-            "risk; every other account keeps the policy's own limits; with the owner's code"
+            (
+                f"Robot A's learning run on its own demo ({alias}), the owner's decision of "
+                f"2026-12-06 (its demo at 10,000 USD, its own size from its measured edge): for "
+                f"that demo account alone, an order, a position and all its gold of up to "
+                f"{LEARNING_NOTIONAL:,} USD, on margin at up to {LEARNING_LEVERAGE} x its equity; "
+                f"new trades stop {DRAWDOWN_PCT} % below its best; every other account keeps "
+                "its own limits; with the owner's code"
+            )
+            if learning
+            else (
+                f"Robot A on its own HFM demo ({alias}), the owner's choice of 2026-11-20 (real "
+                f"demo orders at 1 oz): for that demo account alone, new trades stop "
+                f"{DRAWDOWN_PCT} % below its best, and one trade of up to {OPEN_RISK_PCT} % of "
+                "its equity may be at risk; every other account keeps the policy's own limits; "
+                "with the owner's code"
+            )
         )[:500],
         now=now,
         settings=settings,
@@ -197,6 +272,7 @@ async def start(
     principal: Principal | None = None,
     owner: uuid.UUID | None = None,
     actor: Actor | None = None,
+    money: Decimal = AMOUNT,
 ) -> uuid.UUID:
     """START Robot A on its HFM demo account: its mandate (with the owner's code now, or from
     their approval in advance: ``owner`` and ``actor``), its rules beside it, and its simulation
@@ -209,7 +285,7 @@ async def start(
             trading_mandates.c.status == "ACTIVE",
         )
     )
-    terms = terms_for(account.alias, home_of(account).gold)
+    terms = terms_for(account.alias, home_of(account).gold, money)
     if principal is not None:
         granted = await mandates.grant(
             conn,
@@ -433,10 +509,12 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         return await record()
     fee = 2 * found.limit * policy.fee_bps_for(inst.venue_key) / 10_000  # both ways, an ounce
     qty = step * STEPS
-    # S137 (Directive v3 §3): its own size from its measured edge. In SHADOW (recorded beside
-    # the decision, not used) until the owner answers on its demo's amount: at 100 USD its
-    # smallest trade is over every ceiling, so ENFORCE would stop it.
+    # S137 (Directive v3 §3): its own size from its measured edge. S138: used on a learning run
+    # (the owner's decision of 2026-12-06); its 100 USD run keeps 1 ounce and records it beside
+    # (SHADOW): at 100 USD its smallest trade is over every ceiling.
     sizing_mode = flags.adaptive_risk(m.strategy_key)
+    if sizing_mode is flags.Mode.ENFORCE and not is_learning(m):
+        sizing_mode = flags.Mode.SHADOW
     chosen: adaptive_risk.RiskChoice | None = None
     if sizing_mode is not flags.Mode.OFF:
         equity = await hfm_demo.balance_base(conn, account, now)
@@ -446,17 +524,28 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
             entry=found.limit,
             stop=found.stop,
             take_profit=found.take_profit,
-            cost_per_unit=fee,
+            cost_per_unit=fee + SLIPPAGE,
             step=step,
             minimum=step,
             open_risk=ZERO,  # it opens only with nothing of its own open (one at a time)
             edge=edge.robot_a(side, found.distance),
+            outcomes=trend_sim.SIDES[side].outcomes,
         )
         if sizing_mode is flags.Mode.ENFORCE:
             if chosen.refused:
                 reasons.append(f"WAIT — its own size: {chosen.reason}")
                 return await record()
-            qty = chosen.quantity
+            # never more than its mandate's loss a trade or its demo's size limit allow (an
+            # order those would refuse is not sent): below one step, the check below says so
+            per_unit = found.distance + SLIPPAGE + fee
+            qty = max(
+                step,
+                min(
+                    chosen.quantity,
+                    adaptive_risk.steps(m.max_loss_per_trade, per_unit, step),
+                    adaptive_risk.steps(LEARNING_NOTIONAL, found.limit, step),
+                ),
+            )
         else:
             reasons.append(
                 f"SHADOW — its own size would be {chosen.quantity.normalize():f} oz: "
