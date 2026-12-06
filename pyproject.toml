@@ -94,6 +94,7 @@ markers = [
   "sandbox: real Binance Spot Test Network calls with the owner's testnet keys (opt-in)",
   "keeps_binance_paused: runs with Binance paused, as the product ships (S61, ADR-037)",
   "exness_market: runs with Exness's gold as the market data, as the product ships (S125, ADR-046)",
+  "hfm_dormant: runs with HFM's code dormant (flags.HFM off), as the product ships (S139)",
 ]
 filterwarnings = ["error::DeprecationWarning:cosmic.*"]
 

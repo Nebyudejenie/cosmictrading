@@ -83,7 +83,7 @@ def fee_bps(policy: Any, costs: HfmCosts | None, venue: str = "HFM") -> tuple[De
     """The fee the HFM figures use, and where it comes from: the risk policy's own entry for
     HFM when there is one; else HFM's measured charge; else the policy's general assumption."""
     if any(f.venue == venue for f in policy.venue_fees):
-        return policy.fee_bps_for(venue), "the risk policy's fee for HFM"
+        return policy.fee_bps_for(venue), "the risk policy's fee for the broker"
     if costs is not None and costs.measured:
-        return costs.bps, f"measured from {costs.deals} of HFM's own deals"
+        return costs.bps, f"measured from {costs.deals} of the broker's own deals"
     return policy.fee_bps_for(venue), "the risk policy's general assumption (not measured yet)"

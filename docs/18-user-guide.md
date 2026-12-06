@@ -11,113 +11,73 @@ For the person who runs COSMICTRADING QUANT and approves trades. It describes th
 
 ## 2. The command center (home page)
 
-**Your HFM gold account comes first (since 3 Nov 2026).** The panel answers five questions, each ✓ yes, ✗ no (and what to do), or • not now:
+**Your two robots come first (both on Exness since 30 Nov 2026).** The **Robot cockpit** shows each robot on its own Exness demo account, with virtual money:
 
-1. Is my system working?
-2. Is my broker connected?
-3. Is automatic trading running?
-4. Is my money protected?
-5. Does anything need my attention?
+- **Robot A** (the 4-hour and 1-hour trend rule) on Exness demo 2, and **Robot B** (the 1-minute rule) on Exness demo 1;
+- for each: DEMO account, Exness connected or NOT REPORTING, MT5 ready, its status and why;
+- its balance, today's trades, its open trade with the stop-loss and take-profit Exness holds, and its learning card;
+- **Speed:** an order leaves for Exness within one second of its prediction, or it is not sent.
 
-Below them:
+**When you change a demo's balance in your Exness Personal Area,** the books still hold the old money, so that robot's checks fail and it opens nothing new. The cockpit then says so and offers **Accept Exness's balance** (with your code): the books then hold Exness's balance, and the robot trades again within a minute.
 
-- **Account:** DEMO (virtual money) or REAL.
-- **Money:** balance and equity, read from HFM itself.
-- **Results:** today's result and the total, from HFM's own deals, after costs.
-- **Trades:** the open trades, each with HFM's stop-loss, and the closed trades.
-- **Gold:** HFM's gold price, and whether the market is open.
-- **The auto-trader:** its latest decision (BUY, SELL or WAIT, and why), the last check of your account against HFM, and the next decision time, also in Addis Ababa time.
-
-**Test one demo trade** (on the HFM demo only, when gold is open and nothing is open or waiting): it proposes the smallest gold trade, 0.01 lot = 1 ounce, with virtual money and a stop-loss 3 % below. You see it on the approval page first and approve it with your code within 15 minutes; only then is it sent to HFM. If the price has moved past its limit by then, nothing is bought. Look for it in MT5, then press **Close the gold trade** within half an hour and approve the close the same way. Within five minutes the system checks its records against HFM's balance, to the cent. It proves that orders reach HFM, fill, keep their stop and reconcile. It is not a trading idea: it costs the spread and whatever gold moves while it is open. When it is not possible, the panel says why.
-
-**A real HFM account** (one line, then **Go-live readiness**): how many of the 11 checks have passed. Each is read from what is recorded: HFM's own report, the checks against HFM, the demo's own trades and how it recovered from outages. A setting never passes one. Real money at HFM stays off until every check has passed and you authorize it with your code; this version cannot trade a real HFM account at all.
-
-**The menu, HFM gold only (since 4 Nov 2026):**
-- **Dashboard:** the eight statuses, each "yes" only on evidence, and every HFM position with its ticket.
-- **Gold analysis:** HFM's own price and candles, read on 1-minute to daily candles, and BUY, SELL or WAIT with the reasons.
-- **My Gold Auto-Trader:** your gold trader (the simulation, Mode A).
-- **HFM demo:** your actual HFM demo account (Mode B).
-- **AI**, **Risk settings** and **System health**.
+**The menu, gold on Exness only (since 6 Dec 2026):**
+- **Dashboard:** the robots and the statuses, each "yes" only on evidence.
+- **Gold analysis:** gold's price and candles from Exness, read on 1-minute to daily candles, and BUY, SELL or WAIT with the reasons.
+- **My Gold Auto-Trader:** both robots (START, PAUSE, their limits and records), the SIMULATED 100 USD Cent book, and the simulation.
+- **Manual Trading:** your real Exness account, read-only, with your PDF plan's next trade.
+- **Exness demo:** your own Exness demo, where the portal's BUY and SELL are tested.
+- **Broker connections**, **AI**, **Risk settings** and **System health**.
 
 The rest is under **More**; the Binance pages are marked paused.
 
-**Starting your gold trader, in one step:** on **My Gold Auto-Trader**:
-1. Type your amount.
-2. Choose **Simulation** or **HFM Demo**.
-3. Choose **Automatic** or **Ask me first**.
-4. Press **START** with your code.
+**The robots, on My Gold Auto-Trader:**
+1. **START** (with your code): the robot sets itself up on its own Exness demo (its safety check, then its account) and starts by itself.
+2. **Learning mode on the demo:** it takes every signal by itself, within its loss limits; three losses in a row stop it for the rest of the day.
+3. **Its size:** each robot sizes its own trades from its measured edge. While an edge is unproven that is a small probe: Robot B's smallest trade, and Robot A's 0.5 % of its money until 100 of its own demo trades show an edge.
+4. **PAUSE** (no code needed): no new trades; open ones keep the stop-loss and take-profit Exness holds.
+5. On Telegram, `/robots` and `/why` say how each robot is doing, and why it did or did not trade.
 
-The system works out the rest. If your amount is too small for HFM's smallest gold trade (1 ounce), nothing is sent to HFM: the page says from which amount it would trade and offers the simulation with your amount in one press. HFM's real commission is measured from its own deal records, not assumed.
+**The SIMULATED 100 USD Cent book:** both robots' Exness demo trades replayed on a 100 USD book at a real account's limits (1 % a trade for the first 100 trades, 2 % after; at most 3 % at risk at once; no new trade after a 6 % day). It is never an account and never trades: it shows what your 100 USD real account would have done with each robot's trades, and whether a real account would take them today.
 
-**My Gold Auto-Trader** (Mode A, the simulation; SIMULATED, nothing is sent to HFM):
+**The simulation** (SIMULATED; nothing is sent to a broker):
 1. Write **your amount** (for example $50). The simulation starts with it.
-2. Choose:
-   - **mode:** Simulation, or HFM Demo (below);
-   - **automation:** ON or OFF;
-   - **permission:** Automatic, or Ask me first.
+2. Choose **automation** (ON or OFF) and **permission** (Automatic, or Ask me first).
 3. Press **Review, then START**. The next page shows what the system calculated from your amount:
    - the risk per trade (2 %), the most a day may lose (6 %), the most at risk at once (5 %);
    - the stop-loss and take-profit distances, the spread and the swap;
-   - the size of a trade now, or why it would wait;
-   - from which amount HFM's 1-ounce minimum would fit.
+   - the size of a trade now, or why it would wait.
 
    **Advanced** lets you change any limit. Press **START** with your code.
 4. The status says what it does:
    - **WAITING** for an opportunity (with the reason);
    - **RUNNING** with a trade open;
    - **PAUSED** (automation OFF);
-   - **NEEDS ATTENTION** (a trade waits for your answer, HFM's bridge is silent, or it has not decided for 3 minutes while the market is open);
+   - **NEEDS ATTENTION** (a trade waits for your answer, the price feed is silent, or it has not decided for 3 minutes while the market is open);
    - **STOPPED**.
-5. **Change your settings** at any time: they are saved in place, and the trader keeps running.
+5. **Change your settings** at any time: they are saved in place, and the simulation keeps running.
 6. **Automation OFF** stops new trades; open trades keep their stop-loss and take-profit. It needs no code; ON does.
 7. With **Ask me first**, each trade waits on the panel for 5 minutes: Approve (with your code) or Reject. Telegram tells you, and never asks for your code.
 
 When a trade would need more than your risk allows, it says "WAIT — Your selected trading amount is too small for this opportunity at your chosen risk level", and from which amount it would trade at your risk. Your amount and risk are never changed.
 
-**HFM Demo mode** (real orders on your HFM demo account, virtual money; since S64):
-1. On **My Gold Auto-Trader**, choose **HFM Demo** with your amount: the part of your HFM demo's money the system may manage, at most what it manages now.
-2. **Review**: it shows the trade it would make now in HFM's whole ounces (0.01 lot = 1 ounce), with its stop-loss and take-profit, or why it would wait.
-   - Gold moves tens of dollars an hour, so 1 ounce can lose 30 or more at its stop. At 2 % that needs an amount of about 1,500 or more; the review says the exact figure at today's prices.
-3. **START** with your code. Then, on each new 1-minute candle, the same reading as the simulation decides:
-   - **BUY:** a limit buy at the ask + 0.1 %, now or never, through every risk check, sent with its stop-loss, which HFM holds with the position;
-   - **the hourly trend turns down:** it sells what it bought, with the stop still on until HFM has closed it;
-   - **SELL readings are not sent yet** (shorts come later); the simulation trades them.
-4. **Automatic:** it trades by itself. **Ask me first:** each trade waits in **Approvals**, where you approve it with your code.
-5. **Change settings:** START again with the new ones. You get one "Settings changed" alert; it never switches off and on.
-6. **Automation OFF:** no new trades; open ones keep HFM's stop-loss and take-profit. It needs no code.
-7. It runs for up to 90 days (the auto-trader's limit), and you are reminded before it ends.
-
-Every fill is HFM's own: its deal number is on **HFM demo**, and the books are compared with HFM's balance after each trade.
-
-**Since 5 Nov 2026 (S66–S69):**
-- **HFM Demo sells too.** With "Buy and sell", a SELL reading opens a genuine short at HFM, its stop-loss above, held by HFM. The hourly trend turning up buys it back.
-- **The self-test.** Right after you START HFM Demo (Automatic), it proves itself with one 1-ounce buy and one 1-ounce sell. Each has its stop-loss checked at HFM and closes by itself (target, or after 15 minutes), then the books are checked against HFM. HFM's deal numbers are on My Gold Auto-Trader and in Telegram. It takes about 30 minutes; trading starts after it.
-- **It runs until you switch it off.** No 90-day end on the HFM demo.
-- **The AI's second opinion.** When a free AI is switched on, it reads HFM's candles every 5 minutes and may stop a trade (WAIT), never start one. Until then the page says "AI: off" and the rules decide alone.
-- **My gold**, at the top of the Command center: your amount, balance and equity, today, total, the market now, the AI's opinion, automatic trading, open positions, protection and the latest alerts.
+**The AI's second opinion.** When a free AI is switched on, it reads gold's candles and may stop a trade (WAIT), never start one. Until then the page says "AI: off" and the rules decide alone.
 
 **Approvals:** trades are approved in the portal only, with your authenticator code there. Telegram alerts you, lets you reject a trade, and stops everything, but it never asks for your code.
 
 **Gold analysis** also says whether now suits a trade (open, too quiet, too wild, too costly, or closed), which sessions are open, and when London and New York are next open together (gold's busiest hours, a habit and not a promise). News is not checked.
 
-**Mode B, the HFM demo** (your actual HFM demo account, its own rules):
-- **HFM demo** shows HFM's own balance, positions (with tickets: yours by hand, or the system's) and deals.
-- It answers whether HFM would take a trade from your amount at your risk. HFM's smallest gold trade is 0.01 lot = 1 ounce.
-- **Test one demo trade** sends one real order to the demo, with your code.
-- Automatic HFM demo orders from the analysis come next.
-
-**Your own trades, made by hand in MT5** (since 4 Nov 2026): trade by hand on the demo whenever you like. Such trades are yours, kept apart from the system's money:
+**Your own trades, made by hand in MT5:** trade by hand on your own demo whenever you like. Such trades are yours, kept apart from the robots' money:
 
 - the panel marks them "(yours, by hand)", and a sell as "sell";
 - one line gives what they have made or lost after costs;
 - the system never touches them, and its limits and results do not count them;
 - "Is my money protected?" does count them: a trade of yours without a stop-loss makes it "no", until you set one in MT5 or close it.
 
-Do not close or change the system's own trades by hand: the system treats that as a disagreement with HFM and stops new trades until it is understood.
+Do not close or change the robots' own trades by hand: the system treats that as a disagreement with Exness and stops new trades until it is understood.
 
-**STOP ALL NEW TRADES** blocks every new trade at once; open trades keep their stop-losses, and starting again needs your code. A stop-loss is not a guaranteed limit: when gold jumps past it (at the weekend opening, on news), HFM closes the trade at the next price.
+**STOP ALL NEW TRADES** blocks every new trade at once; open trades keep their stop-losses, and starting again needs your code. A stop-loss is not a guaranteed limit: when gold jumps past it (at the weekend opening, on news), Exness closes the trade at the next price.
 
-The paper rehearsals are folded below, marked SIMULATED and "not HFM money": nothing simulated is shown as your HFM account.
+The paper rehearsals are folded below, marked SIMULATED and "not broker money": nothing simulated is shown as a broker account.
 
 Then, top to bottom:
 
@@ -140,7 +100,7 @@ Send `/status` for the health lines at any time. On Mondays a weekly report comp
 
 **Operations → Workers → Backups** shows the newest backup and the last restore drill. An alert opens when a backup is late or incomplete, or a monthly drill is due.
 
-**Fees.** Under **Risk policy → Fee per venue**, enter your real fee for each venue in bps (10 bps = 0.10 %), e.g. `BINANCE=10, HFM=0`. Proposals, the cost check and paper fills then use it. Venues you leave out are estimated at a cautious 60 bps. Take the numbers from your own accounts: Binance's fee page shows your tier, and MT5's History shows each HFM deal's commission.
+**Fees.** Under **Risk policy → Fee per venue**, enter your real fee for each venue in bps (10 bps = 0.10 %), e.g. `BINANCE=10, EXNESS=0`. Proposals, the cost check and paper fills then use it. Venues you leave out are estimated at a cautious 60 bps. Take the numbers from your own accounts: Binance's fee page shows your tier, and MT5's History shows each Exness deal's commission.
 
 ## 4. What the labels mean
 
@@ -188,29 +148,28 @@ Differences from paper:
 - Binance only trades whole steps (0.00001 BTC). Stops and exits use whole steps, and a leftover smaller than one step ("dust") stays on the account. Nothing tries to sell it.
 - Binance resets the test network about once a month. The account then fails its balance check and stays blocked (safe); retiring it is not built yet.
 
-## 5b. Trading on HFM's demo account (MetaTrader 5)
+## 5b. The robots' Exness accounts (MetaTrader 5)
 
-HFM is reached through MetaTrader 5 on the Windows virtual machine (since 22 Oct 2026; before, your Windows PC). A small program, the **bridge**, runs beside it. Keep MT5 logged in to the demo account and the bridge window open. If either stops, HFM shows as unavailable and nothing new is sent.
+Exness is reached through MetaTrader 5 on the Windows virtual machine: one terminal for each account, each with a small program beside it, the **bridge**, bound to that one account:
 
-1. **Check.** The administrator runs the HFM contract check (runbook §11). **Operations → HFM demo** then shows `SUCCESS`.
-2. **Open the account.** Same card: an alias (for example `hfm-demo`) and how much USD it manages. The rest of the demo balance is shown as *unmanaged*.
-3. **Allow it in the risk policy:** add `CFD:XAU/USD@HFM`, venue `HFM` and currency `USD`. Raise the per-order and per-position limits above about USD 4,200, because the smallest gold trade is 1 oz.
-4. **Propose and approve** as in section 5, with account `hfm-demo` and instrument `CFD:XAU/USD@HFM`. The quantity is in ounces (gold) or BTC.
-5. **Or test one trade from the home page** (section 2): the same proposal and approval, filled in for you.
+- terminal 1: Robot B's Exness demo;
+- terminal 2: Robot A's Exness demo;
+- terminal 3: your real Exness account, read-only (its bridge refuses every order), and your own Exness demo.
 
-What is different at HFM:
-- **These are CFDs.** You hold a price contract, not metal or coins. The system still pays for each position in full from the account's cash, so there is no leverage.
-- **Buy only.** A sale only closes what you hold.
-- **Stops.** The protective stop is the position's own stop-loss at HFM. When touched, it sells at the market (it can fill below the stop in a fast market).
-- **Fees.** Commission and the overnight swap (about −0.79 USD per night for 1 oz of gold on 2026-10-15) are charged by HFM and booked as fees.
+Keep MT5 signed in and the bridges running. If one stops, its robot shows NOT REPORTING and nothing new is sent. **Broker connections** lists your accounts and the terminals, each as Exness reports it.
+
+What is different at a broker:
+- **These are CFDs.** You hold a price contract, not metal. Gold may be held on margin on the demos, within the limits of your risk policy.
+- **Stops.** Each trade's stop-loss and take-profit are held by Exness with the position, even when the bridge or the computer is offline. When touched, the trade closes at the market price (it can fill past the stop in a fast market).
+- **Costs.** The spread at every trade, and the overnight swap, booked as fees.
 
 ### The 100 USD robot
 
-Your real account will start with 100 USD, so **My Gold Auto-Trader** offers one button, *Start the 100 USD robot* (it needs your code). The robot then trades 100 USD on HFM's live prices, from 0.01 ounce: 2 % (2 USD) a trade, profit target at twice the risk, buying and selling, by itself.
-- It has its own account, limits and records. Your robots at HFM and their trades are never touched.
+Your real account will start with 100 USD, so **My Gold Auto-Trader** offers one button, *Start the 100 USD robot* (it needs your code). The robot then trades 100 USD on Exness's live gold prices, from 0.01 ounce: 2 % (2 USD) a trade, profit target at twice the risk, buying and selling, by itself.
+- It has its own account, limits and records. Your robots' Exness demos and their trades are never touched.
 - The emergency stop halts it like every other robot.
 
-It is marked SIMULATED: nothing is sent to HFM until a 100 USD Cent account is connected.
+It is marked SIMULATED: nothing is sent to a broker until a 100 USD Cent account is connected.
 
 Its rules, as you set them on 10 Nov 2026:
 - **The most a trade can lose:** 2 USD, counting the spread, an estimated slippage at both fills, and any commission.
@@ -219,15 +178,6 @@ Its rules, as you set them on 10 Nov 2026:
 - **Losing trades in a row:** after 3, the robot pauses itself and tells you. It trades again when you switch automation ON.
 - **One trade at a time,** and never a bigger trade after a loss.
 - **When it does not trade:** when the size or the stop cannot be calculated, it waits and says why.
-
-### The daily robot (a second HFM demo account)
-
-Since 10 Nov 2026 a second robot can trade its own HFM demo account, through a second MT5 on the Windows virtual machine. It never touches the first robot's account.
-
-- **What it does:** it buys when a day closes above the highest price of the 55 days before, and sells (a short) when a day closes below their lowest price. It closes a trade when a day closes beyond the lowest (for a buy) or highest (for a short) price of the 20 days before. HFM holds its stop-loss at 2 × the daily average range. It makes about 4 trades a year and decides once a day, after HFM's daily close.
-- **Its money:** you choose the amount (2,000 suggested) and the risk per trade, up to 15 %. One ounce, HFM's smallest trade, can lose about 11 % of 2,000 at its stop in 2026. The card suggests the smallest whole percent that carries one ounce today.
-- **Honestly:** over 2015–2026 on HFM's prices it made money on one ounce but has no proven edge. Most trades lose; a few long trends pay. It is a test with virtual money.
-- **START and OFF** are on **My Gold Auto-Trader**, in the *Daily robot* card. START needs your code. OFF needs none, and an open trade keeps HFM's stop-loss.
 
 ## 6. Emergency stop
 
@@ -268,15 +218,12 @@ Use the **Audit** page: every proposal, decision, order step and mode change is 
   - each month and each market.
 - **Read it as a rehearsal, not a promise.** A rule that made money last year can lose next year, and a loss is shown just as plainly. The costs are assumptions; open **How this was tested** for every detail.
 - **Start with $100 (since 24 Oct 2026):** the menu item **Start with $100** explains, in plain numbers, what $100 can do in gold and starts a rehearsal: 100 USDT of simulated money on Binance gold prices, treated exactly like your real $100 will be. First set your Binance fee under Risk policy. The rehearsal decides once a day, risks at most 2 % of its money a trade, and stops for good at 80.
-- **Two rehearsals to compare (since 27 Oct 2026):** besides Binance gold, a second $100 rehearsal runs on HFM's own gold prices with an HFM Cent account's terms (tiny 0.01-ounce trades, no commission, the nightly swap charged). Start with $100 shows both side by side. Gold closes at weekends, so a Friday signal is acted on at Monday's open.
+- **Two rehearsals to compare (27 Oct to 6 Dec 2026):** besides Binance gold, a second $100 rehearsal ran with a Cent account's terms (tiny 0.01-ounce trades, no commission, the nightly swap charged). Since 6 Dec 2026 the SIMULATED 100 USD Cent book on My Gold Auto-Trader shows that from the robots' own Exness trades; the old rehearsal's records are kept. Gold closes at weekends, so a Friday signal is acted on at Monday's open.
 - **Your choices after the audit (since 3 Nov 2026):**
-  - **HFM Cent stops at market,** as a real HFM account does: when gold jumps past its stop, it sells at once at the market price, so the loss can be larger than planned. Binance keeps the stop-limit of a real Binance account: in a jump, you are asked to approve the exit.
-  - **The swap is kept aside:** the HFM rehearsal stops for good a little earlier, keeping back what its next trade could pay in nightly swap (about 0.90), so that it ends at or above 80.
   - **A missed morning is tried again:** if the 03:00 decision is refused only because some data was not there yet, it tries again each hour that day; you are told once.
-  - **Good to know:** on HFM Cent the smallest trade is 0.01 ounce. At half size (after a 10 drop) it may risk more than the 1.00 allowed, and then that rehearsal waits instead of trading; it is told as a skip.
 - **Daily rules (since 24 Oct 2026):** on the setup page you can choose **daily bars** instead of 1-hour bars. A daily rule trades a few times a year and holds for weeks, so fees weigh much less; with $100 that matters most. It decides once a day, around 03:00 in Addis Ababa, and trades by itself (it cannot ask first, because the proposal would expire while you sleep). **What to expect** then replays the rule over up to five years of daily prices.
 - **Your risk policy comes first (since 24 Oct 2026):** besides the auto-trader's own limits, every trade passes your risk policy, which applies to the whole account. The auto-trader now makes a trade smaller rather than have it refused. The setup page tells you where the policy is stricter at your money, and which value to set. The most important one: after **4 losing trades in a row** (max_loss_streak), the policy refuses every new trade on that account until you change it. "What to expect" now shows this too.
-- **More than one auto-trader:** each paper or demo account can run its own, for example the HFM demo on 1-hour bars and a $100 rehearsal on daily bars. The auto-trader page lists them; each is changed and stopped on its own.
+- **More than one auto-trader:** each paper or demo account can run its own, for example a demo account on 1-hour bars and a $100 rehearsal on daily bars. The auto-trader page lists them; each is changed and stopped on its own.
 - **Half size after a bad run:** after five losing trades' worth below its best result, the auto-trader risks half as much on each trade until it recovers; Telegram tells you when it switches.
 - **Every morning on Telegram:** the daily report ends with your auto-trader's state and result, the rule competition's verdict and leader, and gold's price and trend.
 - **Deciding a trade:** every proposal to buy shows "Should I take this trade?". It checks:
@@ -305,7 +252,7 @@ Use the **Audit** page: every proposal, decision, order step and mode change is 
   - which trading session is open now;
   - whether one ounce fits your money.
 - **"Why the auto-trader lost on gold"** replays its rule on the last year twice, with and without costs. It shows what costs took, how trades ended, which hours lost most, and how the trend mattered, in plain sentences.
-- **"How to win on gold"** lists the levers. The biggest is cost: tell the system HFM's real commission (MT5 → History → Commission column; then Risk policy → Fee per venue).
+- **"How to win on gold"** lists the levers. The biggest is cost: tell the system the real commission (MT5 → History → Commission column; then Risk policy → Fee per venue).
 - **"Gold over the long run"** shows what buying a fixed amount every month and holding would have done. It is the bar any gold trading has to beat. It is a benchmark, not advice.
 
 ## 12. The strategy library (BTC and gold)

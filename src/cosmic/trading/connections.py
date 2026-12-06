@@ -342,13 +342,12 @@ def _clean(nickname: str, login: str, server: str, declared_type: str) -> tuple[
     digits = login.strip()
     if not digits.isdigit() or not 1 <= len(digits) <= 15 or int(digits) <= 0:
         raise ValidationFailedError(
-            "Login: the MT5 account number, digits only (myHF → Accounts shows it)"
+            "Login: the MT5 account number, digits only (your Exness Personal Area shows it)"
         )
     server = server.strip()
     if not SERVER_SHAPE.fullmatch(server):
         raise ValidationFailedError(
-            "Server: the MT5 server name exactly as your broker shows it, for example "
-            "HFMarketsGlobal-Demo"
+            "Server: the MT5 server name exactly as your Exness Personal Area shows it"
         )
     if declared_type not in ("DEMO", "REAL"):
         raise ValidationFailedError("Account type: DEMO or REAL")
@@ -357,7 +356,9 @@ def _clean(nickname: str, login: str, server: str, declared_type: str) -> tuple[
 
 def _password(value: str) -> str:
     if not PASSWORD_SHAPE.fullmatch(value):
-        raise ValidationFailedError("Password: 6 to 64 printable characters, as HFM issued it")
+        raise ValidationFailedError(
+            "Password: 6 to 64 printable characters, as the broker issued it"
+        )
     return value
 
 
@@ -560,7 +561,7 @@ async def create(
     nickname, number, server, declared_type = _clean(nickname, login, server, declared_type)
     broker = broker.strip().upper()
     if broker not in BROKERS:
-        raise ValidationFailedError("Broker: HFM or Exness")
+        raise ValidationFailedError("Broker: choose Exness")
     password = _password(password)
     await _server_of_another(conn, server, broker)
     if slot:
@@ -864,8 +865,8 @@ async def start_test(
             code="UNSAFE_SWITCH",
         )
         raise ConflictError(
-            f"Nothing was sent: {problem}. Close them in MT5, or tick 'leave them at HFM' to "
-            "keep them there with their stop-loss (they are never closed or moved)."
+            f"Nothing was sent: {problem}. Close them in MT5, or tick 'leave them at the broker' "
+            "to keep them there with their stop-loss (they are never closed or moved)."
         )
     if problem is not None and await _robot_running_on(conn, c):
         raise ConflictError(f"Nothing was sent: {problem}")
@@ -931,9 +932,8 @@ def advice(code: str | None, message: str, label: str, broker: str = "the broker
     if c == "-6":
         return (
             "The broker refused the sign-in: the login number, the password or the server is "
-            "wrong. Check all three on your broker's site (myHF → Accounts for HFM, the "
-            "Personal Area for Exness) and enter them again; for a REAL account use its "
-            "investor (read-only) password."
+            "wrong. Check all three in your Exness Personal Area and enter them again; for a "
+            "REAL account use its investor (read-only) password."
         )
     if c in ("-10000", "-10001", "-10002", "-10003", "-10004", "-10005"):
         return (
@@ -943,17 +943,17 @@ def advice(code: str | None, message: str, label: str, broker: str = "the broker
     if c == "-2":
         return (
             "MT5 refused the request as invalid: check the login is only digits and the server "
-            "name is complete, for example HFMarketsGlobal-Demo."
+            "name is complete, as your Exness Personal Area shows it."
         )
     if c == "OPEN_ON_CURRENT":
         return (
             f"{label} is signed in to another account with open positions or orders; nothing "
-            "was changed. Close them in MT5, or tick 'leave them at HFM', then test again."
+            "was changed. Close them in MT5, or tick 'leave them at the broker', then test again."
         )
     if c == "WRONG_BROKER":
         return f"{message}: not connected (choose the broker MT5 names, or check the server)."
     if c == "WRONG_TYPE":
-        return f"{message}: not connected (the account type comes from HFM, not the form)."
+        return f"{message}: not connected (the account type comes from the broker, not the form)."
     if c == "OTHER_ACCOUNT":
         return f"MT5 on {label} is signed in to a different account than this one."
     if c == "NOT_SIGNED_IN":
@@ -971,7 +971,7 @@ def advice(code: str | None, message: str, label: str, broker: str = "the broker
         return (
             "This REAL account was signed in with its trading (master) password. The read-only "
             "terminal still refuses every order, but replace it with the investor (read-only) "
-            "password (myHF for HFM, the Personal Area for Exness)."
+            "password (from your Exness Personal Area)."
         )
     return f"MT5 answered: {message or 'no detail'}" + (f" (code {c})" if c else "")
 
@@ -1104,9 +1104,10 @@ async def record_result(
             dedup_key=f"broker.password_refused:{c.id}",
             category=Category.TRADING,
             alert=Alert(
-                title=f"HFM refused the saved password of {c.nickname}",
+                title=f"{c.broker_name} refused the saved password of {c.nickname}",
                 severity="WARNING",
-                what_happened=f"HFM refused the saved password ({c.login_failures + 1} time(s))"
+                what_happened=f"{c.broker_name} refused the saved password "
+                f"({c.login_failures + 1} time(s))"
                 + (" when MT5 restarted signed out." if p.get("automatic") else "."),
                 verified="MT5's own answer, through the bridge.",
                 uncertain="Whether the password was changed in myHF.",
@@ -1128,7 +1129,7 @@ async def save(
     """The wizard's last step: a verified account becomes usable (CONNECTED)."""
     c = await get(conn, connection_id)
     if c.verified_type != c.declared_type or c.verified_at is None:
-        raise ConflictError("test the connection first: HFM must verify the account")
+        raise ConflictError("test the connection first: the broker must verify the account")
     if now - c.verified_at > TEST_VALID:
         raise ConflictError("the last passed test is over 30 minutes old: test again first")
     await conn.execute(
@@ -1186,8 +1187,8 @@ async def disconnect(
         )
         raise ConflictError(
             f"This account has {max(open_here, busy)} open position(s) or order(s). Close them, "
-            "or tick 'leave them at HFM' to keep them there with their stop-loss (never closed "
-            "or moved)."
+            "or tick 'leave them at the broker' to keep them there with their stop-loss (never "
+            "closed or moved)."
         )
     await conn.execute(
         update(broker_connections)
@@ -1205,7 +1206,9 @@ async def disconnect(
         .where(robot_assignments.c.connection_id == c.id)
         .values(connection_id=None, assigned_at=now, assigned_by=_by(actor))
     )
-    note = " (open positions left at HFM with their stop-loss)" if (open_here or busy) else ""
+    note = (
+        " (open positions left at the broker with their stop-loss)" if (open_here or busy) else ""
+    )
     await event(conn, c.id, "DISCONNECTED", True, f"disconnected{note}", now=now, actor=actor)
     await resolve_by_key(
         conn, dedup_key=f"broker.connection:{c.id}", now=now, resolution="disconnected by the owner"
@@ -1287,13 +1290,14 @@ async def assign(
                 c.id,
                 "REFUSED",
                 False,
-                f"{ROBOTS[robot]} refused: it needs a connected account HFM verified as {want}",
+                f"{ROBOTS[robot]} refused: it needs a connected account the broker verified "
+                f"as {want}",
                 now=now,
                 actor=actor,
                 code="WRONG_ACCOUNT",
             )
             raise ConflictError(
-                f"The {ROBOTS[robot]} can only use a connected account that HFM verified as "
+                f"The {ROBOTS[robot]} can only use a connected account that the broker verified as "
                 f"{want}; this one is {c.verified_type or 'not verified'} ({c.status})."
             )
     if current is not None and current != connection_id:
@@ -1314,7 +1318,7 @@ async def assign(
             )
             raise ConflictError(
                 f"The {ROBOTS[robot]} has {open_here} order(s) open on {old.nickname}. Let them "
-                "finish, or tick 'leave them at HFM' (they keep their stop-loss there)."
+                "finish, or tick 'leave them at the broker' (they keep their stop-loss there)."
             )
     await conn.execute(
         pg_insert(robot_assignments)
@@ -1373,7 +1377,7 @@ async def set_execution(
             "activation with a code); connecting a REAL account never enables it."
         )
     if on and not (c.usable and c.verified_type == "DEMO"):
-        raise ConflictError("connect the account and let HFM verify it as DEMO first")
+        raise ConflictError("connect the account and let the broker verify it as DEMO first")
     await conn.execute(
         update(broker_connections)
         .where(broker_connections.c.id == c.id)
@@ -1407,7 +1411,7 @@ async def entry_problem(conn: AsyncConnection, slot: str, now: datetime) -> str 
     if c is None:
         return None
     if not c.usable or c.verified_type != "DEMO":
-        return f"{c.nickname} is not a connected, HFM-verified DEMO account ({c.status})"
+        return f"{c.nickname} is not a connected, broker-verified DEMO account ({c.status})"
     if not c.execution_enabled:
         return f"DEMO execution is off for {c.nickname} (Broker Connections)"
     t = await terminal(conn, slot)
@@ -1418,14 +1422,14 @@ async def entry_problem(conn: AsyncConnection, slot: str, now: datetime) -> str 
             f"MT5 on {c.slot_info.label if c.slot_info else slot} is not signed in to {c.nickname}"
         )
     if t.account.get("trade_mode") != "DEMO":
-        return "HFM no longer reports this account as DEMO"
+        return "the broker no longer reports this account as DEMO"
     if not t.terminal.get("connected"):
-        return "MT5 has lost its link to HFM's server"
+        return "MT5 has lost its link to the broker's server"
     info = c.slot_info
     if info is not None and info.adapter is not None:
         opened = await opened_on(conn, info.adapter)
         if opened is not None and opened != c.fingerprint:
-            return f"the HFM account opened on {info.label} is not {c.nickname}"
+            return f"the account opened on {info.label} is not {c.nickname}"
     return None
 
 
@@ -1460,7 +1464,7 @@ async def robot_account(conn: AsyncConnection, robot: str, now: datetime) -> Rob
     if robot == "LIVE_ROBOT":
         problem = "live trading is not enabled (its own, separate authorization)"
     elif row is None and problem is None:
-        problem = f"no HFM account is opened on {info.label if info else c.slot} yet"
+        problem = f"no account is opened on {info.label if info else c.slot} yet"
     return RobotAccount(c, row.id if row else None, row.alias if row else None, problem)
 
 
@@ -1548,7 +1552,7 @@ async def check_health(db: Database, now: datetime) -> list[str]:
                         verified="The terminal's own report through the bridge.",
                         uncertain="Whether it recovers by itself (MT5 reconnects on its own).",
                         risk_now="No new trade is opened on this account until it is OK; stops "
-                        "already placed stay at HFM.",
+                        "already placed stay at the broker.",
                         action_taken="New entries refused on this account.",
                         owner_action="Usually nothing: it recovers by itself. If it lasts, open "
                         "Admin → Broker Connections and press Test.",

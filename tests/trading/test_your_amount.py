@@ -230,7 +230,7 @@ async def test_the_size_follows_the_amount_in_the_simulation_and_on_the_hfm_demo
     assert (d.smallest, d.smallest_loss, d.contract) == (D(1), D("30.00"), D(100))
     assert d.fix == [
         "At 2 %, it trades from an amount of 1,500.00",
-        "The internal simulation trades from 0.01 ounce on HFM's prices "
+        "The internal simulation trades from 0.01 ounce on the broker's prices "
         "(about 0.30 at the stop, before costs)",
     ]
     assert big.ok and (big.ounces, big.lots, big.loss_at_stop) == (D(1), D("0.01"), D("30.00"))

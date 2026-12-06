@@ -80,11 +80,11 @@ TIMEFRAMES: dict[str, str] = {HOURLY: "1-hour bars", DAILY: "daily bars"}
 DEFAULT_DAYS: dict[str, int] = {HOURLY: 30, DAILY: 90}
 # Rules the auto-trader may run, by key, with their names: a reviewed code change (ADR-030).
 AUTO_RULES: dict[str, str] = {
-    "gold_reading": "HFM gold reading (1-minute, hourly and daily candles)",
-    "gold_daily": "HFM gold daily breakout (Turtle 55/20 on HFM's daily candles)",
-    "gold_m1": "HFM gold, 1-minute entries in the 5- and 15-minute trend (probability model)",
+    "gold_reading": "gold reading (1-minute, hourly and daily candles)",
+    "gold_daily": "gold daily breakout (Turtle 55/20 on the broker's daily candles)",
+    "gold_m1": "gold, 1-minute entries in the 5- and 15-minute trend (probability model)",
     "gold_trend_buy": (
-        "Robot A: HFM gold, BUY in the 4-hour and 1-hour uptrend, SELL in the downtrend "
+        "Robot A: gold, BUY in the 4-hour and 1-hour uptrend, SELL in the downtrend "
         "(15-minute trigger)"
     ),
     "turtle_20_10": "Turtle system 1 (20/10 breakout)",
@@ -175,7 +175,7 @@ def paused(instrument_key: str) -> str | None:
     for key in (instrument_key, AUTO_SIGNAL_SERIES.get(instrument_key, instrument_key)):
         venue = key.rsplit("@", 1)[-1]
         if venue in PAUSED_VENUES:
-            return f"paused: it reads or trades {venue}, which the owner paused (HFM gold only)"
+            return f"paused: it reads or trades {venue}, which the owner paused (gold only)"
     return None
 
 
@@ -627,7 +627,7 @@ async def _grant(
         or account.broker_adapter not in GOLD_READING_ADAPTERS
         or account.kind != "SANDBOX"
     ):
-        raise ConflictError("the gold reading trades HFM's gold on an HFM demo account only")
+        raise ConflictError("the gold reading trades gold on a demo account only")
     if terms.strategy_key == GOLD_DAILY and (
         terms.timeframe != DAILY
         or terms.mode != "AUTO"
@@ -636,8 +636,7 @@ async def _grant(
         or account.kind != "SANDBOX"
     ):
         raise ConflictError(
-            "the daily gold robot trades HFM's gold automatically, on the second HFM demo "
-            "account only"
+            "the daily gold robot trades gold automatically, on the second demo account only"
         )
     if terms.days > MAX_DAYS and not (gold and account.kind in SIMULATED_ACCOUNT_KINDS):
         raise ConflictError(f"a mandate lasts at most {MAX_DAYS} days")

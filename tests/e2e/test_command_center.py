@@ -122,8 +122,8 @@ async def test_gate_c_shows_the_sandbox_contract_runs(db: Database) -> None:
             )
         gates = {g.key: g for g in await readiness(conn, clock.now())}
     reasons = " | ".join(gates["C"].reasons)
-    assert "contract run FAILED on the HFM demo" in reasons  # the latest run, as it is
-    assert f"last PASSED on the HFM demo: {CAPTURE:%Y-%m-%d}" in reasons
+    assert "contract run FAILED on the demo" in reasons  # the latest run, as it is
+    assert f"last PASSED on the demo: {CAPTURE:%Y-%m-%d}" in reasons
     assert "no live adapter exists yet" in reasons and gates["C"].status == "BLOCKED"
 
 

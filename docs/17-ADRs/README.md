@@ -52,3 +52,4 @@
 | [048](ADR-048-a-reference-price-compared-after-its-usual-gap.md) | A reference market's price is compared after its usual gap (R10: Binance's PAXG for Exness's gold) | Accepted |
 | [049](ADR-049-each-robot-sizes-itself-from-its-measured-edge.md) | Each robot sizes itself from its measured edge (AdaptiveRisk, Directive v3 §3): Robot B enforced at its probe size, Robot A in shadow | Accepted |
 | [050](ADR-050-the-100-usd-real-account-simulated-and-robot-a-s-learning-run.md) | The 100 USD real account simulated (a SIMULATED Cent book of both robots' demo trades), the governor of v3 §4, Robot A's learning run at 10,000 (one START with the owner's code), multi-outcome Kelly, the reviewer's oracle in CI | Accepted |
+| [051](ADR-051-exness-only-hfm-dormant-behind-one-switch.md) | Exness only: HFM's code dormant behind one switch (`exness_only.HFM`, off); nothing the owner sees says HFM; no HFM bridge served and no HFM job run; HFM accounts stay disabled | Accepted |

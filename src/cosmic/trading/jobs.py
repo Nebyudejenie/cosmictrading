@@ -50,13 +50,16 @@ async def startup(ctx: WorkerContext) -> None:
             ctx.clock,
             ctx.settings,
             sandbox=binance_testnet.build(ctx.settings, ctx.clock),
-            hfm=HfmBridgeAdapter(ctx.db, ctx.clock, hfm_symbols()),
+            # S139 (Exness only): HFM's bridges are served only while its dormant code is on
+            hfm=HfmBridgeAdapter(ctx.db, ctx.clock, hfm_symbols())
+            if mt5_bridge.shown(mt5_bridge.BRIDGE)
+            else None,
             live=binance_live.build(ctx.settings, ctx.clock),  # None in this build
             hfm_more={  # the other demo bridges: HFM's second (S74), Exness's (S119)
                 b.adapter: HfmBridgeAdapter(
                     ctx.db, ctx.clock, mt5_bridge.symbols_of(b), bridge=b.name
                 )
-                for b in mt5_bridge.BRIDGES.values()
+                for b in mt5_bridge.served()
                 if not b.primary
             },
         )
@@ -108,7 +111,7 @@ async def open_sandbox(ctx: WorkerContext, p: dict[str, Any]) -> uuid.UUID | Non
         if adapter in mt5_bridge.ADAPTERS:
             hfm = svc.brokers.hfms.get(adapter)
             if not isinstance(hfm, HfmBridgeAdapter):
-                raise ConflictError("the HFM bridge adapter is not available on the worker")
+                raise ConflictError("the bridge adapter is not available on the worker")
             balances = await hfm.get_balances(uuid.UUID(int=0))
             fingerprint = await hfm.account_fingerprint()
         else:

@@ -1,0 +1,219 @@
+"""S139, the owner's "EXNESS ONLY" of 2026-12-06: CosmicTrading uses one broker, Exness.
+
+HFM's code stays, dormant behind one switch (``exness_only.HFM``, off), so its history stays readable
+and its tests keep running with it on. With it off, as production ships, nothing the owner sees
+says HFM: every page they can reach from the dashboard, every Telegram command's answer, every
+message the robots sent and the daily, weekly and monthly reports, with both robots on their
+Exness demos and the HFM demo disabled, as production has them."""
+
+from __future__ import annotations
+
+import asyncio
+import html
+import re
+from collections.abc import Iterable
+from datetime import UTC, datetime
+from pathlib import Path
+from urllib.parse import urljoin, urlsplit
+
+import httpx
+import pytest
+from sqlalchemy import select
+
+from cosmic.core import exness_only
+from cosmic.core.config import Settings
+from cosmic.db.engine import Database
+from cosmic.db.schema import notifications
+from cosmic.gold import robot_setup, trend_test
+from cosmic.market import jobs as market_jobs
+from cosmic.notify.alerts import Alert
+from cosmic.notify.telegram.handlers import Update
+from cosmic.notify.telegram.runner import notification_text
+from cosmic.ops.incidents import Category, is_open, raise_incident
+from cosmic.reporting import daily, periodic
+from cosmic.trading.brokers.mt5_bridge import BRIDGE_EXNESS_1, BRIDGE_EXNESS_2
+from cosmic.web.app import create_app
+from tests.helpers import client_for, full_login
+from tests.trading.test_gold_trend_test import RISING_HOURS, TURN_UP
+from tests.trading.test_robots_on_exness import (
+    _exness_world,
+    _hfm_run_of_robot_b,
+    _later,
+    _start,
+    _terminals,
+)
+from tests.trading.test_telegram import TG_ID, linked
+
+pytestmark = [pytest.mark.keeps_binance_paused, pytest.mark.exness_market, pytest.mark.hfm_dormant]
+
+HFM = re.compile(r"\bhfm\b", re.IGNORECASE)
+MOST_PAGES = 400  # a bound on the crawl, reported when reached (never silently)
+COMMANDS = (
+    "/help",
+    "/robots",
+    "/why",
+    "/status",
+    "/approvals",
+    "/trader",
+    "/rehearsal",
+    "/golive",
+    "/gold",
+)
+# Never opened by the crawl: leaving, and what is not a page (files, the bridge's own API)
+NOT_PAGES = ("/logout", "/static/", "/api/", "/bridge/", "/health", "/ready", "/metrics")
+# History is never rewritten: the audit trail and the alerts already sent keep their words. They
+# are counted apart (``history``); every message sent from the switch on is counted itself.
+HISTORY_PAGES = ("/audit", "/alerts")
+# Reasons typed before the switch, quoted as typed where the last change is shown (this world's
+# own: the HFM test world opened its authority and policy with them)
+TYPED_BEFORE = ("HFM demo for tests", "allow HFM gold for tests")
+
+
+def said(text: str) -> list[str]:
+    """Each place ``text`` says HFM, with a little of what is around it."""
+    return [
+        " ".join(text[max(0, m.start() - 50) : m.end() + 50].split()) for m in HFM.finditer(text)
+    ]
+
+
+def readable(page: str) -> str:
+    """A page as its reader meets it: its words, its title and the words its controls show or
+    say aloud (title, alt, aria-label, placeholder), without markup, scripts or styles."""
+    page = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", page)
+    shown = re.findall(r'\b(?:title|alt|aria-label|placeholder)="([^"]*)"', page)
+    words = re.sub(r"(?s)<[^>]+>", " ", page)
+    return html.unescape(" ".join([words, *shown]))
+
+
+def _links(page: str, at: str) -> Iterable[str]:
+    for href in re.findall(r'<a\b[^>]*\bhref="([^"#]+)', page):
+        url = urljoin(at, html.unescape(href))
+        parts = urlsplit(url)
+        if parts.netloc not in ("", "testserver"):
+            continue
+        path = parts.path + (f"?{parts.query}" if parts.query else "")
+        if path.startswith("/") and not path.startswith(NOT_PAGES):
+            yield path
+
+
+async def crawl(c: httpx.AsyncClient, start: Iterable[str]) -> tuple[dict[str, str], list[str]]:
+    """Every page reachable from ``start`` by its links, as the signed-in owner: their readable
+    words by path, and the paths not opened because ``MOST_PAGES`` was reached. A page that
+    fails (5xx) fails the crawl: an error page would hide what the page says."""
+    seen: dict[str, str] = {}
+    todo = list(dict.fromkeys(start))
+    left: list[str] = []
+    while todo:
+        path = todo.pop(0)
+        if path in seen:
+            continue
+        if len(seen) >= MOST_PAGES:
+            left.append(path)
+            continue
+        r = await c.get(path)
+        assert r.status_code < 500, f"{path} failed: {r.status_code}"
+        if r.status_code != 200 or "text/html" not in r.headers.get("content-type", ""):
+            seen[path] = ""
+            continue
+        seen[path] = readable(r.text)
+        todo += [p for p in _links(r.text, path) if p not in seen]
+    return seen, left
+
+
+async def everything_seen(
+    settings: Settings, db: Database, tmp_path: Path
+) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """What the owner meets, by place, with each place it says HFM: production's world (Robot B
+    moved from its HFM demo, now disabled, to its own Exness demo; Robot A on its own; a signal
+    traded), every page, every Telegram answer and message, and the reports; and, apart, the
+    history (``HISTORY_PAGES`` and the messages sent before the switch)."""
+    h, emus, adapters, w = await _exness_world(settings, db)
+    await _hfm_run_of_robot_b(h, tmp_path, settings)  # the HFM past, as production holds it
+    found: dict[str, list[str]] = {}
+    async with _terminals(h, emus, tmp_path):
+        await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
+        await _start(h, robot_setup.ROBOT_A, adapters[BRIDGE_EXNESS_2], settings)
+        switched = h.env.clock.now()  # production since its release: both robots on Exness
+        h.env.clock.advance(seconds=1)
+        # Robot A takes a BUY signal: its messages and its trade on the pages
+        await w.candles("1h", RISING_HOURS, 3.0)
+        await w.candles("15m", TURN_UP, 3.0)
+        await _later(h, emus, 1)
+        for _ in range(50):
+            if await trend_test.decide(db, h.env.clock.now()):
+                break
+            await asyncio.sleep(0.05)
+        for _ in range(4):
+            await h.env.svc.execution.run_cycle()
+        await _later(h, emus, 1)
+        app = create_app(settings, db=db, clock=h.env.clock)
+        async with client_for(app, raise_app_exceptions=False) as c:
+            await full_login(c, h.env.owner, h.env.clock)
+            pages, left = await crawl(c, ["/"])
+        assert not left, f"{len(left)} pages not opened (more than {MOST_PAGES}): {left[:10]}"
+        assert len(pages) > 40  # the crawl reached the site, not only its sign-in
+        history: dict[str, list[str]] = {}
+        for path, words in pages.items():
+            if path.startswith(HISTORY_PAGES):
+                history[f"page {path}"] = said(words)
+                continue
+            for typed in TYPED_BEFORE:
+                words = words.replace(typed, "")
+            found[f"page {path}"] = said(words)
+        bot, _ = await linked(h.env)
+        for command in COMMANDS:
+            replies = await bot.handle(Update(TG_ID, TG_ID, "private", text=command))
+            found[f"Telegram {command}"] = said("\n".join(r.text for r in replies))
+        now = h.env.clock.now()
+        async with db.connect() as conn:
+            found["the daily report"] = said(await daily.daily_report(conn, now))
+            for p in (periodic.last_week(now), periodic.last_month(now)):
+                found[f"the report {p.label}"] = said(await periodic.period_report(conn, p, now))
+            for n in await conn.execute(
+                select(notifications.c.kind, notifications.c.payload, notifications.c.created_at)
+            ):
+                text = notification_text(n.kind, dict(n.payload))
+                into = found if n.created_at > switched else history
+                into.setdefault(f"message {n.kind}", []).extend(said(text))
+    return (
+        {where: places for where, places in found.items() if places},
+        {where: places for where, places in history.items() if places},
+    )
+
+
+async def test_nothing_the_owner_sees_says_hfm(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    assert not exness_only.hfm()  # as production ships
+    found, history = await everything_seen(settings, db, tmp_path)
+    kept = sum(len(v) for v in history.values())
+    print(f"\nhistory, kept as it was: HFM {kept} times in {len(history)} places")
+    total = sum(len(v) for v in found.values())
+    print(f"\nHFM said {total} times in {len(found)} places")  # the report's count
+    for where, places in sorted(found.items()):
+        print(f"{len(places):4}  {where}: {places[0]}")
+    assert not found, f"HFM said {total} times in {len(found)} places: {sorted(found)}"
+
+
+async def test_hfm_alarms_close_while_it_is_dormant_and_terminal_3_s_stay(db: Database) -> None:
+    """Production on 2026-12-06 held four open alarms about the HFM demos' silent bridges and
+    accounts. The market data's watch closes them while HFM is dormant; an alarm about terminal 3
+    (``hfm-real``: the owner's real Exness account, read-only) is never closed by it."""
+    now = datetime(2026, 12, 7, 9, 0, tzinfo=UTC)
+    alarm = Alert("t", "WARNING", "w", "v", "u", "r", "a", "o")
+    keys = (
+        "data.bridge_offline:hfm-demo",
+        "data.fast_lane_silent:hfm-demo",
+        "accounting.venue_unreachable:hfm-demo-2",
+        "data.source_stale:hfm_mt5_bridge",
+        "data.bridge_offline:hfm-real",
+        "data.bridge_offline:exness-demo-1",
+    )
+    async with db.transaction() as conn:
+        for key in keys:
+            await raise_incident(
+                conn, dedup_key=key, category=Category.DATA, alert=alarm, now=now, telegram=False
+            )
+        assert await market_jobs.rest_dormant_hfm(conn, now) == 4
+        still = {k for k in keys if await is_open(conn, k)}
+    assert still == {"data.bridge_offline:hfm-real", "data.bridge_offline:exness-demo-1"}

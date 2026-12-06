@@ -21,6 +21,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from cosmic.core import exness_only
 from cosmic.core.errors import NotFoundError
 from cosmic.core.labels import DataLabel
 from cosmic.core.money import BPS
@@ -103,6 +104,8 @@ async def _daily(conn: AsyncConnection, key: str) -> Market | None:
 
 async def _market(conn: AsyncConnection) -> tuple[md.InstrumentView, str] | None:
     for traded, signal in GOLD_MARKETS:
+        if exness_only.hidden(traded):  # S139: HFM's, while it is dormant
+            continue
         try:
             return await md.instrument_by_key(conn, traded), signal
         except NotFoundError:

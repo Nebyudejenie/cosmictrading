@@ -53,8 +53,8 @@ WAITING = ("PROPOSED", "APPROVED", "REQUIRES_REAPPROVAL")
 
 # Each robot named as the owner knows it (S112): two robots now trade two HFM demos.
 ROBOT_NAMES = {
-    mandates.GOLD_TREND_BUY: "Robot A (HFM demo 2)",
-    mandates.GOLD_M1: "Robot B (HFM demo)",
+    mandates.GOLD_TREND_BUY: "Robot A (demo 2)",
+    mandates.GOLD_M1: "Robot B (demo)",
 }
 
 
@@ -442,7 +442,7 @@ async def record_final(
             conn,
             kind="gold_sim",
             payload={
-                "text": f"{robot_name(m.strategy_key)}: every trade closed at HFM; the "
+                "text": f"{robot_name(m.strategy_key)}: every trade closed at the broker; the "
                 "session's final net "
                 f"result is {net:+,.2f} USD (after commission and swap)."
             },

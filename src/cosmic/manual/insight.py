@@ -42,7 +42,7 @@ NEWS = (
     "News: not checked. No economic-calendar source is connected, so no news warning can be "
     "given; look at the calendar yourself before a trade."
 )
-LAB = "HFM gold, 2022-11 to 2026-11 (the lab's Run 8, HFM's spread and swap included)"
+LAB = "gold, 2022-11 to 2026-11 (the lab's Run 8, the broker's spread and swap included)"
 FORWARD_MIN = 30  # closed forward-test trades before a probability counts as verified
 SWING = 2  # a swing high (low) is above (below) the two candles on each side
 CALM, NORMAL, HIGH = "calm", "normal", "high"
@@ -376,7 +376,7 @@ def _context(
         Criterion(
             "Before the weekend",
             left is None or left >= WEEKEND_HOURS,
-            "not a Friday" if left is None else f"{left} hours to HFM's weekly close",
+            "not a Friday" if left is None else f"{left} hours to the broker's weekly close",
         )
     )
     return tuple(out)
@@ -417,7 +417,8 @@ def _stand_aside(
     left = hours_to_weekly_close(now)
     if left is not None and left < WEEKEND_HOURS:
         out.append(
-            f"HFM closes for the weekend in {left} hours: a weekend gap can jump the stop-loss"
+            f"The broker closes for the weekend in {left} hours: a weekend gap can jump the "
+            "stop-loss"
         )
     return out
 
@@ -460,14 +461,14 @@ async def build(
                 "none",
                 NO_TRADE,
                 None,
-                "no current HFM price: the market is closed or the terminals are not reporting",
+                "no current price: the market is closed or the terminals are not reporting",
                 no_trade=("no current price",),
                 levels=tuple(await _levels(conn)),
                 market=await market_now(conn, None, now),
                 forward=forward,
             )
         bid, ask = price.bid, price.ask
-        source = "HFM's price from your demo terminal (your live account is not reporting)"
+        source = "The broker's price from your demo terminal (your live account is not reporting)"
     reading = await trend_test.reading_now(conn, now, sell=True)
     levels = tuple(await _levels(conn))
     market = await market_now(conn, (bid + ask) / 2, now)

@@ -52,11 +52,9 @@ ENVIRONMENTS: dict[tuple[str, str], Environment] = {
     ("SANDBOX", "binance_spot_testnet"): Environment(
         "TESTNET", "Binance Spot Test Network", "virtual funds"
     ),
-    ("SANDBOX", "hfm_mt5_demo"): Environment(
-        "DEMO", "HFM MetaTrader 5 demo account", "virtual funds"
-    ),
+    ("SANDBOX", "hfm_mt5_demo"): Environment("DEMO", "MetaTrader 5 demo account", "virtual funds"),
     ("SANDBOX", "hfm_mt5_demo_2"): Environment(  # the second HFM demo account (S74)
-        "DEMO", "HFM MetaTrader 5 demo account 2", "virtual funds"
+        "DEMO", "MetaTrader 5 demo account 2", "virtual funds"
     ),
     ("SANDBOX", "exness_mt5_demo"): Environment(  # the owner's Exness demo (S119)
         "DEMO", "Exness MetaTrader 5 demo account (tests the portal)", "virtual funds"

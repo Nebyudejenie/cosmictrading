@@ -149,7 +149,7 @@ def session_ends(now: datetime, until: datetime) -> str | None:
     while t <= until:
         closed = session_closed(t)
         if closed is not None:
-            return closed.replace("HFM's", "the")
+            return closed
         t += SESSION_STEP
     return None
 
@@ -187,7 +187,7 @@ async def refusal(conn: AsyncConnection, now: datetime) -> str | None:
         return problem.replace("HFM", "Exness")
     closed = session_closed(now) or session_closed(now + OPEN_AHEAD)
     if closed is not None:
-        return closed.replace("HFM's", "the").replace("closes soon", "closes within the hour")
+        return closed.replace("closes soon", "closes within the hour")
     account_id = await conn.scalar(select(accounts.c.id).where(accounts.c.alias == alias))
     busy = await conn.scalar(
         select(func.count())

@@ -120,7 +120,7 @@ def test_the_weekly_close_and_the_reasons_to_stand_aside() -> None:
     why = _stand_aside("BUY", D("3538.59"), D("10"), market, friday, D("1.20"), D("0.34"))
     assert why[0].startswith("resistance at 3545.00 is nearer than the stop distance (10.00)")
     assert why[1].startswith("the spread is 1.20, 3.5 times its usual 0.34")
-    assert why[2].startswith("HFM closes for the weekend in 1.5 hours")
+    assert why[2].startswith("The broker closes for the weekend in 1.5 hours")
     calm = _stand_aside("BUY", D("3538.59"), D("5"), market, START, D("0.35"), D("0.34"))
     assert calm == []  # 6.41 away is beyond a 5.00 stop; a usual spread; a Monday
     crit = {c.name: c for c in _context("BUY", D("3538.59"), D("3558.59"), D("10"), market, START)}

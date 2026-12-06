@@ -45,7 +45,7 @@
 {% if alias and policy_missing %}
 <section class="card card-attention" aria-labelledby="allow-h">
   <h2 id="allow-h">Allow your Exness demo in your risk policy</h2>
-  <p>Your risk policy does not allow everything your Exness demo needs yet{% if policy_missing == ["allowed_order_types"] %} (a pending order that waits for gold to rise or fall to its price){% endif %}, so such a trade would be refused before it is sent. This adds only what is missing, for your demo account <strong>{{ alias }}</strong>: Exness and its gold, a SELL there, a pending order that waits for gold to reach its price, a gold trade on margin (at most 1:50, as your HFM demo), no fee beyond the spread, and that one account's own limits for your PDF plan (two trades of 10 % open at once). Nothing else in your policy changes, and nothing reaches your real account.</p>
+  <p>Your risk policy does not allow everything your Exness demo needs yet{% if policy_missing == ["allowed_order_types"] %} (a pending order that waits for gold to rise or fall to its price){% endif %}, so such a trade would be refused before it is sent. This adds only what is missing, for your demo account <strong>{{ alias }}</strong>: Exness and its gold, a SELL there, a pending order that waits for gold to reach its price, a gold trade on margin (at most 1:50), no fee beyond the spread, and that one account's own limits for your PDF plan (two trades of 10 % open at once). Nothing else in your policy changes, and nothing reaches your real account.</p>
   {% if principal.has("CHANGE_RISK_LIMITS") %}
   <form method="post" action="/manual/demo/allow" class="inline-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

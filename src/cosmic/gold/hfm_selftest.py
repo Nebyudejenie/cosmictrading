@@ -49,7 +49,7 @@ from cosmic.trading.policy import active_policy
 from cosmic.trading.proposals import Candidate, entry_held
 
 TIME_LIMIT = timedelta(minutes=15)  # a test trade its target has not closed is closed then
-OLD_BRIDGE = "the HFM bridge is older than version 5"  # the SELL then follows by itself
+OLD_BRIDGE = "the bridge is older than version 5"  # the SELL then follows by itself
 ENDED = ("BLOCKED", "REJECTED", "EXPIRED", "NON_EXECUTABLE", "CANCELLED", "SUPERSEDED")
 SIDES = ("BUY", "SELL")
 
@@ -94,7 +94,7 @@ async def start(
 ) -> uuid.UUID:
     """A new run under ``m`` (Automatic only: an asked trade would wait for the owner)."""
     if m.strategy_key != mandates.GOLD_READING or m.mode != "AUTO":
-        raise ConflictError("the self-test runs under My Gold Auto-Trader on HFM Demo, Automatic")
+        raise ConflictError("the self-test runs under My Gold Auto-Trader on Demo, Automatic")
     if await open_run(conn, m.id) is not None:
         raise ConflictError("a self-test is already running")
     run_id = uuid7()
@@ -210,7 +210,7 @@ async def _finish(
     await notify_owners(
         conn,
         kind="gold_sim",
-        payload={"text": f"HFM DEMO SELF-TEST {outcome}: {summary(evidence)}"},
+        payload={"text": f"DEMO SELF-TEST {outcome}: {summary(evidence)}"},
         now=now,
         dedup_key=f"gold-hfm-selftest:{run.id}:done",
     )
@@ -232,18 +232,19 @@ def summary(evidence: dict[str, Any]) -> str:
         words = f"{side} {opened.get('ounces', '?')} oz"
         if opened:
             words += (
-                f" at {opened.get('price')} (HFM deal {opened.get('deal')}), stop-loss "
-                f"{opened.get('stop_at_hfm')} held by HFM on position {opened.get('position')}"
+                f" at {opened.get('price')} (the broker's deal {opened.get('deal')}), stop-loss "
+                f"{opened.get('stop_at_hfm')} held by the broker on position "
+                f"{opened.get('position')}"
             )
         if closed:
             words += (
-                f"; closed by {closed.get('by')} at {closed.get('price')} (HFM deal "
+                f"; closed by {closed.get('by')} at {closed.get('price')} (the broker's deal "
                 f"{closed.get('deal')}), result {closed.get('result')}"
             )
         parts.append(words)
     rec = evidence.get("reconciliation") or {}
     if rec:
-        parts.append(f"books against HFM: {rec.get('status')} (check {rec.get('run')})")
+        parts.append(f"books against the broker: {rec.get('status')} (check {rec.get('run')})")
     parts.append(str(evidence.get("outcome", "")))
     return "; ".join(p for p in parts if p)
 
@@ -259,9 +260,9 @@ async def _step(conn: AsyncConnection, run: Any, now: datetime) -> str:
                 conn, run, evidence, "REPLACED", "replaced by your newer START", now, tell=False
             )
         why = {
-            "REVOKED": "you switched HFM Demo off before it finished",
-            "STOPPED": f"HFM Demo stopped before it finished ({m.end_reason})",
-        }.get(m.status, "HFM Demo ended before it finished")
+            "REVOKED": "you switched Demo off before it finished",
+            "STOPPED": f"Demo stopped before it finished ({m.end_reason})",
+        }.get(m.status, "Demo ended before it finished")
         return await _finish(conn, run, evidence, "FAILED", why, now)
     if run.phase == "RECONCILE":
         return await _reconcile(conn, run, m, evidence, now)
@@ -294,7 +295,7 @@ async def _open(
         if why is not None:
             evidence["SELL"] = {"skipped": why}
             if why == OLD_BRIDGE:
-                evidence["SELL"]["follows"] = "runs by itself once HFM's bridge is version 5"
+                evidence["SELL"]["follows"] = "runs by itself once the bridge is version 5"
             await _save(conn, run, now, phase="RECONCILE", evidence=evidence)
             return "SELL_SKIPPED"
     price = await sim.price_now(conn, now)
@@ -315,7 +316,12 @@ async def _open(
     if abs(entry - stop) * lot > m.max_loss_per_trade:
         evidence[side] = {"skipped": "1 ounce would risk more than your loss a trade now"}
         return await _finish(
-            conn, run, evidence, "FAILED", "HFM's smallest trade does not fit your risk now", now
+            conn,
+            run,
+            evidence,
+            "FAILED",
+            "The broker's smallest trade does not fit your risk now",
+            now,
         )
     candidate = Candidate.model_validate(
         {
@@ -335,24 +341,25 @@ async def _open(
             "time_in_force": "IOC",
             "horizon": "minutes",
             "thesis": (
-                f"HFM demo SELF-TEST ({side}), asked by the owner to prove the automatic "
-                "workflow: the smallest gold trade, its stop-loss held by HFM, closed by itself "
+                f"demo SELF-TEST ({side}), asked by the owner to prove the automatic "
+                "workflow: the smallest gold trade, its stop-loss held by the broker, closed by "
+                "itself "
                 "at a near take-profit or after 15 minutes, then reconciled. Not a trading idea."
             ),
             "plain_summary": (
-                f"HFM demo self-test: {'sell (short)' if short else 'buy'} {lot.normalize():f} "
+                f"demo self-test: {'sell (short)' if short else 'buy'} {lot.normalize():f} "
                 f"ounce, stop-loss {stop}, take-profit {target}, closed within 15 minutes."
             ),
             "evidence": [
                 {
                     "kind": "QUOTE",
                     "ref": f"quote:{hfm_demo.GOLD}",
-                    "summary": f"HFM bid {price.bid} / ask {price.ask}",
+                    "summary": f"The broker bid {price.bid} / ask {price.ask}",
                 },
                 {
                     "kind": "NOTE",
                     "ref": f"selftest:{run.id}",
-                    "summary": "the owner's HFM demo self-test",
+                    "summary": "the owner's demo self-test",
                 },
             ],
             "counterarguments": [
@@ -363,7 +370,7 @@ async def _open(
                 {"name": "Target", "description": f"Gold reaches {target}: closed there."},
                 {"name": "Time", "description": "Not reached in 15 minutes: closed at the price."},
             ],
-            "invalidation": [f"HFM's price reaches the stop {stop}"],
+            "invalidation": [f"The broker's price reaches the stop {stop}"],
             "entry_conditions": f"Limit {side.lower()} at {entry}, now or never",
             "management_plan": {
                 "stop_loss": {"stop_price": stop, "limit_price": stop},
@@ -422,7 +429,12 @@ async def _follow(
             )
         if entry is not None and entry.status in ("EXPIRED", "REJECTED", "CANCELLED"):
             return await _finish(
-                conn, run, {**evidence, side: e}, "FAILED", f"HFM did not fill the {side}", now
+                conn,
+                run,
+                {**evidence, side: e},
+                "FAILED",
+                f"The broker did not fill the {side}",
+                now,
             )
         return ""
     if "opened" not in e:
@@ -519,7 +531,7 @@ async def _follow(
         how = {
             "TAKE_PROFIT": "its take-profit",
             "EXIT": "the time limit",
-            "STOP_LOSS": "its stop-loss at HFM",
+            "STOP_LOSS": "its stop-loss at the broker",
         }.get(closer.purpose if closer is not None else "", "a close")
         if closer is not None and closer.purpose == "EXIT":  # booked from HFM's own deal?
             first = await conn.scalar(
@@ -529,7 +541,7 @@ async def _follow(
                 .limit(1)
             )
             if "closed_at_take_profit" in (first or {}):
-                how = "its take-profit, held and executed by HFM"
+                how = "its take-profit, held and executed by the broker"
             elif "closed_by_hand" in (first or {}):
                 how = "a close by hand in MT5"
         e["closed"] = {
@@ -571,7 +583,12 @@ async def _reconcile(
     evidence["reconciliation"] = {"run": str(rec.id), "status": rec.status, "at": rec.started_at}
     if rec.status != "PASSED":
         return await _finish(
-            conn, run, evidence, "FAILED", "the check of our books against HFM did not pass", now
+            conn,
+            run,
+            evidence,
+            "FAILED",
+            "the check of our books against the broker did not pass",
+            now,
         )
     tested = [s for s in SIDES if (evidence.get(s) or {}).get("closed")]
     return await _finish(
@@ -579,7 +596,8 @@ async def _reconcile(
         run,
         evidence,
         "PASSED",
-        f"{' and '.join(tested)} executed by HFM, protected by HFM's stop-loss, closed by "
-        "themselves and reconciled with HFM",
+        f"{' and '.join(tested)} executed by the broker, protected by the broker's stop-loss, "
+        "closed by "
+        "themselves and reconciled with the broker",
         now,
     )

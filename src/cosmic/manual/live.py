@@ -49,7 +49,7 @@ CONNECTED, STALE, NOT_LIVE, NOT_LINKED, NO_TERMINAL, SIGNED_OUT, NOT_READ_ONLY, 
 LABELS = {
     CONNECTED: "LIVE-CONNECTED · READ-ONLY",
     STALE: "NOT CURRENT",
-    NOT_LIVE: "NOT A REAL HFM OR EXNESS ACCOUNT",
+    NOT_LIVE: "NOT A REAL EXNESS ACCOUNT",
     NOT_LINKED: "NOT VERIFIED",
     NO_TERMINAL: "NOT CONNECTED",
     SIGNED_OUT: "SIGNED OUT",
@@ -481,7 +481,7 @@ async def read(conn: AsyncConnection, now: datetime) -> LiveAccount:
     refuses = terminal.get("read_only") is True
     clock = clock_ok(offset_ms, now, broker, confirmed)
     if broker is None or broker.published_clock:
-        clock_seen = "HFM's clock is New York + 7 hours" + (
+        clock_seen = "The broker's clock is New York + 7 hours" + (
             "" if clock else f"; the bridge measured {offset_ms} ms: prices treated as old"
         )
     else:

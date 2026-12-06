@@ -89,7 +89,7 @@ def test_hfms_smallest_trade_too_big_for_the_risk_is_refused_with_its_numbers() 
     s = _size(Ticket(BUY, D("4000.35"), D("3990.35"), D("4020.35"), risk_pct=D(1)), "100")
     assert s.blocked and s.lots == 0
     (why,) = [x.text for x in s.lines if x.level == BLOCK]
-    assert why.startswith("HFM's smallest trade (0.01 lot) would lose 10.00 at this stop-loss")
+    assert why.startswith("Exness's smallest trade (0.01 lot) would lose 10.00 at this stop-loss")
     assert "10.00 % of equity" in why
 
 
@@ -102,7 +102,7 @@ def test_the_risk_limit_the_margin_and_hfms_stop_distance_are_enforced() -> None
         Ticket(BUY, D("4000.35"), D("4000.00"), None, risk_pct=D(1)),
         spec=GOLD.__class__(**{**GOLD.__dict__, "stops_level": 50}),
     )
-    assert near.blocked and "HFM allows no closer than 0.50" in near.lines[-1].text
+    assert near.blocked and "Exness allows no closer than 0.50" in near.lines[-1].text
     tight = _size(Ticket(BUY, D("4000.35"), D("3999.85"), D("4001.35"), risk_pct=D(1)))
     assert any("within two spreads" in x.text for x in tight.lines)
     far = _size(Ticket(BUY, D("4010.00"), D("4005.00"), D("4020.00"), risk_pct=D(1)))
@@ -112,7 +112,7 @@ def test_the_risk_limit_the_margin_and_hfms_stop_distance_are_enforced() -> None
         "10000000",
         margin_free=D("100000000"),
     )
-    assert cap.lots == D(50) and any("HFM's largest trade" in x.text for x in cap.lines)
+    assert cap.lots == D(50) and any("Exness's largest trade" in x.text for x in cap.lines)
 
 
 def test_a_cent_accounts_margin_is_counted_in_cents() -> None:

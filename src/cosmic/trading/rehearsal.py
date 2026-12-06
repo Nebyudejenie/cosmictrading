@@ -29,6 +29,7 @@ from decimal import ROUND_DOWN, ROUND_UP, Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from cosmic.core import exness_only
 from cosmic.core.config import Settings
 from cosmic.core.errors import ConflictError, CosmicError, NotFoundError, ValidationFailedError
 from cosmic.core.logs import get_logger
@@ -85,6 +86,14 @@ REHEARSALS: dict[str, Venue] = {
     ),
 }
 FIRST = REHEARSALS["binance"]
+
+
+def rehearsals() -> dict[str, Venue]:
+    """The rehearsals in use: S139, HFM's Cent one only while HFM's code is on
+    (``exness_only.HFM``); its account and records are kept as they are."""
+    return {k: v for k, v in REHEARSALS.items() if not exness_only.hidden(v.venue)}
+
+
 ALIAS, MARKET, VENUE, CURRENCY = FIRST.alias, FIRST.market, FIRST.venue, FIRST.currency
 START = Decimal(100)
 CENT = Decimal("0.01")
@@ -306,7 +315,7 @@ async def renew_due(conn: AsyncConnection, now: datetime) -> list[uuid.UUID]:
     rehearsal in its own savepoint: one never undoes the other. A renewal that needs the owner
     is told once. Returns the new runs."""
     renewed: list[uuid.UUID] = []
-    for key in REHEARSALS:
+    for key in rehearsals():
         acct = await account(conn, key)
         prev = None if acct is None else await _expired_to_renew(conn, acct)
         if prev is None:

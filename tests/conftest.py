@@ -188,6 +188,18 @@ def _hfm_market_data(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyP
 
 
 @pytest.fixture(autouse=True)
+def _hfm_code_on(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """S139 (the owner's "EXNESS ONLY" of 2026-12-06): HFM's code ships dormant (``exness_only.HFM``
+    off) and is kept with its tests, which run it switched on; those marked ``hfm_dormant`` test
+    the product as it ships."""
+    if "hfm_dormant" in request.keywords:
+        return
+    from cosmic.core import exness_only
+
+    monkeypatch.setattr(exness_only, "HFM", True)
+
+
+@pytest.fixture(autouse=True)
 def _robot_edges_measured_afresh() -> None:
     """Robot B's measured edge is kept for 10 minutes in the process (S137): each test measures
     its own database's."""

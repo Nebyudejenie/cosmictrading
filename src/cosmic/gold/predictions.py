@@ -77,7 +77,7 @@ async def ensure(conn: AsyncConnection, now: datetime, model: Model | None = Non
         return pred
     price = await sim.price_now(conn, now)
     if price is None and pred.p_buy is not None:
-        pred = replace(pred, p_buy=None, p_sell=None, setup=WAIT, why="no current HFM price")
+        pred = replace(pred, p_buy=None, p_sell=None, setup=WAIT, why="no current price")
     await conn.execute(
         pg_insert(gold_predictions)
         .values(

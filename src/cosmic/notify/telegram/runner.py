@@ -77,7 +77,7 @@ def notification_text(kind: str, payload: dict[str, Any]) -> str:
     if kind == "order_fill":
         env = str(ref or "")
         where = (
-            "confirmed by HFM: HFM demo, virtual money"
+            "confirmed by the broker: demo, virtual money"
             if env.endswith("· DEMO]")
             else "SIMULATED, not sent to a broker"
             if env.endswith("· PAPER]")

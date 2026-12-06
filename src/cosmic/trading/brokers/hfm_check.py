@@ -128,7 +128,7 @@ async def _steps(
     check(
         "the resting order carries its stop-loss",
         held == [req.attached_stop],
-        f"HFM reports {held}" if held != [req.attached_stop] else "",
+        f"The broker reports {held}" if held != [req.attached_stop] else "",
     )
     listed = await adapter.list_open_orders(ACCOUNT)
     check("listed among open orders", any(o.client_order_id == coid for o in listed), "")

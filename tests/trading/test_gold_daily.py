@@ -226,7 +226,7 @@ async def test_the_daily_robot_is_only_for_the_second_demo_automatic_and_up_to_1
                 **common,  # type: ignore[arg-type]
             )
             async with db.transaction() as conn:
-                with pytest.raises(ConflictError, match="the second HFM demo account only"):
+                with pytest.raises(ConflictError, match="the second demo account only"):
                     await mandates.grant(
                         conn,
                         principal=principal_for(h.env.owner, h.env.clock),
@@ -247,7 +247,7 @@ async def test_the_owner_starts_and_stops_the_daily_robot_on_the_gold_page(
         async with client_for(app) as c:
             await full_login(c, h.env.owner, h.env.clock)
             page = (await c.get("/gold/sim")).text
-            assert "Daily robot" in page and "the second HFM demo account is not open yet" in page
+            assert "Daily robot" in page and "the second demo account is not open yet" in page
             assert "START the daily robot" not in page
             assert await open_second(h, second) is not None  # type: ignore[arg-type]
             await _no_hfm_fee(h)

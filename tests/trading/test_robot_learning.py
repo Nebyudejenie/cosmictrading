@@ -134,7 +134,7 @@ async def test_robot_b_takes_every_setup_on_its_demo_and_learns_from_each_trade(
                 assert list(await conn.execute(select(robot_tickets))) == []
             assert intent.details["learning"] is True and intent.details["practice"] is False
             assert intent.plain_summary.startswith(
-                "HFM demo: buy 1 ounce of gold. LEARNING trade on the demo, every setup by itself"
+                "demo: buy 1 ounce of gold. LEARNING trade on the demo, every setup by itself"
             )
 
             # HFM's stop-loss closes it: the card counts a loss, and the owner is told once.

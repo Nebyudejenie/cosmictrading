@@ -54,7 +54,7 @@ SANDBOXES = {
         "Binance test network",
     ),
     mt5_bridge.ADAPTER: SandboxVenue(
-        mt5_bridge.ADAPTER, mt5_bridge.VENUE, mt5_bridge.QUOTE, "HFMarketsGlobal-Demo", "HFM demo"
+        mt5_bridge.ADAPTER, mt5_bridge.VENUE, mt5_bridge.QUOTE, "HFMarketsGlobal-Demo", "demo"
     ),
     # The second HFM demo account, with its own MT5 terminal and bridge (S74): the daily robot's.
     mt5_bridge.ADAPTER_2: SandboxVenue(
@@ -62,7 +62,7 @@ SANDBOXES = {
         mt5_bridge.VENUE,
         mt5_bridge.QUOTE,
         "HFMarketsGlobal-Demo",
-        "HFM demo 2",
+        "demo 2",
     ),
     # The owner's Exness demo on terminal 3's demo bridge (S119, ADR-042): the portal's orders
     # are tested there before any real one.
@@ -266,7 +266,7 @@ async def open_sandbox_account(
         other = await mt5_account_in_use(conn, key_fingerprint, adapter)
         if other is not None:
             raise ConflictError(
-                f"this MT5 demo account is already {other}'s: each HFM bridge needs its own demo "
+                f"this MT5 demo account is already {other}'s: each bridge needs its own demo "
                 "account, or two robots would trade one account"
             )
     free = {b.asset: b.available for b in balances}

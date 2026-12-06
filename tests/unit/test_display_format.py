@@ -66,10 +66,10 @@ def test_every_proposal_names_its_environment() -> None:
         return tg.proposal_summary("T-1", packet, "PROPOSED").splitlines()[0]
 
     hfm = summary({"alias": "hfm-demo", "kind": "SANDBOX", "adapter": "hfm_mt5_demo"})
-    assert hfm == "T-1 — PROPOSED [SIMULATED · DEMO — HFM MetaTrader 5 demo account, virtual funds]"
+    assert hfm == "T-1 — PROPOSED [SIMULATED · DEMO — MetaTrader 5 demo account, virtual funds]"
     testnet = summary({"alias": "t", "kind": "SANDBOX", "adapter": "binance_spot_testnet"})
     assert "[SIMULATED · TESTNET — Binance Spot Test Network, virtual funds]" in testnet
-    assert "Binance" not in hfm and "HFM" not in testnet
+    assert "Binance" not in hfm and "The broker" not in testnet
     # Packets stored before the adapter was recorded still say what they are.
     assert "[SIMULATED · PAPER — paper simulator, simulated money]" in summary(
         {"alias": "paper-main", "kind": "PAPER"}
@@ -149,7 +149,7 @@ def test_alerts_and_order_messages_name_the_account_and_its_environment() -> Non
     assert alert_headline(older) == "stale"
     fill = {"client_order_id": "ct-1-E", "status": "FILLED", "filled_qty": "1", "avg_price": "2"}
     assert notification_text("order_fill", {**fill, "account_ref": ref}) == (
-        f"Order ct-1-E on {ref}: FILLED 1 @ 2 (confirmed by HFM: HFM demo, virtual money)"
+        f"Order ct-1-E on {ref}: FILLED 1 @ 2 (confirmed by the broker: demo, virtual money)"
     )
     paper = "rehearsal [SIMULATED · PAPER]"
     assert notification_text("order_fill", {**fill, "account_ref": paper}) == (

@@ -147,9 +147,10 @@ BUY_SIDE = Side(
     worst_drawdown_r=D_("22.6"),
     worst_streak=9,
     evidence=(
-        "the BUY side's 372 trades on HFM's gold, 2022-11 to 2026-11 (the lab's Run 8): the "
+        "the BUY side's 372 trades on gold, 2022-11 to 2026-11 (the lab's Run 8): the "
         "target first 36.6 % (36.3 % on 2025-2026, kept apart for testing), the stop first "
-        "54.6 %, the rest closed after 24 hours; +0.177 R a trade after HFM's spread and swap "
+        "54.6 %, the rest closed after 24 hours; +0.177 R a trade after the broker's spread and "
+        "swap "
         "(t 2.41)"
     ),
 )
@@ -176,9 +177,9 @@ SELL_SIDE = Side(
     worst_drawdown_r=D_("13.2"),
     worst_streak=8,
     evidence=(
-        "the SELL side's 224 trades on HFM's gold, 2022-11 to 2026-11 (the lab's Run 8): the "
+        "the SELL side's 224 trades on gold, 2022-11 to 2026-11 (the lab's Run 8): the "
         "target first 31.2 % (32.8 % on 2025-2026), the stop first 61.6 %; +0.030 R a trade "
-        "after HFM's spread (t 0.32): about break-even, no evidence of an edge"
+        "after the broker's spread (t 0.32): about break-even, no evidence of an edge"
     ),
 )
 SIDES = {trend_buy.BUY: BUY_SIDE, trend_buy.SELL: SELL_SIDE}
@@ -421,7 +422,7 @@ async def demo_check(conn: AsyncConnection, price: sim.Price, distance: Decimal)
     return {
         "step_oz": str(step.normalize()),
         "risk_at_step_usd": str(at_step),
-        "verdict": f"refused on the connected HFM demo: its smallest trade ({step.normalize():f} "
+        "verdict": f"refused on the connected demo: its smallest trade ({step.normalize():f} "
         f"oz) would risk {at_step} USD, more than your {MAX_RISK:.2f}",
     }
 
@@ -482,7 +483,7 @@ async def _decide_one(
     st = await sim.state(conn, account_id, price, now)
     why = sim.limits_hold(s, st, side) or await sim.halted(conn)
     if why is None and (tick is None or reading.atr is None):
-        why = "HFM's gold has no price step or volatility reported yet"
+        why = "gold has no price step or volatility reported yet"
     found: trend_buy.Levels | str | None = None
     sz: sim.Size | None = None
     if why is None:

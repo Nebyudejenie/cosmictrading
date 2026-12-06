@@ -27,7 +27,7 @@ HFM_GOLD = "CFD:XAU/USD@HFM"
 EXNESS_GOLD = "CFD:XAU/USD@EXNESS"
 # Each demo as the owner knows it.
 WORDS = {
-    ADAPTER_2: "HFM demo 2",
+    ADAPTER_2: "demo 2",
     ADAPTER_EXNESS_1: "Exness demo 1",
     ADAPTER_EXNESS_2: "Exness demo 2",
 }
@@ -52,7 +52,7 @@ def of(account: Account) -> Home:
     """The home of a robot whose mandate is on this account."""
     adapter = account.broker_adapter or ""
     bridge = BY_ADAPTER.get(adapter)
-    word = WORDS.get(adapter, "HFM demo")
+    word = WORDS.get(adapter, "demo")
     if bridge is None or bridge.venue != "EXNESS" or bridge.quote_source is None:
         own = bridge.name if bridge is not None else BRIDGE
         hfm = hfm_candles.HFM  # HFM's own price and source, whatever the market data is now

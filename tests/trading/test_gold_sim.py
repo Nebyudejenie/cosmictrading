@@ -426,7 +426,7 @@ async def test_no_current_price_no_action(w: World) -> None:
     await w.hfm("4040.00", "4040.30", tick_age=timedelta(minutes=6))  # no tick for six minutes
     await sim.decide(w.db, w.clock.now())
     assert await w.positions(acct) == []
-    assert (await w.decisions(acct))[-1].reasons[-1] == "no current HFM price"
+    assert (await w.decisions(acct))[-1].reasons[-1] == "no current price"
 
 
 async def test_stopping_closes_every_trade_at_hfms_price(w: World) -> None:
@@ -470,7 +470,7 @@ async def test_the_panel_reviews_starts_and_shows_it(
         await full_login(c, user, w.clock)
         await w.hfm("4040.00", "4040.30")
         page = (await c.get("/gold/sim")).text
-        assert "My Gold Auto-Trader" in page and "nothing is sent to HFM" in page
+        assert "My Gold Auto-Trader" in page and "nothing is sent to a broker" in page
         assert "READY" in page and "<strong>HFM Demo</strong>real orders" in page
         assert "4. START" in page and "Review, then START" not in page  # one step (S65)
         # HFM Demo with $50: HFM's smallest trade (1 ounce) would lose 2.00 at the stop, more
@@ -564,7 +564,7 @@ async def test_ask_me_first_waits_for_the_owners_answer(w: World) -> None:
     assert await sim.decide(w.db, w.clock.now()) == []  # once per candle: never asked twice
     assert await w.positions(acct) == []  # nothing opens before the answer
     (told,) = await _told(w)
-    assert told[0].startswith("MARKET OPPORTUNITY (simulation, not sent to HFM): BUY")
+    assert told[0].startswith("MARKET OPPORTUNITY (simulation, not sent to the broker): BUY")
     assert "in the portal" in told[0]
     async with w.db.connect() as conn:
         b = await board.build(conn, w.clock.now())

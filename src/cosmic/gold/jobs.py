@@ -8,6 +8,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from cosmic.core import exness_only
 from cosmic.core.logs import get_logger
 from cosmic.gold import (
     daily,
@@ -275,8 +276,8 @@ def register(registry: Registry, ctx: WorkerContext) -> None:
                 log.error(
                     "gold_predictions_failed", error=type(exc).__name__, detail=str(exc)[:200]
                 )
-            try:  # the daily robot on the second HFM demo (S75), apart from the others
-                days = await daily.decide(ctx.db, now)
+            try:  # the daily robot on the second HFM demo (S75): HFM's, dormant (S139)
+                days = await daily.decide(ctx.db, now) if exness_only.hfm() else []
             except Exception as exc:
                 log.error("gold_daily_failed", error=type(exc).__name__, detail=str(exc)[:200])
             else:
@@ -308,8 +309,9 @@ def register(registry: Registry, ctx: WorkerContext) -> None:
             added = await hfm_candles.backfill(conn, ctx.clock.now())
         log.info("hfm_candles_backfill", added=added)
 
-    @registry.handler("gold.hfm_history")
-    async def hfm_history(ctx: WorkerContext, payload: dict[str, Any]) -> None:
+    @registry.handler("gold.candle_history")
+    @registry.handler("gold.hfm_history")  # its name before S139, for a run already queued
+    async def candle_history(ctx: WorkerContext, payload: dict[str, Any]) -> None:
         """The market data's own candles from MT5 (bridge version 4), replacing the rebuilt ones
         (S125: Exness's, from the bridge that feeds them now). Every 10 minutes while the newest
         stored 15-minute candle is over half an hour old (a robot's history right after the
@@ -370,6 +372,9 @@ def register(registry: Registry, ctx: WorkerContext) -> None:
 
     registry.every(Periodic("gold.sim_tick", 5, PRIORITY_TRADING))
     registry.every(Periodic("gold.robot_setup", 60, PRIORITY_BACKGROUND))
-    registry.every(Periodic("gold.hfm_deep_history", 20, PRIORITY_BACKGROUND))
-    registry.every(Periodic("gold.hfm_history", 600, PRIORITY_BACKGROUND))
+    # S139 (Exness only): HFM's older candles for the lab, only while HFM's code is on
+    registry.every(
+        Periodic("gold.hfm_deep_history", 20, PRIORITY_BACKGROUND, {}, lambda _c: exness_only.hfm())
+    )
+    registry.every(Periodic("gold.candle_history", 600, PRIORITY_BACKGROUND))
     registry.every(Periodic("gold.candles_backfill", 24 * 3600, PRIORITY_BACKGROUND))

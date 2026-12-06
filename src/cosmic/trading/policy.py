@@ -197,7 +197,7 @@ class RiskPolicyParams(BaseModel):
     def _short_venues(cls, v: tuple[str, ...]) -> tuple[str, ...]:
         names = tuple(dict.fromkeys(x.strip().upper() for x in v if x.strip()))
         if any(not x.replace("_", "").isalnum() for x in names):
-            raise ValueError("short_venues: write venue keys such as HFM")
+            raise ValueError("short_venues: write venue keys such as EXNESS")
         return tuple(sorted(names))
 
     def shorts_allowed(self, venue: str, asset_class: str) -> bool:

@@ -92,18 +92,18 @@ from cosmic.trading.proposals import Candidate, create_candidate, entry_availabl
 ACTOR = Actor.worker("gold_trader")
 GOLD = "CFD:XAU/USD@HFM"
 # An HFM demo's home (before S125): HFM's gold at terminal 1's price, through terminal 1.
-HFM_HOME = Home("HFM", GOLD, "XAUUSD", "hfm-demo", "hfm-demo", "hfm_mt5_bridge", "HFM demo")
+HFM_HOME = Home("HFM", GOLD, "XAUUSD", "hfm-demo", "hfm-demo", "hfm_mt5_bridge", "demo")
 MARKUP = Decimal("0.001")  # a buy is a marketable limit at the ask + 0.1 %, immediate or cancel
 BAND = Decimal("0.005")
 TTL = timedelta(minutes=5)  # an asked trade lapses, as in the simulation
 WAITING_EXIT = ("PROPOSED", "REQUIRES_REAPPROVAL", "APPROVED", "EXECUTING")
 NO_SHORTS = "WAIT — selling (a short) is off: you chose buying only"
 OLD_BRIDGE = (
-    "WAIT — the HFM bridge on the Windows computer must be version 5 to sell (open a short); it "
+    "WAIT — the bridge on the Windows computer must be version 5 to sell (open a short); it "
     "is version {version}"
 )
 NO_TP_BRIDGE = (
-    "NO TRADE — the HFM bridge on the Windows computer must be version {need} so that HFM holds "
+    "NO TRADE — the bridge on the Windows computer must be version {need} so that the broker holds "
     "the take-profit with the stop-loss; it is version {version}"
 )
 # The owner's rule (2026-11-12, S87): a 1-minute trade's order leaves for HFM within one second
@@ -113,7 +113,8 @@ SEND_WITHIN = timedelta(seconds=1)
 FAST_UP = timedelta(milliseconds=1500)
 FAST_RTT_MS = 400
 TOO_SLOW = (
-    "NO TRADE — an order could not leave for HFM within one second of its prediction now: {why}"
+    "NO TRADE — an order could not leave for the broker within one second of its prediction "
+    "now: {why}"
 )
 # The incidents that mean HFM does not hold a position's protection (trading.execution).
 UNPROTECTED = ("trading.protection_degraded:", "trading.take_profit_not_held:")
@@ -147,7 +148,7 @@ def size(
         return qty, None
     smallest = (lot * per_unit).quantize(Decimal("0.01"), ROUND_CEILING)
     fits = (
-        f" At {risk_pct.normalize():f} %, HFM's demo trades this from an amount of "
+        f" At {risk_pct.normalize():f} %, the broker's demo trades this from an amount of "
         f"{(smallest * 100 / risk_pct).quantize(Decimal('0.01'), ROUND_CEILING):,.2f}."
         if risk_pct
         else ""
@@ -155,7 +156,8 @@ def size(
     of = f" ({risk_pct.normalize():f} % of {money:,.2f})" if risk_pct and money else ""
     return ZERO, (
         "WAIT — Your selected trading amount is too small for this opportunity at your chosen "
-        f"risk level: HFM's smallest gold trade ({lot.normalize():f} ounce = 0.01 lot) would lose "
+        f"risk level: The broker's smallest gold trade ({lot.normalize():f} ounce = 0.01 lot) "
+        "would lose "
         f"about {smallest:,.2f} at its stop, more than the {max_loss:,.2f} you allow{of}.{fits}"
     )
 
@@ -504,7 +506,7 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         reasons.append(f"WAIT — no current {home.broker} price")
         return await record()
     if testing is not None:
-        reasons.append("WAIT — the HFM demo self-test is running; trading starts after it")
+        reasons.append("WAIT — the demo self-test is running; trading starts after it")
         return await record()
     longs = await _held_entries(conn, account, inst.id, {str(m.id)}, "BUY")
     shorts = await _held_entries(conn, account, inst.id, {str(m.id)}, "SELL")
@@ -646,7 +648,7 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         await notify_owners(  # once a day, not every minute
             conn,
             kind="gold_sim",
-            payload={"text": f"HFM DEMO: a {reading.decision} opportunity was not taken. {why}"},
+            payload={"text": f"DEMO: a {reading.decision} opportunity was not taken. {why}"},
             now=now,
             dedup_key=f"gold-hfm:{m.id}:too-small:{now:%Y-%m-%d}",
         )
@@ -682,7 +684,7 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         f"{'SELL (short)' if short else 'BUY'} {qty.normalize():f} ounce at "
         f"{'least' if short else 'most'} {entry}, stop-loss {stop}, take-profit {take_profit}: "
         + (
-            "approved under your mandate and sent to HFM's demo"
+            "approved under your mandate and sent to the broker's demo"
             if refused is None and m.mode == "AUTO"
             else "asked: approve it in the portal (Approvals)"
             if refused is None
@@ -737,7 +739,7 @@ async def _unprotected(conn: AsyncConnection, held: list[tuple[uuid.UUID, Decima
                 )
                 what = "stop-loss" if "degraded" in prefix else "take-profit"
                 return (
-                    f"HFM does not hold the {what} of {code}: no new trade until you have "
+                    f"The broker does not hold the {what} of {code}: no new trade until you have "
                     "looked at it and resumed the robot"
                 )
     return None
@@ -815,7 +817,8 @@ async def _decide_m1(
     fee = (2 * found.limit * fee_bps / 10_000).quantize(Decimal("0.01"), ROUND_CEILING)
     if fee > model.max_fee:
         return no(
-            f"NO TRADE — the commission counted for HFM ({fee:.2f} an ounce, both ways) is more "
+            f"NO TRADE — the commission counted for the broker ({fee:.2f} an ounce, both ways) is "
+            "more "
             "than the estimate was measured with"
         )
     base = m.capital
@@ -837,7 +840,7 @@ async def _decide_m1(
         await notify_owners(  # once a day, not every minute
             conn,
             kind="gold_sim",
-            payload={"text": f"HFM DEMO: a {side} setup was not taken. {why}"},
+            payload={"text": f"DEMO: a {side} setup was not taken. {why}"},
             now=now,
             dedup_key=f"gold-hfm:{m.id}:too-small:{now:%Y-%m-%d}",
         )
@@ -892,7 +895,7 @@ async def _decide_m1(
                 conn,
                 kind="gold_sim",
                 payload={
-                    "text": f"HFM DEMO: a {side} setup at {p:.1%} needed your approval and none "
+                    "text": f"DEMO: a {side} setup at {p:.1%} needed your approval and none "
                     "was waiting. Approve the next trade on the dashboard to take the next one."
                 },
                 now=now,
@@ -964,7 +967,7 @@ async def _decide_m1(
             else f"sent to {home.broker}'s demo by learning mode (your choice of 2026-11-28: "
             "every setup on the demo, by itself)"
             if learn
-            else "sent to HFM's demo under the approval you gave in advance"
+            else "sent to the broker's demo under the approval you gave in advance"
             if ticket is not None
             else "opened by your rule (50 % or more)"
         )
@@ -1020,10 +1023,11 @@ def _m1_entry(
             "time_in_force": "IOC",  # never left resting at HFM
             "horizon": "minutes",
             "thesis": (
-                f"My Gold Auto-Trader, HFM Demo (virtual money), the 1-minute rule. {label}the "
+                f"My Gold Auto-Trader, Demo (virtual money), the 1-minute rule. {label}the "
                 f"15- and 5-minute trends are {pred.features.get('m15')} and "
                 f"{pred.features.get('m5')} and the 1-minute momentum turned with them. Model "
-                f"{model.version}, measured on HFM's own candles: {model.evidence}. Stop-loss "
+                f"{model.version}, measured on the broker's own candles: {model.evidence}. "
+                "Stop-loss "
                 f"{lv.stop} and take-profit {lv.take_profit}, both held by {b}; {numbers}."
             )[:4000],
             "plain_summary": (
@@ -1047,7 +1051,7 @@ def _m1_entry(
             "counterarguments": [
                 f"At {eco.probability:.1%} the take-profit comes first less often than the "
                 f"{model.break_even:.1%} a 1:2 trade needs: on average such a trade loses.",
-                f"{b}'s spread is part of this trade's whole risk (HFM's, about a sixth).",
+                f"{b}'s spread is part of this trade's whole risk (the broker's, about a sixth).",
             ],
             "red_team": (
                 "A 1-minute trade is decided by noise as much as by trend; gold can jump past "
@@ -1080,7 +1084,7 @@ def _m1_entry(
 def _evidence(reading: analysis.Reading, bid: Decimal, ask: Decimal) -> list[dict[str, Any]]:
     h1, m1 = reading.frames["1h"], reading.frames["1m"]
     return [
-        {"kind": "QUOTE", "ref": f"quote:{GOLD}", "summary": f"HFM bid {bid} / ask {ask}"},
+        {"kind": "QUOTE", "ref": f"quote:{GOLD}", "summary": f"The broker bid {bid} / ask {ask}"},
         {
             "kind": "INDICATOR",
             "ref": f"gold_reading:{reading.bar:%Y-%m-%dT%H:%M}" if reading.bar else "gold_reading",
@@ -1125,14 +1129,15 @@ def _entry(
             "time_in_force": "IOC",  # never left resting at HFM
             "horizon": "minutes to days",
             "thesis": (
-                f"My Gold Auto-Trader, HFM Demo mode (virtual money). The gold reading of HFM's "
+                f"My Gold Auto-Trader, Demo mode (virtual money). The gold reading of the broker's "
                 f"own candles says {reading.decision}: {why}. Stop-loss {stop} (1.5 × the hourly "
-                f"ATR {'above the bid' if short else 'below the ask'}), held by HFM with the "
+                f"ATR {'above the bid' if short else 'below the ask'}), held by the broker with "
+                "the "
                 f"position; take-profit {take_profit} (twice the stop distance). A forward test, "
                 "not a proven edge."
             )[:4000],
             "plain_summary": (
-                f"HFM demo: {verb} {qty.normalize():f} ounce of gold because {why}. Stop-loss "
+                f"demo: {verb} {qty.normalize():f} ounce of gold because {why}. Stop-loss "
                 f"{stop}, take-profit {take_profit}. Forward test, not a proven edge."
             )[:600],
             "evidence": _evidence(reading, bid, ask),
@@ -1142,7 +1147,8 @@ def _entry(
             ],
             "red_team": (
                 f"Momentum entries {'sell after a fall' if short else 'buy after a rise'}; gold "
-                "can gap past the stop at the weekend opening or on news, and HFM then closes at "
+                "can gap past the stop at the weekend opening or on news, and the broker then "
+                "closes at "
                 "the next price."
             ),
             "scenarios": [
@@ -1153,8 +1159,8 @@ def _entry(
                 },
                 {
                     "name": "Stop",
-                    "description": f"Gold {'rises' if short else 'falls'} to {stop}: HFM closes "
-                    "it there.",
+                    "description": f"Gold {'rises' if short else 'falls'} to {stop}: the broker "
+                    "closes it there.",
                 },
                 {
                     "name": "Turn",
@@ -1163,7 +1169,7 @@ def _entry(
                 },
             ],
             "invalidation": [
-                f"HFM's {'ask at or above' if short else 'bid at or below'} {stop}",
+                f"The broker's {'ask at or above' if short else 'bid at or below'} {stop}",
                 f"The hourly trend turns {'up' if short else 'down'}",
             ],
             "entry_conditions": (
@@ -1214,16 +1220,16 @@ def _exit(
             "time_in_force": "IOC",
             "horizon": "now",
             "thesis": (
-                f"My Gold Auto-Trader, HFM Demo mode: {why}, so the robot closes the "
+                f"My Gold Auto-Trader, Demo mode: {why}, so the robot closes the "
                 f"{'buy' if long else 'short'} it opened, at market. Its stop-loss stays on until "
-                "HFM has closed the position."
+                "The broker has closed the position."
                 if why
-                else f"My Gold Auto-Trader, HFM Demo mode: the hourly trend of HFM's gold turned "
+                else f"My Gold Auto-Trader, Demo mode: the hourly trend of gold turned "
                 f"{turned}, so the rule closes the {'buy' if long else 'short'} it opened. Its "
-                "stop-loss stays on until HFM has closed the position."
+                "stop-loss stays on until the broker has closed the position."
             ),
             "plain_summary": (
-                f"HFM demo: {'sell' if long else 'buy back'} {qty.normalize():f} ounce of gold: "
+                f"demo: {'sell' if long else 'buy back'} {qty.normalize():f} ounce of gold: "
                 + (why if why else f"the hourly trend turned {turned}")
                 + "."
             ),
@@ -1235,7 +1241,10 @@ def _exit(
                 f"Exiting on a trend turn can close near a short-term {'low' if long else 'high'}."
             ),
             "scenarios": [
-                {"name": "Close", "description": "Closed at HFM's price, the stop removed with it."}
+                {
+                    "name": "Close",
+                    "description": "Closed at the broker's price, the stop removed with it.",
+                }
             ],
             "invalidation": ["Not applicable to an exit"],
             "entry_conditions": (
@@ -1256,7 +1265,7 @@ async def fast_path_problem(
     the round trip it measures no longer than ``FAST_RTT_MS``."""
     if version < FAST_VERSION:
         return (
-            f"the HFM bridge on the Windows computer must be version {FAST_VERSION} (the fast "
+            f"the bridge on the Windows computer must be version {FAST_VERSION} (the fast "
             f"path); it is version {version}"
         )
     row = (

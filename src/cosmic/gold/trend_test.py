@@ -116,7 +116,7 @@ LEARNING_LEVERAGE = Decimal(50)  # 100,000 of gold on 10,000 is 10 x: Exness's d
 
 
 # Robot A's home on an HFM demo before S125: HFM's gold at terminal 1's price, through terminal 2.
-HFM_HOME = Home("HFM", HFM_GOLD, "XAUUSD", BRIDGE, BRIDGE_2, "hfm_mt5_bridge", "HFM demo 2")
+HFM_HOME = Home("HFM", HFM_GOLD, "XAUUSD", BRIDGE, BRIDGE_2, "hfm_mt5_bridge", "demo 2")
 
 
 def home_of(account: Account) -> Home:
@@ -249,7 +249,7 @@ async def own_limits(
             )
             if learning
             else (
-                f"Robot A on its own HFM demo ({alias}), the owner's choice of 2026-11-20 (real "
+                f"Robot A on its own demo ({alias}), the owner's choice of 2026-11-20 (real "
                 f"demo orders at 1 oz): for that demo account alone, new trades stop "
                 f"{DRAWDOWN_PCT} % below its best, and one trade of up to {OPEN_RISK_PCT} % of "
                 "its equity may be at risk; every other account keeps the policy's own limits; "
@@ -347,7 +347,7 @@ async def lane_problem(conn: AsyncConnection, account: Account, now: datetime) -
     for the terminal this robot trades on)."""
     bridge = BY_ADAPTER.get(account.broker_adapter or "")
     if bridge is None:
-        return "this account has no HFM terminal"
+        return "this account has no the broker terminal"
     version = bridge_version(await hfm_selftest._report(conn, account.id))
     if version < FAST_VERSION:
         return f"the bridge of terminal 2 is version {version}; the fast path needs {FAST_VERSION}"

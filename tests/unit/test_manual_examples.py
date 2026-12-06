@@ -212,7 +212,7 @@ def test_an_account_too_small_for_the_stop_is_no_trade_never_more_risk() -> None
     s = _size(Ticket("BUY", D("3538.59"), D("3518.59"), D("3578.59"), risk_pct=D(1)), "100")
     assert s.blocked and s.lots == 0
     (why,) = [x.text for x in s.lines if x.level == BLOCK]
-    assert why.startswith("HFM's smallest trade (0.01 lot) would lose 20.00 at this stop-loss")
+    assert why.startswith("Exness's smallest trade (0.01 lot) would lose 20.00 at this stop-loss")
     assert "20.00 % of equity" in why and "NO TRADE" in why
     assert "fits from about 2,000 of equity" in why and "Never raise the risk" in why
     at_2000 = _size(Ticket("BUY", D("3538.59"), D("3518.59"), None, risk_pct=D(1)), "2000")
@@ -222,7 +222,7 @@ def test_an_account_too_small_for_the_stop_is_no_trade_never_more_risk() -> None
 def test_a_typed_lot_size_is_checked_never_trusted() -> None:
     plan = {"side": "BUY", "entry": D("3538.59"), "stop": D("3528.59"), "target": None}
     odd = _size(Ticket(**plan, lots=D("0.015")), "1000")
-    assert odd.blocked and "0.015 lot is not a size HFM accepts" in odd.lines[-1].text
+    assert odd.blocked and "0.015 lot is not a size Exness accepts" in odd.lines[-1].text
     too_big = _size(Ticket(**plan, lots=D("0.05")), "1000")  # 50.00 = 5 % of 1,000
     assert too_big.blocked and "above your limit of 2 % a trade" in too_big.lines[-1].text
     ok = _size(Ticket(**plan, lots=D("0.02")), "1000")  # 20.00 = 2 %: at the limit, allowed
@@ -302,7 +302,7 @@ def test_sizes_round_down_to_hfms_grid_from_its_minimum() -> None:
     assert valid_lots(D("0.1"), other) == D("0.1")
     assert on_grid(D("0.15"), other) and not on_grid(D("0.12"), other)
     big = _size(Ticket("BUY", D("3538.59"), D("3537.59"), None, risk_pct=D(2)), "10000000")
-    assert big.lots == 100 and any("HFM's largest trade" in x.text for x in big.lines)
+    assert big.lots == 100 and any("Exness's largest trade" in x.text for x in big.lines)
 
 
 # ---- S115: the calculator's evidence, case by case, on HFM's reported contract -------------------
@@ -462,7 +462,7 @@ def test_hfms_own_margin_figure_is_used_and_refuses_what_the_free_margin_cannot_
     assert (ok.lots, f"{ok.margin:.2f}", ok.margin_source) == (
         D("0.10"),
         "353.86",
-        "HFM's own margin calculator",
+        "Exness's own margin calculator",
     )
 
 
@@ -473,7 +473,7 @@ def test_a_loss_to_the_stop_that_reaches_hfms_stop_out_is_refused() -> None:
     t = Ticket("BUY", D("3538.59"), D("3536.59"), None, risk_pct=D(2))
     s = _sized(t, "1000", margin_free="5000", margin_used="2000", stop_out="50")
     assert s.blocked and "the margin level falls to 48 %" in s.lines[-1].text
-    assert "HFM's stop-out of 50 %" in s.lines[-1].text
+    assert "Exness's stop-out of 50 %" in s.lines[-1].text
     calm = _sized(t, "1000", margin_used="100", stop_out="50")
     assert not calm.blocked and calm.margin_level_at_stop is not None
     assert f"{calm.margin_level_at_stop:.0f}" == "724"  # 980 / 135.39
@@ -505,7 +505,7 @@ def test_without_a_current_price_the_size_is_given_but_the_missing_checks_are_sa
     page's risk checks refuse the trade itself (tests/unit/test_manual_calc.py)."""
     s = _sized(Ticket("BUY", D("3538.59"), D("3528.59"), None, risk_pct=D(1)), "1000", quote=None)
     assert s.lots == D("0.01") and s.spread_cost is None
-    assert any(x.level == WARN and x.text.startswith("no current HFM price") for x in s.lines)
+    assert any(x.level == WARN and x.text.startswith("no current Exness price") for x in s.lines)
 
 
 @settings(max_examples=300, deadline=None)

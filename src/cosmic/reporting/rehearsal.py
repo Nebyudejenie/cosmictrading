@@ -31,6 +31,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from cosmic.core import exness_only
 from cosmic.core.errors import ConflictError, NotFoundError, ValidationFailedError
 from cosmic.core.logs import get_logger
 from cosmic.db.schema import notifications
@@ -310,7 +311,7 @@ async def tradable_rehearsals(conn: AsyncConnection) -> set[str]:
     tradable (a venue retired, a registry not yet synced) cannot be allowed, and is left out
     rather than refusing the other's change."""
     out: set[str] = set()
-    for key, v in r.REHEARSALS.items():
+    for key, v in r.rehearsals().items():
         try:
             inst = await md.instrument_by_key(conn, v.market)
         except NotFoundError:
@@ -327,7 +328,7 @@ def ready_changes(p: RiskPolicyParams, available: set[str]) -> list[Change]:
     before its own limits do. Both apply to every account, a real-money one included."""
     out: list[Change] = []
     fees = {f.venue for f in p.venue_fees}
-    for key, v in r.REHEARSALS.items():
+    for key, v in r.rehearsals().items():
         if key not in available:
             continue
         if v.venue not in fees:
@@ -481,6 +482,8 @@ async def _venues(conn: AsyncConnection, now: datetime, per_trade: Decimal) -> l
             "Real gold tokens, no leverage, no overnight fee; orders from 5 USDT.",
         )
     )
+    if not exness_only.hfm():  # S139: HFM's rows only while its code is on
+        return rows
     try:
         hv, hr, _, _ = await autotrader.instrument_needs(
             conn, HFM_GOLD, now, mandates.DAILY, market_stop=True
@@ -541,7 +544,7 @@ async def _venues(conn: AsyncConnection, now: datetime, per_trade: Decimal) -> l
 
 async def _states(conn: AsyncConnection, now: datetime) -> list[RehearsalState]:
     out: list[RehearsalState] = []
-    for key, v in r.REHEARSALS.items():
+    for key, v in r.rehearsals().items():
         st = RehearsalState(v)
         st.account = await r.account(conn, key)
         if st.account is not None:
@@ -857,7 +860,7 @@ async def build(
         autotrader.policy_notes(policy, r.START, r.START, per_trade),
         changes=ready_changes(policy, available),
         policy_version=version,
-        not_tradable=[v.name for k, v in r.REHEARSALS.items() if k not in available],
+        not_tradable=[v.name for k, v in r.rehearsals().items() if k not in available],
     )
     cent_market = r.REHEARSALS["hfm-cent"].market
     if chosen is not None:

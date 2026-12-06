@@ -115,7 +115,7 @@ async def test_a_buy_goes_to_hfm_with_its_stop_once_per_candle(
         (d,) = await _decisions(h)
         # 80.00 a trade; an ounce loses 34.11 at the stop (30.00, and the 0.1 % limit margin)
         assert (d.decision, d.action, d.ounces) == ("BUY", "PROPOSED", D(2))
-        assert "approved under your mandate and sent to HFM's demo" in d.reasons[-1]
+        assert "approved under your mandate and sent to the broker's demo" in d.reasons[-1]
         async with db.connect() as conn:
             intent = (
                 await conn.execute(select(trade_intents).where(trade_intents.c.id == d.intent_id))
@@ -141,8 +141,8 @@ async def test_too_small_an_amount_waits_and_says_from_which_amount(
         (d,) = await _decisions(h)
         why = d.reasons[-1]
         assert why.startswith("WAIT — Your selected trading amount is too small")
-        assert "HFM's smallest gold trade (1 ounce = 0.01 lot)" in why
-        assert "HFM's demo trades this from an amount of" in why
+        assert "The broker's smallest gold trade (1 ounce = 0.01 lot)" in why
+        assert "the broker's demo trades this from an amount of" in why
         assert not emu.positions
         async with db.connect() as conn:
             told = await conn.scalar(
@@ -443,7 +443,7 @@ async def test_the_gold_reading_is_only_for_hfm_gold_on_the_demo(
         strategy_key=mandates.GOLD_READING,
         timeframe=mandates.HOURLY,
     )
-    with pytest.raises(ConflictError, match="HFM's gold on an HFM demo account only"):
+    with pytest.raises(ConflictError, match="gold on a demo account only"):
         async with env.db.transaction() as conn:
             await mandates.grant(
                 conn,
@@ -529,7 +529,7 @@ async def test_start_replaces_an_earlier_auto_trader_and_uses_hfms_measured_fee(
                 )
             ]
         assert policy.fee_bps_for("HFM") == costs.bps
-        assert "HFM's own records" in reason and "owner's START" in reason
+        assert "The broker's own records" in reason and "owner's START" in reason
         assert [(m.strategy_key, m.status) for m in rows] == [
             ("turtle_20_10", "REVOKED"),
             (mandates.GOLD_M1, "ACTIVE"),  # START runs the 1-minute rule since S85
@@ -610,8 +610,8 @@ async def test_the_self_test_proves_buy_and_sell_end_to_end(
         assert e["closed"]["by"].startswith("its take-profit") and e["closed"]["deal"]
     assert run.evidence["SELL"]["opened"]["type_at_hfm"] == "SELL (short)"
     assert run.evidence["reconciliation"]["status"] == "PASSED"
-    (summary,) = [t for t in told if t.startswith("HFM DEMO SELF-TEST PASSED")]
-    assert "BUY 1" in summary and "SELL 1" in summary and "held by HFM" in summary
+    (summary,) = [t for t in told if t.startswith("DEMO SELF-TEST PASSED")]
+    assert "BUY 1" in summary and "SELL 1" in summary and "held by the broker" in summary
 
 
 async def test_the_self_test_closes_by_time_when_the_target_is_not_reached(

@@ -272,7 +272,7 @@ async def test_without_a_live_account_the_page_says_so_and_previews_on_the_demo_
         assert "NOT CONNECTED" in page and "LIVE-CONNECTED" not in page
         assert "terminal 3 (the real account&#39;s read-only terminal) has never reported" in page
         assert "Connection checks (1 of 3 passed)" in page
-        assert "PREVIEW · YOUR TYPED EQUITY · HFM DEMO CONTRACT" in page
+        assert "PREVIEW · YOUR TYPED EQUITY · EXNESS DEMO CONTRACT" in page
         assert "The gold contract: what is verified, and on which account" in page
         assert "measured from this account&#39;s own deals: none" in page  # the demo: no deals
         assert "the margin is only estimated (contract × price ÷ leverage)" in page
@@ -285,7 +285,7 @@ async def test_without_a_live_account_the_page_says_so_and_previews_on_the_demo_
         q = "side=BUY&entry=4000.35&stop=3990.35&target=4020.35&risk_pct=1"
         page = (await c.get(f"/manual?{q}")).text
         assert "NO TRADE" in page
-        assert "HFM&#39;s smallest trade (0.01 lot) would lose 10.00 at this stop-loss" in page
+        assert "Exness&#39;s smallest trade (0.01 lot) would lose 10.00 at this stop-loss" in page
         assert "fits from about 1,000 of equity" in page
         page = (await c.get(f"/manual?{q}&preview_equity=2000")).text
         assert "0.02" in page and "20.00" in page  # 1 % of 2,000: 0.02 lot
@@ -447,8 +447,8 @@ async def test_the_portals_own_buy_and_sell_is_locked_and_sends_nothing(
             },
         )
         assert r.status_code == 409
-        assert "Portal execution is locked — nothing was sent to HFM" in r.text
-        assert "the HFM live connection is not built into this version" in r.text
+        assert "Portal execution is locked — nothing was sent to Exness" in r.text
+        assert "the broker live connection is not built into this version" in r.text
         assert "the server allows at most PAPER_TRADING" in r.text
         assert "0 of 9 safety gates passed" in r.text
         assert "signed in read-only (its investor password)" in r.text

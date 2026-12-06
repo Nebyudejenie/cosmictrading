@@ -1,7 +1,9 @@
-"""Admin → Broker Connections → HFM MT5 (S83): the owner's accounts, their tests, the robots'
-assignments and the execution switches, all from the portal. Administrators only; every change
-needs a fresh authenticator code, except switching DEMO execution OFF (it only takes risk away).
-Passwords are typed into password fields, encrypted at once and never sent back to a page."""
+"""Admin → Broker Connections → MT5 (S83): the owner's accounts, their tests, the robots'
+assignments and the execution switches, all from the portal. S139 (Exness only): HFM's accounts
+and terminals only while HFM's dormant code is on (``exness_only.HFM``). Administrators only;
+every change needs a fresh authenticator code, except switching DEMO execution OFF (it only
+takes risk away). Passwords are typed into password fields, encrypted at once and never sent
+back to a page."""
 
 from __future__ import annotations
 
@@ -11,6 +13,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
 
+from cosmic.core import exness_only
 from cosmic.core.errors import NotFoundError, ValidationFailedError
 from cosmic.identity.capabilities import Capability
 from cosmic.identity.service import require
@@ -41,9 +44,21 @@ def _tick(form: Any, name: str) -> bool:
     return str(form.get(name) or "") in ("1", "on", "yes", "true")
 
 
+def _shown(c: connections.Connection) -> bool:
+    """S139: an HFM account is shown only while HFM's dormant code is on."""
+    return c.broker != "HFM" or exness_only.hfm()
+
+
+def _slots() -> list[str]:
+    """The terminals shown: those of an HFM demo only while HFM's dormant code is on."""
+    return [n for n, s in SLOTS.items() if s.brokers != frozenset({"HFM"}) or exness_only.hfm()]
+
+
 async def _overview(conn: Any, now: Any) -> dict[str, Any]:
     rows = []
     for c in await connections.all_connections(conn):
+        if not _shown(c):
+            continue
         t = await connections.terminal(conn, c.slot) if c.slot else None
         live = (
             t.account if t is not None and t.fingerprint == c.fingerprint and t.fresh(now) else {}
@@ -54,14 +69,14 @@ async def _overview(conn: Any, now: Any) -> dict[str, Any]:
     for key, name in connections.ROBOTS.items():
         ra = await connections.robot_account(conn, key, now)
         robots.append({"key": key, "name": name, "account": ra, "id": assigned.get(key)})
-    terminals = [await connections.terminal(conn, s) for s in SLOTS]
+    terminals = [await connections.terminal(conn, s) for s in _slots()]
     return {"rows": rows, "robots": robots, "terminals": terminals}
 
 
 @router.get("/brokers", include_in_schema=False)
 async def brokers(request: Request) -> Response:
-    """Every account, its type as HFM reports it, connection status, balance, equity, currency,
-    robot and last synchronisation; the robots' assignments; the terminals."""
+    """Every account, its type as its broker reports it, connection status, balance, equity,
+    currency, robot and last synchronisation; the robots' assignments; the terminals."""
     st = state(request)
     principal = await authorize(request, Capability.ADMINISTER_SYSTEM)
     now = st.clock.now()
@@ -75,9 +90,21 @@ async def broker_new(request: Request) -> Response:
     st = state(request)
     principal = await authorize(request, Capability.ADMINISTER_SYSTEM)
     async with st.db.connect() as conn:
-        servers = await connections.known_servers(conn)
+        servers = {  # S139: HFM's servers only while HFM's dormant code is on
+            name: names
+            for name, names in (await connections.known_servers(conn)).items()
+            if name != "HFM" or exness_only.hfm()
+        }
         free = {k: await connections.free_slots(conn, k) for k in ("DEMO", "REAL")}
     return await render(request, "broker_new.html", principal, servers=servers, free=free)
+
+
+def _broker(form: Any) -> str:
+    """The broker chosen; S139: Exness when none is, and HFM refused while it is dormant."""
+    broker = str(form.get("broker") or ("HFM" if exness_only.hfm() else "EXNESS"))
+    if broker == "HFM" and not exness_only.hfm():
+        raise ValidationFailedError("CosmicTrading uses Exness only: choose Exness")
+    return broker
 
 
 @router.post("/brokers", include_in_schema=False)
@@ -98,7 +125,7 @@ async def broker_add(request: Request) -> Response:
             actor=principal.actor,
             now=st.clock.now(),
             slot=str(form.get("slot") or "") or None,  # chosen by the system (S85)
-            broker=str(form.get("broker") or "HFM"),  # S115: Exness for the real account only
+            broker=_broker(form),
         )
     return RedirectResponse(f"/brokers/{connection_id}?added=1", status_code=303)
 
@@ -110,6 +137,8 @@ async def broker_detail(request: Request, connection_id: str) -> Response:
     now = st.clock.now()
     async with st.db.connect() as conn:
         c = await connections.get(conn, _id(connection_id))
+        if not _shown(c):
+            raise NotFoundError("no such broker connection")
         t = await connections.terminal(conn, c.slot) if c.slot else None
         history = await connections.events(conn, c.id)
         password = await connections.has_password(conn, c.id)

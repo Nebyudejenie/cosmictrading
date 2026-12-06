@@ -202,35 +202,38 @@ def _hfm(name: str, q: md.QuoteView, b: _Bridge, now: datetime) -> Check:
         return fault
     closed = expect.weekend_closed_at(now)
     if not b.reporting:
-        text = "the HFM bridge is not reporting" + (
-            " (HFM's gold is closed for the weekend, but the bridge must run before it reopens)"
+        text = "the bridge is not reporting" + (
+            " (gold is closed for the weekend, but the bridge must run before it reopens)"
             if closed
             else ""
         )
         return Check(False, f"{name}: {text}", "price")
     if closed:
-        text = "daily gold prices up to date; HFM's gold is closed for the weekend"
+        text = "daily gold prices up to date; gold is closed for the weekend"
         return Check(True, f"{name}: {text}", "price")
     if not b.connected:
-        return Check(False, f"{name}: the HFM bridge's terminal is not connected to HFM", "price")
+        return Check(
+            False, f"{name}: the bridge's terminal is not connected to the broker", "price"
+        )
     if b.tick_at is not None and (q.source_ts is None or b.tick_at - q.source_ts > STORED):
-        text = "HFM's gold prices reach the bridge but are not stored here"
+        text = "gold prices reach the bridge but are not stored here"
         return Check(False, f"{name}: {text}", "price")
     last = b.tick_at or q.source_ts
     if last is None:
-        return Check(False, f"{name}: no HFM gold price has arrived yet", "price")
+        return Check(False, f"{name}: no gold price has arrived yet", "price")
     quiet = max(now - last, timedelta(0))
     if expect.weekend_closed_at(now - REOPENING):
-        text = "HFM's gold has just reopened after the weekend: waiting for its first price"
+        text = "gold has just reopened after the weekend: waiting for its first price"
         return Check(None, f"{name}: {text}", "price")
     if expect.ROLLOVER_NY_HOUR <= now.astimezone(expect.NEW_YORK).hour < BREAK_UNTIL_NY_HOUR:
-        text = "HFM's daily gold break (from 17:00 in New York): prices resume after it"
+        text = "The broker's daily gold break (from 17:00 in New York): prices resume after it"
         return Check(None, f"{name}: {text}", "price")
     if quiet <= GRACE:
-        text = f"no new HFM gold price for {_span(quiet)}; the bridge is connected"
+        text = f"no new gold price for {_span(quiet)}; the bridge is connected"
         return Check(None, f"{name}: {text}", "price")
     text = (
-        f"HFM has sent no new gold price for {_span(quiet)} although its terminal is connected: "
+        f"The broker has sent no new gold price for {_span(quiet)} although its terminal is "
+        "connected: "
         "a market holiday, or a frozen terminal"
     )
     return Check(False, f"{name}: {text}", "price")
@@ -240,7 +243,7 @@ async def _prices(conn: AsyncConnection, now: datetime) -> list[Check]:
     out: list[Check] = []
     daily: dict[str, str | None] = {}
     bridge: _Bridge | None = None
-    for key, v in r.REHEARSALS.items():
+    for key, v in r.rehearsals().items():
         try:
             inst = await md.instrument_by_key(conn, v.market)
         except NotFoundError:
@@ -401,7 +404,7 @@ async def build(conn: AsyncConnection, now: datetime) -> Ready:
     checks += await _prices(conn, now)
     set_up = policy is not None
     if policy is not None:
-        for key, v in r.REHEARSALS.items():
+        for key, v in r.rehearsals().items():
             fee, market = await r.fee_set(conn, key), await r.allowed(conn, key)
             set_up = set_up and fee and market
             text = (
@@ -411,7 +414,7 @@ async def build(conn: AsyncConnection, now: datetime) -> Ready:
             )
             checks.append(Check(fee and market, f"{v.name}: {text}", "setup"))
     active = {m.account_id: m for m in await mandates.active_mandates(conn, now)}
-    states = {key: await _state(conn, key, active, policy, now) for key in r.REHEARSALS}
+    states = {key: await _state(conn, key, active, policy, now) for key in r.rehearsals()}
     checks += [s.check for s in states.values()]
     out = Ready("RUNNING", checks, [s.run for s in states.values() if s.run is not None])
     wrong = {c.kind for c in checks if c.ok is False}

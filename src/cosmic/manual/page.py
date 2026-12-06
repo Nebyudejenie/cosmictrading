@@ -322,7 +322,7 @@ async def build(
                 stop_out_pct=account.stop_out
                 if not preview and account.stop_out_mode == "PERCENT"
                 else None,
-                broker="HFM" if preview else account.broker or "the broker",
+                broker="Exness" if preview else account.broker or "the broker",
             )
             lines += found.lines
         return found, lines + risk.check(account, t, found, rules, now, placed)

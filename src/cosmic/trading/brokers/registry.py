@@ -71,7 +71,7 @@ class BrokerRegistry:
             found = self.hfms.get(account.broker_adapter)
             if found is None:
                 raise ConflictError(
-                    "the HFM bridge adapter is not available in this process (worker only)"
+                    "the bridge adapter is not available in this process (worker only)"
                 )
             return found
         if (

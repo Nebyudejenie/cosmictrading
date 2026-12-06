@@ -326,7 +326,7 @@ async def test_buy_stop_and_exit_through_the_bridge(
         # hours with an overnight swap, and a broker stop that fills at the market price.
         assert packet["account"]["environment"] == "DEMO"
         assert packet["plain_language"]["account"] == (
-            "hfm-demo (DEMO — HFM MetaTrader 5 demo account, virtual funds)"
+            "hfm-demo (DEMO — MetaTrader 5 demo account, virtual funds)"
         )
         assert packet["instrument"]["asset_class"] == "CFD"
         assert "weekends" in packet["instrument"]["session"]
@@ -356,7 +356,7 @@ async def test_buy_stop_and_exit_through_the_bridge(
                 conn,
                 account=acct,
                 inst=inst,
-                reason="close the HFM test position",
+                reason="close the test position",
                 actor=Actor.user(h.env.owner.user_id),
                 now=h.env.clock.now(),
             )
@@ -687,7 +687,10 @@ async def test_a_silent_bridge_is_one_incident_and_never_a_disagreement(
     assert title == "hfm-demo [SIMULATED · DEMO]: venue unreachable, account not reconciled"
     async with db.connect() as conn:
         lines = await health_lines(conn, h.env.clock.now())
-    assert f"HFM bridge v{BRIDGE_VERSION}: NOT REPORTING for 3 min: HFM orders wait" in lines
+    assert any(
+        line.endswith(f"(bridge v{BRIDGE_VERSION}): NOT REPORTING for 3 min: orders wait")
+        for line in lines
+    )
     async with bridge_running(db, h.env.clock, emu, tmp_path):  # back
         for _ in range(250):  # until its heartbeat from now has been stored
             async with db.connect() as conn:
@@ -702,7 +705,9 @@ async def test_a_silent_bridge_is_one_incident_and_never_a_disagreement(
         assert await _open_incidents(db) == {}
         async with db.connect() as conn:
             lines = await health_lines(conn, h.env.clock.now())
-        assert f"HFM bridge v{BRIDGE_VERSION}: report 0 s ago (DEMO)" in lines
+        assert any(
+            line.endswith(f"(bridge v{BRIDGE_VERSION}): report 0 s ago (DEMO)") for line in lines
+        )
         await paxg(db, h.env.clock, "4100.10", "4100.40")  # a fresh reference price (R10)
         await buy_gold(h)
     h.env.clock.advance(seconds=200)
@@ -1010,18 +1015,18 @@ async def test_a_trade_cycle_on_the_demo_agrees_with_hfms_history(
     assert [s.name for s in steps if not s.passed] == [], steps
     assert [s.name for s in steps] == [
         "the bridge reports a connected demo terminal",
-        "no HFM account is open here on this demo",
+        "no broker account is open here on this demo",
         "gold trades for the next half hour",
         "no earlier check's position is open",
-        "HFM reports gold's rules and a current price",
-        "HFM rejects a buy below its minimum volume (10014), and nothing is bought",
-        "a market buy of the smallest volume fills at HFM",
-        "HFM holds the stop-loss on the position",
-        "HFM holds the take-profit on the position",  # bridge 7 (S84)
+        "The broker reports gold's rules and a current price",
+        "The broker rejects a buy below its minimum volume (10014), and nothing is bought",
+        "a market buy of the smallest volume fills at the broker",
+        "The broker holds the stop-loss on the position",
+        "The broker holds the take-profit on the position",  # bridge 7 (S84)
         "sending the same order again buys nothing more",
-        "the fill is read back from HFM's deals",
+        "the fill is read back from the broker's deals",
         "a sell naming the trade closes it, read back as that sell's",
-        "HFM's balance moved by exactly what the check's deals booked",
+        "The broker's balance moved by exactly what the check's deals booked",
         "nothing the check bought is left open",
     ]
     assert not emu.positions
@@ -1054,7 +1059,7 @@ async def test_the_trade_check_never_runs_on_the_demo_an_account_is_open_on(
         sent = len(emu.sent)
         steps = await run_trade_check(h.adapter, WEDNESDAY)
         assert await h.reconcile() == ()
-    assert steps[-1].name == "no HFM account is open here on this demo" and not steps[-1].passed
+    assert steps[-1].name == "no broker account is open here on this demo" and not steps[-1].passed
     assert "hfm-demo" in steps[-1].detail and len(emu.sent) == sent
 
 
@@ -1245,7 +1250,7 @@ async def test_another_mt5_account_is_never_traded_or_read_as_this_one(
         await open_account(h)
         emu.number = 87654321
         await next_report(emu)
-        with pytest.raises(BrokerUnavailableError, match="different HFM account"):
+        with pytest.raises(BrokerUnavailableError, match="different account"):
             await h.adapter.get_balances(h.env.account_id)
         sent = len(emu.sent)
         r = await h.env.svc.reconciler.reconcile(h.env.account_id, trigger="test")

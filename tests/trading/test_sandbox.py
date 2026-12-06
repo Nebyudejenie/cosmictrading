@@ -300,7 +300,7 @@ async def test_a_refused_opening_names_the_venue_it_was_for(
         }
     demo = rows["trading.sandbox_not_opened:hfm-demo"]
     assert demo.title == "hfm-demo [SIMULATED · DEMO]: account was not opened"
-    assert "HFM MetaTrader 5 demo account" in demo.detail["alert"]["what_happened"]
+    assert "MetaTrader 5 demo account" in demo.detail["alert"]["what_happened"]
     assert "Binance" not in demo.detail["alert"]["what_happened"]
     testnet = rows[f"trading.sandbox_not_opened:{ALIAS}"]
     assert testnet.title == f"{ALIAS} [SIMULATED · TESTNET]: account was not opened"

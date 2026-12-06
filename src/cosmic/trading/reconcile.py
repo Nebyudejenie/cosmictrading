@@ -100,12 +100,12 @@ def _advice(error: str) -> str:
         )
     if mt5_bridge.OTHER_ACCOUNT in error:
         return (
-            "Log MetaTrader 5 on the Windows VM back into the HFM account this account was "
+            "Log MetaTrader 5 on the Windows VM back into the account this account was "
             "opened on; nothing is traded or reconciled on another account."
         )
     return (
-        "Restore the connection to the venue (for HFM: the computer, MetaTrader 5 and the "
-        "bridge). Nothing needs doing at the venue."
+        "Restore the connection to the venue (the computer, MetaTrader 5 and the bridge). "
+        "Nothing needs doing at the venue."
     )
 
 
@@ -721,9 +721,9 @@ async def adopt_venue_close(
         )
         at_tp = hc.by == "TAKE_PROFIT"
         why = (
-            f"closed by HFM at its take-profit (HFM deal {hc.ticket})"
+            f"closed by the broker at its take-profit (the broker's deal {hc.ticket})"
             if at_tp
-            else f"closed by hand in MT5 (HFM deal {hc.ticket})"
+            else f"closed by hand in MT5 (the broker's deal {hc.ticket})"
         )
         order_id = await orders.create(
             conn,
@@ -813,14 +813,14 @@ async def adopt_venue_close(
                 kind="closed_at_take_profit",
                 alert=Alert(
                     title=f"the system's trade {entry.client_order_id[3:-2]} reached its "
-                    "take-profit at HFM",
+                    "take-profit at the broker",
                     severity="INFO",
-                    what_happened=f"HFM closed the system's {entry.side.lower()} of "
+                    what_happened=f"The broker closed the system's {entry.side.lower()} of "
                     f"{qty.normalize():f} at its take-profit: deal {hc.ticket} at {hc.price}.",
-                    verified="HFM's own deal record (reason: take-profit), from the bridge.",
-                    uncertain="Nothing about the close: it is HFM's record.",
-                    risk_now="None from it: the position is closed at HFM.",
-                    action_taken="Booked from HFM's deal as the trade's exit.",
+                    verified="The broker's own deal record (reason: take-profit), from the bridge.",
+                    uncertain="Nothing about the close: it is the broker's record.",
+                    risk_now="None from it: the position is closed at the broker.",
+                    action_taken="Booked from the broker's deal as the trade's exit.",
                     owner_action="Nothing.",
                     account=account_ref(account.alias, account.kind, account.broker_adapter),
                 ),
@@ -835,14 +835,14 @@ async def adopt_venue_close(
                 title=f"the system's trade {entry.client_order_id[3:-2]} was closed by hand",
                 severity="WARNING",
                 what_happened=f"The system's {entry.side.lower()} of {qty.normalize():f} "
-                f"was closed in MT5 by hand: HFM deal {hc.ticket} at {hc.price}.",
-                verified="HFM's own deal record, read from the bridge's report.",
-                uncertain="Nothing about the close: it is HFM's record.",
-                risk_now="None from it: the position is closed at HFM.",
-                action_taken="Booked from HFM's deal as the trade's exit; our books match "
-                "HFM's again and trading continues.",
-                owner_action="Nothing. To close the system's trades yourself, use Close on "
-                "the HFM demo page: it keeps the stop on until HFM has closed the position.",
+                f"was closed in MT5 by hand: the broker's deal {hc.ticket} at {hc.price}.",
+                verified="The broker's own deal record, read from the bridge's report.",
+                uncertain="Nothing about the close: it is the broker's record.",
+                risk_now="None from it: the position is closed at the broker.",
+                action_taken="Booked from the broker's deal as the trade's exit; our books match "
+                "the broker's again and trading continues.",
+                owner_action="Nothing. Please leave the system's trades to it rather than close "
+                "them by hand in MT5.",
                 account=account_ref(account.alias, account.kind, account.broker_adapter),
             ),
             now=now,

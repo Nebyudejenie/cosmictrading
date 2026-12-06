@@ -49,7 +49,7 @@ MAX_TOKENS = 600
 SAMPLE = [
     UntrustedItem(
         "frames",
-        "HFM's candles, read by the rules (sample)",
+        "The broker's candles, read by the rules (sample)",
         "1m: candles 240, trend UP, close 4101.2, RSI 61.3, ATR 1.9 (0.046 %), support 4092.4, "
         "resistance 4104.8\n5m: candles 120, trend UP, close 4101.2, RSI 58.9, ATR 4.6 (0.112 %), "
         "support 4080.1, resistance 4106.3\n15m: candles 120, trend UP, close 4101.2, RSI 57.2, "
@@ -60,7 +60,7 @@ SAMPLE = [
     ),
     UntrustedItem(
         "price",
-        "HFM's price (sample)",
+        "The broker's price (sample)",
         "bid 4101.20, ask 4101.55, spread 0.35; the rules say BUY: H1 trend UP; D1 trend "
         "SIDEWAYS; M1 momentum turned up above its average",
     ),

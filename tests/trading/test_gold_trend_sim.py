@@ -113,7 +113,7 @@ async def test_robot_a_asks_before_a_simulated_buy_of_1_usd_and_says_what_the_de
     # The connected demo's smallest trade, 1 ounce, would risk far more than 2 USD: refused there.
     assert ev["demo"]["step_oz"] == "1"
     assert D(ev["demo"]["risk_at_step_usd"]) > 2
-    assert ev["demo"]["verdict"].startswith("refused on the connected HFM demo")
+    assert ev["demo"]["verdict"].startswith("refused on the connected demo")
     assert "Approve or reject it on the gold page within 5 minutes" in d.reasons[-1]
     async with w.db.connect() as conn:
         told = await conn.scalar(

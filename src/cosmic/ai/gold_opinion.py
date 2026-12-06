@@ -53,9 +53,10 @@ class GoldOpinion(BaseModel):
 
 
 INSTRUCTIONS = (
-    "You are a cautious second opinion on HFM's gold (XAUUSD) for an automated demo trader. The "
-    "data are HFM's own candles read on 1-minute, 5-minute, 15-minute, hourly and daily "
-    "timeframes (trend, RSI, ATR as volatility, support and resistance), HFM's price and spread, "
+    "You are a cautious second opinion on gold (XAUUSD) for an automated demo trader. The "
+    "data are the broker's own candles read on 1-minute, 5-minute, 15-minute, hourly and daily "
+    "timeframes (trend, RSI, ATR as volatility, support and resistance), the broker's price and "
+    "spread, "
     "and the trading session. Say the market's direction; recommend BUY, SELL or WAIT; explain "
     "why the opportunity exists or not, the market conditions, the expected risk (in price terms "
     "and what could go wrong) and whether now is a suitable time. Use only numbers present in "
@@ -96,10 +97,10 @@ async def opine(db: Database, gateway: AIGateway, now: datetime) -> AIResult | N
         reading = await sim.reading_now(conn, now)
     when = timing.timing(now, reading, price.spread, feed == sim.FEED_OK)
     data = [
-        UntrustedItem("frames", "HFM's candles, read by the rules", _frames(reading)),
+        UntrustedItem("frames", "The broker's candles, read by the rules", _frames(reading)),
         UntrustedItem(
             "price",
-            "HFM's price",
+            "The broker's price",
             f"bid {price.bid}, ask {price.ask}, spread {price.spread}; the rules say "
             f"{reading.decision}: {'; '.join(reading.reasons)}",
         ),

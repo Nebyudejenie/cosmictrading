@@ -3636,3 +3636,50 @@ The owner asked to trade their real account from the dashboard now. That stays l
   - Robot B and its demo;
   - every real account, with no order path to one;
   - the risk policy's own limits (only Robot A's demo gets its own, with the owner's code).
+
+## S139 — Exness only: HFM's code dormant behind one switch (2026-12-06)
+
+- **The request:** the owner's decision of 2026-12-06, "EXNESS ONLY":
+  - CosmicTrading uses one broker, Exness;
+  - remove HFM from everything they see: templates, Telegram, reports, job names, settings, page titles, the user guide;
+  - keep the HFM code dormant behind one switch (off), not deleted, so no test breaks and the history stays readable;
+  - HFM jobs must not run, and HFM accounts stay disabled;
+  - report a before/after count of "HFM" in user-facing text (target 0) and the files changed.
+- **Found (read-only probes, 2026-12-06):**
+  - the HFM demo accounts are `DISABLED` since S125;
+  - the paper accounts `hfm-sim` and `rehearsal-hfm-cent-100` are idle (no active run, no trade ever);
+  - `gold.hfm_deep_history` still ran every 20 seconds, doing nothing (60,621 runs);
+  - four alarms about the HFM demos' silent bridges and accounts were still open;
+  - the shared code the Exness robots run still said HFM in its messages.
+- **The change (ADR-051):**
+  - **`core/exness_only`:** the one switch, `HFM = False`, read at each use; `hidden(name)` for things named for HFM. It is in `core` so that the market data's watch may read it too.
+  - **The worker:**
+    - serves no HFM bridge (`mt5_bridge.served`);
+    - does not schedule `gold.hfm_deep_history`;
+    - never lets the daily robot on the second HFM demo decide;
+    - neither renews nor shows the HFM Cent rehearsal (`rehearsal.rehearsals`);
+    - stops watching HFM's sources and closes the open HFM alarms (`market.jobs.rest_dormant_hfm`); terminal 3's `hfm-real`, the owner's real Exness account, is never touched by it.
+    - Exness's candle job is renamed `gold.candle_history`; its old name still runs a run already queued.
+  - **Pages:**
+    - the "HFM demo" page and the HFM test trade answer 404, with no menu link;
+    - the home page's HFM section, the gold page's HFM demo and daily robot cards, the HFM mode, Go-live's HFM readiness and the rehearsal page's HFM Cent comparison are not shown;
+    - HFM-named accounts, instruments, sources and bridges are out of sight;
+    - Broker Connections lists no HFM account, terminal or server, and refuses a new HFM account;
+    - the cockpit names each robot's own broker, and the bridges are named by their terminals.
+  - **Words:** 226 message strings of the shared code, the templates and the user guide say Exness, or "the broker".
+  - **Tests:**
+    - HFM's tests run its code switched on (`tests/conftest.py`); those marked `hfm_dormant` run it off, as the product ships.
+    - `tests/trading/test_exness_only.py` signs in as the owner in production's world, crawls every page reachable from the dashboard, sends every Telegram command, reads every message and the reports, and counts "HFM".
+- **Measured (the same crawl, 2026-12-06):**
+  - before S139 (38132fa): HFM said 434 times in 63 places, the menu on every page among them;
+  - after: 0;
+  - history, kept as it was: 34 times in 8 places (the audit trail, and alerts sent before the switch).
+  - Text kept in the code: template text 229 → 125, message strings 449 → 154, the user guide 92 → 0. What remains is HFM's own dormant code (its pages, readiness, test trade, daily robot and Cent rehearsal), its data-source names, migrations and the administrator's command line, all shown only with the switch on.
+- **History:** the audit trail and the alerts already sent keep their words: it is never rewritten.
+    - `tests/unit/test_hfm_dormant.py` tests the switch itself.
+- **Unchanged:**
+  - both robots' trading;
+  - every real account, with no order path to one;
+  - the HFM accounts' records;
+  - the bridge computer's names and configuration;
+  - internal module names.

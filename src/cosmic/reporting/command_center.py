@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from cosmic.core import exness_only
 from cosmic.core.errors import ConflictError, NotFoundError
 from cosmic.db.schema import incidents, worker_heartbeats
 from cosmic.db.schema_execution import orders, recovery_checklists, trade_intents
@@ -24,6 +25,7 @@ from cosmic.db.schema_trading import accounts, bridge_state, positions
 from cosmic.market import data as md
 from cosmic.ops.health import current_revision
 from cosmic.sources.freshness import classify
+from cosmic.trading.brokers import mt5_bridge
 from cosmic.trading.modes import account_ref
 from cosmic.trading.policy import active_policy
 from cosmic.trading.queries import ACCOUNT_COLUMNS, authority_banner, portfolio
@@ -200,6 +202,7 @@ async def build(conn: AsyncConnection, now: datetime, *, ai_status: str) -> dict
                 "last_reconciled_at": a.last_reconciled_at,
             }
             for a in acct_rows
+            if not exness_only.hidden(a.alias)  # S139: HFM's, out of sight while it is dormant
         ],
         "unknown_orders": unknown_orders,
         "degraded_protection": degraded,
@@ -257,6 +260,7 @@ async def attention_items(conn: AsyncConnection, now: datetime) -> list[tuple[st
             .where(accounts.c.reconciliation_status != "OK")
             .order_by(accounts.c.alias)
         )
+        if not exness_only.hidden(r.alias)  # S139: HFM's, out of sight while it is dormant
     ]
     unknown_orders = await _per_account(
         conn, orders, orders.c.account_id, orders.c.status == "UNKNOWN_ORDER_STATE"
@@ -319,12 +323,14 @@ async def connections(conn: AsyncConnection, now: datetime) -> dict[str, Any]:
     bridges = [
         {
             "bridge": r.bridge,
+            "label": mt5_bridge.label(r.bridge),
             "version": (r.snapshot or {}).get("version"),
             "age_s": (now - r.received_at).total_seconds(),
             "account_mode": ((r.snapshot or {}).get("account") or {}).get("trade_mode"),
             "fresh": (now - r.received_at).total_seconds() <= BRIDGE_STALE_SECONDS,
         }
         for r in await conn.execute(select(bridge_state).order_by(bridge_state.c.bridge))
+        if mt5_bridge.shown(r.bridge)
     ]
     return {
         "worker_age_s": beats.get("worker"),
@@ -342,6 +348,8 @@ async def prices(conn: AsyncConnection, now: datetime) -> list[dict[str, Any]]:
         return []
     out: list[dict[str, Any]] = []
     for key in policy.allowed_instruments:
+        if exness_only.hidden(key):  # S139: HFM's instruments, out of sight while it is dormant
+            continue
         try:
             inst = await md.instrument_by_key(conn, key)
         except NotFoundError:

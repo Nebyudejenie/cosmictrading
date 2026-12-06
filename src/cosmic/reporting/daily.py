@@ -94,7 +94,7 @@ def backup_line(backups: dict[str, Any] | None, now: datetime) -> str:
 
 
 async def health_lines(conn: AsyncConnection, now: datetime) -> list[str]:
-    """Mode, worker, incidents, failed jobs, the HFM bridge, backups, pending approvals and what
+    """Mode, worker, incidents, failed jobs, the bridges, backups, pending approvals and what
     needs attention: the /status answer."""
     banner = await queries.authority_banner(conn)
     links = await connections(conn, now)
@@ -121,9 +121,9 @@ async def health_lines(conn: AsyncConnection, now: datetime) -> list[str]:
         state = (
             f"report {_age(b['age_s'])} ago ({b['account_mode']})"
             if b["fresh"]
-            else f"NOT REPORTING for {_age(b['age_s'])}: HFM orders wait"
+            else f"NOT REPORTING for {_age(b['age_s'])}: orders wait"
         )
-        lines.append(f"HFM bridge v{b['version']}: {state}")
+        lines.append(f"{b['label']} (bridge v{b['version']}): {state}")
     lines.append(backup_line(links["backups"], now))
     lines.append(f"Proposals waiting for you: {len(waiting)}")
     rest = [text for kind, text in await attention_items(conn, now) if kind not in SHOWN_ABOVE]
@@ -160,7 +160,8 @@ async def _accounts(conn: AsyncConnection, now: datetime) -> list[str]:
             system, own = today_split(snap or {}, now)
             if system is not None and own is not None:
                 out.append(
-                    f"   HFM's deals today (UTC), after costs: {signed(system + own)} — yours by "
+                    f"   the broker's deals today (UTC), after costs: {signed(system + own)} — "
+                    "yours by "
                     f"hand {signed(own)}, the system's {signed(system)}"
                 )
         used = [
@@ -363,7 +364,7 @@ async def robot_lines(conn: AsyncConnection, now: datetime) -> list[str]:
             ).where(gold_predictions.c.at >= now - DAY)
         )
         sent = sum(n for a, n in decisions if a == "PROPOSED")
-        where = "HFM demo" if hfm_candles.FEED.broker == "HFM" else "Exness demo 1"
+        where = "demo" if hfm_candles.FEED.broker == "HFM" else "Exness demo 1"
         out.append(
             f"Robot B (1-minute, {where}): {sum(n for _, n in decisions)} decisions; its best "
             + (f"chance {Decimal(best) * 100:.1f} %" if best is not None else "chance unknown")

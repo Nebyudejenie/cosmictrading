@@ -5,7 +5,7 @@
 {% set q = request.query_params %}
 <p class="muted"><a href="/brokers">Broker Connections</a> → {{ c.nickname }}</p>
 <h1>{{ c.nickname }}
-  {% if c.verified_type %}<span class="tag {{ 'tag-sim' if c.verified_type == 'DEMO' else 'tag-bad' }}">{{ c.verified_type }} (verified by HFM)</span>{% else %}<span class="tag tag-muted">{{ c.declared_type }} as chosen · not verified</span>{% endif %}
+  {% if c.verified_type %}<span class="tag {{ 'tag-sim' if c.verified_type == 'DEMO' else 'tag-bad' }}">{{ c.verified_type }} (verified by the broker)</span>{% else %}<span class="tag tag-muted">{{ c.declared_type }} as chosen · not verified</span>{% endif %}
   <span class="tag {{ 'tag-ok' if c.status == 'CONNECTED' else ('tag-warn' if c.status == 'NEW' else 'tag-bad') }}">{{ c.status }}</span>
 </h1>
 {% if q.get("added") %}<p class="pos" role="status">✓ Saved, encrypted. Step 2: press <strong>Test connection</strong>.</p>{% endif %}
@@ -15,13 +15,13 @@
 {% if q.get("tested") == "waiting" %}<p class="muted" role="status">The bridge has not answered yet; reload this page in a minute.</p>{% endif %}
 {% if history and q.get("tested") %}{% set e = history[0] %}<p class="{{ 'pos' if e.ok else 'neg' }}" role="status">{{ "✓" if e.ok else "✗" }} {{ e.message }}</p>{% endif %}
 {% if c.last_error and c.status != "CONNECTED" and not q.get("tested") %}<p class="neg">{{ c.last_error }}</p>{% endif %}
-{% if c.declared_type == "REAL" %}<p><strong>Read-only.</strong> Held with its investor password, on the read-only terminal: HFM refuses orders on such a sign-in, the bridge refuses every trading command, and REAL execution cannot be switched on here. Live trading needs its own authorization (Go-live).</p>{% endif %}
+{% if c.declared_type == "REAL" %}<p><strong>Read-only.</strong> Held with its investor password, on the read-only terminal: the broker refuses orders on such a sign-in, the bridge refuses every trading command, and REAL execution cannot be switched on here. Live trading needs its own authorization (Go-live).</p>{% endif %}
 
 <section class="card" aria-labelledby="acct">
-  <h2 id="acct">The account, as HFM reports it</h2>
+  <h2 id="acct">The account, as the broker reports it</h2>
   <div class="hero-grid">
-    <div><span class="k">Broker</span><span class="v">{{ account.company or "—" }}</span><span class="s">HFM's own name</span></div>
-    <div><span class="k">MT5 server</span><span class="v wrap">{{ account.server or c.server }}</span><span class="s">{{ "reported by HFM" if account.server else "as entered" }}</span></div>
+    <div><span class="k">Broker</span><span class="v">{{ account.company or "—" }}</span><span class="s">the broker's own name</span></div>
+    <div><span class="k">MT5 server</span><span class="v wrap">{{ account.server or c.server }}</span><span class="s">{{ "reported by the broker" if account.server else "as entered" }}</span></div>
     <div><span class="k">Login</span><span class="v">{{ c.login }}</span><span class="s">{{ c.slot_info.label if c.slot_info else "no terminal" }}</span></div>
     <div><span class="k">Account type</span><span class="v">{{ account.trade_mode or c.verified_type or "not verified" }}</span><span class="s">chosen: {{ c.declared_type }}</span></div>
     <div><span class="k">Currency</span><span class="v">{{ account.currency or "—" }}</span><span class="s">leverage {{ "1:" ~ account.leverage if account.leverage else "—" }}</span></div>
@@ -39,14 +39,14 @@
 {% if principal.has("ADMINISTER_SYSTEM") %}
 <section class="card" aria-labelledby="actions">
   <h2 id="actions">Test, save, switch</h2>
-  {% if switch_problem %}<p class="neg">{{ switch_problem }}. A test would sign that terminal in to this account: close them in MT5, or tick below to leave them at HFM with their stop-loss (MT5 never closes or moves positions when it changes account).</p>{% endif %}
+  {% if switch_problem %}<p class="neg">{{ switch_problem }}. A test would sign that terminal in to this account: close them in MT5, or tick below to leave them at the broker with their stop-loss (MT5 never closes or moves positions when it changes account).</p>{% endif %}
   {% if c.status != "DISCONNECTED" %}
   <form method="post" action="/brokers/{{ c.id }}/test" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    {% if switch_problem %}<label class="choice"><input type="checkbox" name="leave_open" value="1"><span>Leave the other account's positions at HFM with their stop-loss</span></label>{% endif %}
+    {% if switch_problem %}<label class="choice"><input type="checkbox" name="leave_open" value="1"><span>Leave the other account's positions at the broker with their stop-loss</span></label>{% endif %}
     {{ code_field(mfa_fresh, "code-test") }}
     <button type="submit">Test connection{{ " (signs MT5 in)" if has_password else " (checks who is signed in)" }}</button>
-    <p class="muted">Up to a minute: MT5 signs in at HFM, then the account is read back from HFM.</p>
+    <p class="muted">Up to a minute: MT5 signs in at the broker, then the account is read back from it.</p>
   </form>
   {% endif %}
   {% if c.status == "NEW" and c.verified_type == c.declared_type %}
@@ -81,9 +81,9 @@
   {% else %}
   <form method="post" action="/brokers/{{ c.id }}/disconnect" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label class="choice"><input type="checkbox" name="leave_open" value="1"><span>If it has open positions or orders: leave them at HFM with their stop-loss</span></label>
+    <label class="choice"><input type="checkbox" name="leave_open" value="1"><span>If it has open positions or orders: leave them at the broker with their stop-loss</span></label>
     {{ code_field(mfa_fresh, "code-disconnect") }}
-    <button type="submit" class="secondary">Disconnect (the system stops using it; nothing at HFM changes)</button>
+    <button type="submit" class="secondary">Disconnect (the system stops using it; nothing at the broker changes)</button>
   </form>
   {% endif %}
 </section>

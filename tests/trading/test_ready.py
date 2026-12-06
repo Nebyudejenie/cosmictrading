@@ -396,7 +396,7 @@ async def test_prices_as_the_auto_trader_and_the_hfm_bridge_see_them(env: Env) -
     await _history(env, ready.MIN_DAILY)
     got = await _prices(env, WED)
     assert got["binance"].ok and got["hfm"].ok is False
-    assert got["hfm"].text.endswith("no HFM gold price has arrived yet")
+    assert got["hfm"].text.endswith("no gold price has arrived yet")
     await _quote(env, CENT, "hfm_cent_terms", WED)
     await _bridge(env, WED, tick=WED)
     got = await _prices(env, WED)
@@ -410,7 +410,7 @@ async def test_prices_as_the_auto_trader_and_the_hfm_bridge_see_them(env: Env) -
     assert (
         got["binance"].ok is None and "the latest live price came 5 min ago" in got["binance"].text
     )
-    assert got["hfm"].ok is None and "no new HFM gold price for 5 min" in got["hfm"].text
+    assert got["hfm"].ok is None and "no new gold price for 5 min" in got["hfm"].text
     # twenty: at 08:20 in New York that is no break, and Binance is not arriving
     t = WED + timedelta(minutes=20)
     await _bridge(env, t, tick=WED)
@@ -424,15 +424,15 @@ async def test_prices_as_the_auto_trader_and_the_hfm_bridge_see_them(env: Env) -
     await _bridge(env, t, tick=t)
     assert (await _prices(env, t))["hfm"].text.endswith("reach the bridge but are not stored here")
     await _bridge(env, t - timedelta(seconds=20), tick=t)
-    assert (await _prices(env, t))["hfm"].text.endswith("the HFM bridge is not reporting")
+    assert (await _prices(env, t))["hfm"].text.endswith("the bridge is not reporting")
     await _bridge(env, t, tick=WED, connected=False)
-    assert (await _prices(env, t))["hfm"].text.endswith("terminal is not connected to HFM")
+    assert (await _prices(env, t))["hfm"].text.endswith("terminal is not connected to the broker")
 
     # in time order from here (a stored price newer than the moment would be one from its future)
     async def at(
         t: datetime, hfm_last: datetime, *, history: bool = True
     ) -> dict[str, ready.Check]:
-        """At ``t``: Binance's price now; HFM's last price stored and seen by the bridge."""
+        """At ``t``: Binance's price now; the broker's last price stored and seen by the bridge."""
         env.clock.set(t)
         if history:
             await _history(env, 2)
@@ -446,7 +446,7 @@ async def test_prices_as_the_auto_trader_and_the_hfm_bridge_see_them(env: Env) -
         datetime(2026, 10, 14, 21, 30, tzinfo=UTC), datetime(2026, 10, 14, 20, 59, tzinfo=UTC)
     )
     assert got["binance"].ok and got["hfm"].ok is None
-    assert "HFM's daily gold break" in got["hfm"].text
+    assert "The broker's daily gold break" in got["hfm"].text
     # the weekend from Friday 17:00 in New York: closed, but the bridge must still report
     friday = datetime(2026, 10, 16, 20, 59, tzinfo=UTC)
     for t in (
@@ -454,7 +454,7 @@ async def test_prices_as_the_auto_trader_and_the_hfm_bridge_see_them(env: Env) -
         datetime(2026, 10, 17, 12, 0, tzinfo=UTC),
     ):
         got = await at(t, friday)
-        assert got["hfm"].ok and got["hfm"].text.endswith("HFM's gold is closed for the weekend"), t
+        assert got["hfm"].ok and got["hfm"].text.endswith("gold is closed for the weekend"), t
     await _bridge(env, t - timedelta(hours=1), tick=friday)
     got = await _prices(env, t)
     assert got["hfm"].ok is False and "the bridge must run before it reopens" in got["hfm"].text
@@ -471,7 +471,7 @@ async def test_prices_as_the_auto_trader_and_the_hfm_bridge_see_them(env: Env) -
         datetime(2026, 11, 4, 21, 59, tzinfo=UTC),
         history=False,
     )
-    assert got["hfm"].ok is None and "HFM's daily gold break" in got["hfm"].text
+    assert got["hfm"].ok is None and "The broker's daily gold break" in got["hfm"].text
     friday = datetime(2026, 11, 6, 21, 59, tzinfo=UTC)
     got = await at(datetime(2026, 11, 8, 23, 30, tzinfo=UTC), friday)
     assert got["hfm"].ok is None and "just reopened after the weekend" in got["hfm"].text

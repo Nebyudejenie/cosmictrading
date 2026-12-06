@@ -234,10 +234,10 @@ FEED_OK, BRIDGE_SILENT, NOT_DEMO, NO_PRICE, MARKET_CLOSED = (
     "MARKET_CLOSED",
 )
 FEED_WORDS = {
-    BRIDGE_SILENT: "HFM's bridge has not reported for over 15 seconds",
-    NOT_DEMO: "the bridge does not report HFM's demo account",
-    NO_PRICE: "HFM's report has no gold price",
-    MARKET_CLOSED: "HFM's gold market is closed (no new price for 5 minutes)",
+    BRIDGE_SILENT: "the bridge has not reported for over 15 seconds",
+    NOT_DEMO: "the bridge does not report the broker's demo account",
+    NO_PRICE: "The broker's report has no gold price",
+    MARKET_CLOSED: "the gold market is closed (no new price for 5 minutes)",
 }
 
 
@@ -683,7 +683,7 @@ async def close(
     await _tell(
         conn,
         f"gold-sim:{p.id}:closed",
-        f"SIMULATION (not sent to HFM): {p.side} {p.ounces.normalize():f} oz closed by "
+        f"SIMULATION (not sent to the broker): {p.side} {p.ounces.normalize():f} oz closed by "
         f"{words.get(reason, reason)} at {exit_price}: {'+' if result >= 0 else ''}"
         f"{result.quantize(CENT)} USD.",
         now,
@@ -832,7 +832,7 @@ async def _swap(conn: AsyncConnection, p: Position, price: Price, now: datetime)
                 amount=per_night,
                 position_id=p.id,
                 ref=f"swap:{p.id}:{n}",
-                note="HFM's overnight swap (simulated)",
+                note="The broker's overnight swap (simulated)",
             )
             .on_conflict_do_nothing(index_elements=[gold_sim_ledger.c.ref])
         )
@@ -970,7 +970,7 @@ async def _decide_one(
         )
 
     if s is None or price is None:
-        reasons.append("no current HFM price" if price is None else "no settings")
+        reasons.append("no current price" if price is None else "no settings")
         await record()
         return f"{account_id}:WAIT"
     # The rule's exit: a position the hourly trend has turned against closes.
@@ -1017,7 +1017,7 @@ async def _decide_one(
         await _tell(
             conn,
             f"gold-sim:{decision_id}:asked",
-            f"MARKET OPPORTUNITY (simulation, not sent to HFM): {plan.text}. Why: "
+            f"MARKET OPPORTUNITY (simulation, not sent to the broker): {plan.text}. Why: "
             f"{'; '.join(reading.reasons)}. Approve or reject it in the portal, on My Gold "
             "Auto-Trader, within 5 minutes.",
             now,
@@ -1031,7 +1031,7 @@ async def _decide_one(
     await _tell(
         conn,
         f"gold-sim:{opened}:opened",
-        f"SIMULATION (not sent to HFM): {plan.text}. Why: {'; '.join(reading.reasons)}.",
+        f"SIMULATION (not sent to the broker): {plan.text}. Why: {'; '.join(reading.reasons)}.",
         now,
     )
     return f"{account_id}:{side}"
@@ -1195,7 +1195,7 @@ async def answer(
     s = await settings_of(conn, d.account_id)
     price = await price_now(conn, now)
     if status != RUNNING or s is None or price is None or d.stop_distance is None:
-        return "not opened: the simulation is not running, or there is no current HFM price"
+        return "not opened: the simulation is not running, or there is no current price"
     st = await state(conn, d.account_id, price, now)
     held_back = limits_hold(s, st, d.decision) or await halted(conn)  # minutes have passed
     if held_back is not None:
@@ -1213,7 +1213,7 @@ async def answer(
     await _tell(
         conn,
         f"gold-sim:{opened}:opened",
-        f"SIMULATION (not sent to HFM): you approved {plan.text}.",
+        f"SIMULATION (not sent to the broker): you approved {plan.text}.",
         now,
     )
     return f"opened: {plan.text}"

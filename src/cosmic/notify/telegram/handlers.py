@@ -173,7 +173,7 @@ class TelegramHandlers:
             now = self.clock.now()
             boards: list[tuple[str, autotrader.Board | None]] = []
             async with self.db.connect() as conn:
-                for key, v in trading_rehearsal.REHEARSALS.items():
+                for key, v in trading_rehearsal.rehearsals().items():
                     exists = await trading_rehearsal.account(conn, key) is not None
                     boards.append(
                         (v.name, await autotrader.build(conn, now, v.alias) if exists else None)

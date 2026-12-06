@@ -15,6 +15,7 @@ from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import select
 
 from cosmic.audit.service import record as audit
+from cosmic.core import exness_only
 from cosmic.core.errors import ConflictError, ValidationFailedError
 from cosmic.db.schema_execution import trading_mandates
 from cosmic.db.schema_trading import accounts
@@ -118,7 +119,11 @@ def _settings(form: Any) -> sim.Settings:
 def _mode(form: Any) -> str:
     mode = str(form.get("mode") or SIMULATION)
     if mode not in (SIMULATION, HFM_DEMO):
-        raise ValidationFailedError("Trading mode: choose Simulation or HFM Demo")
+        raise ValidationFailedError("Trading mode: choose Simulation or Demo")
+    if mode == HFM_DEMO and not exness_only.hfm():  # S139: Exness only; the HFM demo is dormant
+        raise ValidationFailedError(
+            "Trading mode: CosmicTrading uses Exness only: choose Simulation"
+        )
     return mode
 
 
@@ -128,7 +133,7 @@ def _hfm_terms(chosen: sim.Settings, alias: str = HFM_ACCOUNT) -> mandates.Manda
     mandate cannot hold is refused with the reason."""
     if chosen.risk_pct > 5:
         raise ValidationFailedError(
-            "Risk per trade: on the HFM demo it can be at most 5 % (the auto-trader's limit)"
+            "Risk per trade: on the demo it can be at most 5 % (the auto-trader's limit)"
         )
     try:
         return mandates.terms_from_money(
@@ -308,7 +313,7 @@ async def gold_sim_review(request: Request) -> Response:
         _hfm_terms(chosen)  # refused here, with the reason, rather than at START
         if not on:
             raise ValidationFailedError(
-                "HFM Demo starts with automation ON: with it OFF nothing would run"
+                "Demo starts with automation ON: with it OFF nothing would run"
             )
     async with st.db.connect() as conn:
         b = await board.build(conn, st.clock.now(), amount=chosen.amount)
@@ -387,7 +392,7 @@ async def _start_hfm(request: Request, principal: Any, chosen: sim.Settings) -> 
         robot = await connections.robot_account(conn, "DEMO_ROBOT", now)
         if robot is None:
             raise ConflictError(
-                "Assign the Demo Robot to an HFM DEMO account first: Admin → Broker Connections"
+                "Assign the Demo Robot to an DEMO account first: Admin → Broker Connections"
             )
         if robot.problem is not None or robot.account_alias is None:
             raise ConflictError(f"The Demo Robot cannot start: {robot.problem}")
@@ -406,7 +411,8 @@ async def _start_hfm(request: Request, principal: Any, chosen: sim.Settings) -> 
                 {"venue": "HFM", "bps": costs.bps},
             )
             why.append(
-                f"HFM's own records: {costs.charged:,.2f} commission and fees on {costs.deals} "
+                f"The broker's own records: {costs.charged:,.2f} commission and fees on "
+                f"{costs.deals} "
                 f"gold deals ({costs.bps:f} bps a side), instead of the general "
                 f"{policy.fee_bps_assumption:f} bps assumption"
             )
@@ -415,9 +421,9 @@ async def _start_hfm(request: Request, principal: Any, chosen: sim.Settings) -> 
                 ("HFM",) if chosen.allow_sell else ()
             )
             why.append(
-                "short selling of HFM's gold (a CFD, demo) allowed: the owner chose buy and sell"
+                "short selling of gold (a CFD, demo) allowed: the owner chose buy and sell"
                 if chosen.allow_sell
-                else "no short selling on HFM: the owner chose buy only"
+                else "no short selling on the broker: the owner chose buy only"
             )
         if why:
             await change_policy(
@@ -473,7 +479,7 @@ async def gold_hfm_selftest(request: Request) -> Response:
     async with st.db.transaction() as conn:
         found = await hfm_demo.gold_mandates(conn, now)
         if not found:
-            raise ConflictError("start HFM Demo first: the self-test runs under it")
+            raise ConflictError("start Demo first: the self-test runs under it")
         await hfm_selftest.start(conn, found[0], principal.user_id, now)
     return RedirectResponse("/gold/sim", status_code=303)
 
@@ -733,7 +739,7 @@ async def gold_daily_start(request: Request) -> Response:
             )
         )
         if alias is None:
-            raise ConflictError("the second HFM demo account is not open yet")
+            raise ConflictError("the second demo account is not open yet")
         terms = _daily_terms(alias, form)
         account = await get_account(conn, alias=alias)
         running = await conn.scalar(
@@ -797,7 +803,8 @@ async def gold_hfm_accept_balance(request: Request) -> Response:
                 principal=principal,
                 new_params=params,
                 reason=(
-                    f"the owner kept their HFM demo at {accepted.hfm} {accepted.currency}: HFM's "
+                    f"the owner kept their demo at {accepted.hfm} {accepted.currency}: The "
+                    "broker's "
                     f"gold may be held on margin on demo accounts, at most "
                     f"{MAX_MARGIN_LEVERAGE.normalize():f} × the account (real money stays fully "
                     "paid); applied with the owner's code on the home page"
@@ -810,7 +817,10 @@ async def gold_hfm_accept_balance(request: Request) -> Response:
             conn,
             kind="trading.reconcile",
             now=now,
-            payload={"account_id": str(account.id), "trigger": "owner accepted HFM's balance"},
+            payload={
+                "account_id": str(account.id),
+                "trigger": "owner accepted the broker's balance",
+            },
             priority=queue.PRIORITY_SAFETY,
         )
     return RedirectResponse("/?balance=accepted", status_code=303)

@@ -7,7 +7,7 @@
 {% set cur = a.currency or "USD" %}
 <h1>Manual Trading <span class="tag {{ 'tag-ok' if a.live else 'tag-bad' }}">{{ a.label }}</span></h1>
 <p>Your own gold (XAUUSD) workspace. <strong>You decide and place every trade yourself in MT5.</strong> Trader Insight only advises; nothing on this page sends an order. Your robots and their demo accounts are separate and untouched.</p>
-<p class="muted">What the labels mean: <span class="tag tag-ok">LIVE ACCOUNT DATA</span> your broker's own report of your verified real account · <span class="tag tag-sim">PREVIEW</span> worked out from what you typed, on HFM's demo contract · <span class="tag tag-muted">HISTORICAL</span> closed results and tested records. They are never mixed.</p>
+<p class="muted">What the labels mean: <span class="tag tag-ok">LIVE ACCOUNT DATA</span> your broker's own report of your verified real account · <span class="tag tag-sim">PREVIEW</span> worked out from what you typed, on Exness's demo contract · <span class="tag tag-muted">HISTORICAL</span> closed results and tested records. They are never mixed.</p>
 
 <section class="card card-attention" aria-label="Your Exness demo"><p>Test the portal's own BUY and SELL with virtual money: <a href="/manual/demo"><strong>your Exness demo →</strong></a> <span class="tag tag-sim">DEMO</span></p></section>
 {% if request.query_params.get("recorded") %}<p class="pos" role="status">✓ Recorded in your journal ({{ request.query_params.get("recorded")|upper }}).</p>{% endif %}
@@ -15,7 +15,7 @@
 {% if request.query_params.get("rules") == "changed" %}<p class="pos" role="status">✓ Your risk rules were changed (version {{ w.rules_version }}).</p>{% endif %}
 {% if refused %}
 <section class="card card-attention" aria-labelledby="refused-h" role="alert">
-  <h2 id="refused-h">Portal execution is locked — nothing was sent to HFM</h2>
+  <h2 id="refused-h">Portal execution is locked — nothing was sent to Exness</h2>
   <p>Place this trade in MT5 yourself. Still closed:</p>
   <ul>{% for r in refused %}<li>{{ r }}</li>{% endfor %}</ul>
 </section>
@@ -40,14 +40,14 @@
   </div>
   {% if a.positions %}
   <div class="scroll"><table>
-    <caption>Open positions (HFM's own report)</caption>
+    <caption>Open positions (Exness's own report)</caption>
     <thead><tr><th scope="col">Ticket</th><th scope="col">Side</th><th scope="col">Lots</th><th scope="col">Open</th><th scope="col">Stop-loss</th><th scope="col">Target</th><th scope="col">P/L with swap</th></tr></thead>
     <tbody>{% for p in a.positions %}<tr><td>#{{ p.ticket }}</td><td>{{ p.side }}</td><td>{{ p.lots|plain }}</td><td>{{ p.price_open|dec(2) }}</td><td>{{ p.sl|dec(2) if p.sl else "none" }}</td><td>{{ p.tp|dec(2) if p.tp else "none" }}</td><td class="{{ 'pos' if (p.profit + p.swap) > 0 else 'neg' }}">{{ (p.profit + p.swap)|signed }}</td></tr>{% endfor %}</tbody>
   </table></div>
   {% endif %}
   {% else %}
   <p role="status"><strong>Not connected:</strong> {{ a.problem }}.</p>
-  <p class="muted">No account figure is shown until every check below passes. Until then the calculator runs as a clearly marked PREVIEW on HFM's demo contract.</p>
+  <p class="muted">No account figure is shown until every check below passes. Until then the calculator runs as a clearly marked PREVIEW on Exness's demo contract.</p>
   {% endif %}
   <details{% if not a.live %} open{% endif %}><summary>Connection checks ({{ a.checks|selectattr("ok")|list|length }} of {{ a.checks|length }} passed)</summary>
     <ul class="checks">{% for c in a.checks %}<li>{% if c.ok %}<span class="tag tag-ok">PASS</span>{% elif c.ok is none %}<span class="tag tag-muted">NOT YET</span>{% else %}<span class="tag tag-bad">FAIL</span>{% endif %} <strong>{{ c.name }}</strong> — {{ c.seen }}</li>{% endfor %}</ul>
@@ -138,9 +138,9 @@
 <section class="card" aria-labelledby="ti-h">
   <h2 id="ti-h">4. Trader Insight <span class="tag tag-muted">ADVICE ONLY · NEVER EXECUTES</span></h2>
   {% if w.quote %}
-  <p>XAUUSD bid <strong>{{ w.quote.bid|dec(2) }}</strong> · ask <strong>{{ w.quote.ask|dec(2) }}</strong> · spread {{ w.quote.spread|dec(2) }} · {% if w.quote.fresh %}<span class="tag tag-ok">CURRENT</span>{% elif not w.quote.clock_ok %}<span class="tag tag-warn">STALE</span> the terminal's clock does not match HFM's server time yet — calculations that need the price now are disabled{% else %}<span class="tag tag-warn">STALE</span> last price {{ w.quote.age.total_seconds()|int|age }} ago — calculations that need the price now are disabled{% endif %}
-  {% if w.preview %}<span class="tag tag-sim">PREVIEW · HFM DEMO PRICE</span>{% endif %}</p>
-  {% else %}<p><span class="tag tag-warn">NO PRICE</span> No current HFM price: the market is closed or the terminal is not reporting.</p>{% endif %}
+  <p>XAUUSD bid <strong>{{ w.quote.bid|dec(2) }}</strong> · ask <strong>{{ w.quote.ask|dec(2) }}</strong> · spread {{ w.quote.spread|dec(2) }} · {% if w.quote.fresh %}<span class="tag tag-ok">CURRENT</span>{% elif not w.quote.clock_ok %}<span class="tag tag-warn">STALE</span> the terminal's clock does not match Exness's server time yet — calculations that need the price now are disabled{% else %}<span class="tag tag-warn">STALE</span> last price {{ w.quote.age.total_seconds()|int|age }} ago — calculations that need the price now are disabled{% endif %}
+  {% if w.preview %}<span class="tag tag-sim">PREVIEW · EXNESS DEMO PRICE</span>{% endif %}</p>
+  {% else %}<p><span class="tag tag-warn">NO PRICE</span> No current Exness price: the market is closed or the terminal is not reporting.</p>{% endif %}
   <p class="verdict"><strong>{{ i.direction }}</strong>{% if i.direction == "NO TRADE" and i.rule_side %} (the rule sees a {{ i.rule_side }} setup){% endif %} — {{ i.why }}</p>
   {% if i.no_trade %}<p><strong>Why not trade:</strong></p><ul>{% for r in i.no_trade %}<li>{{ r }}</li>{% endfor %}</ul>{% endif %}
   {% if i.entry %}
@@ -152,7 +152,7 @@
   </div>
   {% endif %}
   {% set m = i.market %}
-  <h3>The market (HFM's own candles)</h3>
+  <h3>The market (Exness's own candles)</h3>
   <dl class="kv">
     {% if i.trend %}<dt>Trend</dt><dd>{{ i.trend }} (the rule's own reading)</dd>{% endif %}
     <dt>Structure</dt><dd>{{ m.structure or "not enough hourly swings to read" }}</dd>
@@ -174,7 +174,7 @@
   </ul>
   {% endif %}
   <details><summary>The rule's tested record <span class="tag tag-muted">HISTORICAL SIMULATION · IN SAMPLE</span></summary>
-  <p class="muted">HFM's gold, 2022-11 to 2026-11 (the lab's Run 8, HFM's spread and swap included). The rule was chosen on these years, so they flatter it; the 95 % range shows how far each figure can be trusted. At 1:2 a rule breaks even, before costs, when a third of its trades (33.3 %) reach the target.</p>
+  <p class="muted">Gold, 2022-11 to 2026-11 (the lab's Run 8, spread and swap included). The rule was chosen on these years, so they flatter it; the 95 % range shows how far each figure can be trusted. At 1:2 a rule breaks even, before costs, when a third of its trades (33.3 %) reach the target.</p>
   <div class="scroll"><table>
     <thead><tr><th scope="col">Side</th><th scope="col">Markets</th><th scope="col">Trades</th><th scope="col">Target first</th><th scope="col">95 % range</th><th scope="col">R a trade</th></tr></thead>
     <tbody>{% for r in w.record %}<tr><td>{{ r.side }}</td><td>{{ r.label }}</td><td>{{ r.trades }}</td><td>{{ (r.p_win * 100)|dec(1) }} %</td><td>{{ (r.low * 100)|dec(1) }}–{{ (r.high * 100)|dec(1) }} %</td><td class="{{ 'pos' if r.expected_r > 0 else 'neg' }}">{{ "%+.3f"|format(r.expected_r) }}</td></tr>{% endfor %}
@@ -191,11 +191,11 @@
 </section>
 
 <section class="card" aria-labelledby="calc-h">
-  <h2 id="calc-h">5. Trade calculator {% if w.preview %}<span class="tag tag-sim">PREVIEW · YOUR TYPED EQUITY · HFM DEMO CONTRACT</span>{% else %}<span class="tag tag-ok">LIVE ACCOUNT DATA</span>{% endif %}</h2>
+  <h2 id="calc-h">5. Trade calculator {% if w.preview %}<span class="tag tag-sim">PREVIEW · YOUR TYPED EQUITY · EXNESS DEMO CONTRACT</span>{% else %}<span class="tag tag-ok">LIVE ACCOUNT DATA</span>{% endif %}</h2>
   <details><summary>The gold contract: what is verified, and on which account</summary>
-  <p class="muted">The calculator uses {{ w.contract_from }}. A demo's conditions are never taken for your real account's: each figure is labelled from HFM's own evidence. <span class="tag tag-ok">VERIFIED</span> HFM's bookings or its own calculator confirm it · <span class="tag tag-muted">MEASURED</span> measured from HFM's own data · <span class="tag tag-warn">REPORTED</span> MT5 states it, nothing confirms it yet · <span class="tag tag-bad">CONTRADICTED</span> HFM's own bookings disagree · <span class="tag tag-bad">NOT REPORTED</span> not read from HFM.</p>
+  <p class="muted">The calculator uses {{ w.contract_from }}. A demo's conditions are never taken for your real account's: each figure is labelled from Exness's own evidence. <span class="tag tag-ok">VERIFIED</span> Exness's bookings or its own calculator confirm it · <span class="tag tag-muted">MEASURED</span> measured from Exness's own data · <span class="tag tag-warn">REPORTED</span> MT5 states it, nothing confirms it yet · <span class="tag tag-bad">CONTRADICTED</span> Exness's own bookings disagree · <span class="tag tag-bad">NOT REPORTED</span> not read from Exness.</p>
   <div class="scroll"><table>
-    <thead><tr><th scope="col">Figure</th><th scope="col">HFM demo (terminal 1)</th><th scope="col">Your real account (terminal 3)</th></tr></thead>
+    <thead><tr><th scope="col">Figure</th><th scope="col">Exness demo (terminal 1)</th><th scope="col">Your real account (terminal 3)</th></tr></thead>
     <tbody>{% for item, d, r in w.fact_rows %}<tr>
       <th scope="row">{{ item }}</th>
       {% for f in (d, r) %}<td>{% if f %}<strong>{{ f.value }}</strong> <span class="tag {{ {'VERIFIED': 'tag-ok', 'MEASURED': 'tag-muted', 'REPORTED': 'tag-warn'}.get(f.status, 'tag-bad') }}">{{ f.status }}</span><br><span class="muted">{{ f.evidence }}</span>{% elif loop.index == 2 %}<span class="tag tag-bad">NOT CONNECTED</span>{% else %}—{% endif %}</td>{% endfor %}
@@ -227,14 +227,14 @@
   {% if w.verdict == "BLOCK" %}<p class="verdict"><strong>NO TRADE.</strong> Your rules refuse it, for the reasons below. Never raise the risk or the size to make a trade fit.</p>{% endif %}
   {% if s and not s.blocked %}
   <div class="stats">
-    <div class="stat"><span class="k">Lot size</span><span class="v">{{ s.lots|plain }}</span><span class="s">{% if t.lots %}your size, checked{% else %}rounded down to a size HFM accepts{% endif %}</span></div>
+    <div class="stat"><span class="k">Lot size</span><span class="v">{{ s.lots|plain }}</span><span class="s">{% if t.lots %}your size, checked{% else %}rounded down to a size Exness accepts{% endif %}</span></div>
     <div class="stat"><span class="k">Cash at risk</span><span class="v">{{ s.risk_cash|dec(2) }}</span><span class="s">{{ s.risk_pct|dec(2) }} % of {{ w.base|dec(2) }}</span></div>
     <div class="stat"><span class="k">Loss at the stop-loss</span><span class="v neg">{{ (0 - s.risk_cash)|signed }}</span><span class="s">commission {{ s.commission|dec(2) }} included</span></div>
     <div class="stat"><span class="k">Profit at the take-profit</span><span class="v pos">{{ s.reward_cash|signed if s.reward_cash is not none else "—" }}</span><span class="s">{% if s.rr %}reward-to-risk 1:{{ s.rr|dec(2) }}{% else %}no take-profit{% endif %}</span></div>
     <div class="stat"><span class="k">Margin</span><span class="v">{{ s.margin|dec(2) if s.margin is not none else "—" }}</span><span class="s">{{ s.margin_source or "not known" }}</span></div>
-    {% if s.margin_level_at_stop is not none and not w.preview %}<div class="stat"><span class="k">Margin level at the stop</span><span class="v">{{ s.margin_level_at_stop|dec(0) }} %</span><span class="s">{% if a.stop_out is not none %}HFM's stop-out {{ a.stop_out|plain }}{{ " %" if a.stop_out_mode == "PERCENT" else "" }}{% else %}HFM's stop-out not reported yet{% endif %}</span></div>{% endif %}
+    {% if s.margin_level_at_stop is not none and not w.preview %}<div class="stat"><span class="k">Margin level at the stop</span><span class="v">{{ s.margin_level_at_stop|dec(0) }} %</span><span class="s">{% if a.stop_out is not none %}Exness's stop-out {{ a.stop_out|plain }}{{ " %" if a.stop_out_mode == "PERCENT" else "" }}{% else %}Exness's stop-out not reported yet{% endif %}</span></div>{% endif %}
     <div class="stat"><span class="k">Trading costs</span><span class="v">{% if s.spread_cost is not none %}{{ (s.spread_cost + s.commission)|dec(2) }}{% else %}—{% endif %}</span><span class="s">spread {{ s.spread_cost|dec(2) if s.spread_cost is not none else "unknown (no current price)" }} + commission {{ s.commission|dec(2) }}</span></div>
-    <div class="stat"><span class="k">Swap a night</span><span class="v">{{ s.swap_night|signed if s.swap_night is not none else "—" }}</span><span class="s">only if held past HFM's rollover{% if w.triple %}; ×3 on {{ w.triple }}{% endif %}</span></div>
+    <div class="stat"><span class="k">Swap a night</span><span class="v">{{ s.swap_night|signed if s.swap_night is not none else "—" }}</span><span class="s">only if held past Exness's rollover{% if w.triple %}; ×3 on {{ w.triple }}{% endif %}</span></div>
   </div>
   <p class="muted">The spread is paid at the entry (a BUY fills at the ask, its stop closes at the bid). Slippage is not counted: in a fast market a stop can fill worse.</p>
   {% endif %}
@@ -297,7 +297,7 @@
   {% endif %}{% endfor %}
   {% if st.trades and st.trades < 30 %}<p class="muted">{{ st.trades }} trades are too few to judge a method: nothing is changed from them.</p>{% endif %}
   {% else %}
-  <p class="muted">No verified results yet: they come only from HFM's closed deals on your verified live account. A preview is never counted here.</p>
+  <p class="muted">No verified results yet: they come only from Exness's closed deals on your verified live account. A preview is never counted here.</p>
   {% endif %}
 </section>
 
@@ -305,7 +305,7 @@
   <h2 id="journal-h">8. Journal</h2>
   {% if w.entries %}
   <div class="scroll"><table>
-    <thead><tr><th scope="col">When (UTC)</th><th scope="col">What</th><th scope="col">Trade</th><th scope="col">Risk</th><th scope="col">Why</th><th scope="col">Result at HFM</th></tr></thead>
+    <thead><tr><th scope="col">When (UTC)</th><th scope="col">What</th><th scope="col">Trade</th><th scope="col">Risk</th><th scope="col">Why</th><th scope="col">Result at Exness</th></tr></thead>
     <tbody>{% for e in w.entries %}<tr>
       <td>{{ e.at|ts }}</td><td>{{ e.kind }}</td>
       <td>{% if e.side %}{{ e.side }} {{ e.lots|plain if e.lots else "" }} at {{ e.entry|plain }}, SL {{ e.stop|plain }}{% if e.target %}, TP {{ e.target|plain }}{% endif %}{% endif %}</td>

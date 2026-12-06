@@ -100,7 +100,7 @@ MODEL = Model(
     ),
     calibration=(-0.9419, 0.0601),
     evidence=(
-        "HFM M1 2022-11 to 2026-11, 2.76 million signals; tested on 2026 (579,710 signals, 267 "
+        "1-minute 2022-11 to 2026-11, 2.76 million signals; tested on 2026 (579,710 signals, 267 "
         "days): predicted 26.8 %, happened 26.9 % (95 % interval 26.7 to 27.1); its estimates "
         "span 26.1 % to 27.0 %; break-even 33.3 % (lab Run 6, pre-registered 2026-11-11)"
     ),
@@ -303,7 +303,8 @@ def levels(model: Model, side: str, bid: Decimal, ask: Decimal, tick: Decimal) -
     spread = ask - bid
     if spread < 0 or spread > model.max_spread:
         return (
-            f"HFM's spread is {spread:.2f} an ounce, wider than the {model.max_spread:.2f} the "
+            f"The broker's spread is {spread:.2f} an ounce, wider than the {model.max_spread:.2f} "
+            "the "
             "estimate holds for"
         )
     if side == BUY:

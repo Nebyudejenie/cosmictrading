@@ -3,13 +3,13 @@
 {% block title %}Demo training · COSMICTRADING QUANT{% endblock %}
 {% block content %}
 <h1>DEMO TRAINING MODE <span class="tag tag-sim">DEMO · virtual money</span></h1>
-<p>The robots' closed trades on the HFM demo, with what the market and the execution were like, to learn what works. <strong>Collected trades are data, not learning:</strong> the rules change only through a new, versioned rule tested on data it was not built on. Nothing here trades. <a href="/gold/training.csv">Download as CSV</a>.</p>
+<p>The robots' closed trades on their Exness demos, with what the market and the execution were like, to learn what works. <strong>Collected trades are data, not learning:</strong> the rules change only through a new, versioned rule tested on data it was not built on. Nothing here trades. <a href="/gold/training.csv">Download as CSV</a>.</p>
 
 <section class="card" aria-labelledby="cal-h">
   <h2 id="cal-h">Probability calibration <span class="tag tag-muted">model {{ model.version }}</span></h2>
-  <p>At every 1-minute candle the model says how likely a trade's take-profit is to come before its stop-loss. HFM's own later prices then say what happened. No trade is placed to learn it.</p>
+  <p>At every 1-minute candle the model says how likely a trade's take-profit is to come before its stop-loss. Exness's own later prices then say what happened. No trade is placed to learn it.</p>
   <div class="hero-grid">
-    <div><span class="k">Predictions scored</span><span class="v">{{ calibration.scored }}</span><span class="s">buy and sell, each checked against HFM's candles</span></div>
+    <div><span class="k">Predictions scored</span><span class="v">{{ calibration.scored }}</span><span class="s">buy and sell, each checked against Exness's candles</span></div>
     <div><span class="k">Predicted</span><span class="v">{{ (calibration.predicted * 100)|dec(1) ~ " %" if calibration.predicted is not none else "—" }}</span><span class="s">the average probability said</span></div>
     <div><span class="k">Happened</span><span class="v">{{ (calibration.happened * 100)|dec(1) ~ " %" if calibration.happened is not none else "—" }}</span><span class="s">take-profit first; break-even needs {{ (model.break_even * 100)|dec(1) }} %</span></div>
     <div><span class="k">The robot's setups</span><span class="v">{{ (calibration.setups_happened * 100)|dec(1) ~ " %" if calibration.setups_happened is not none else "—" }}</span><span class="s">happened, against {{ (calibration.setups_predicted * 100)|dec(1) ~ " %" if calibration.setups_predicted is not none else "—" }} predicted, over {{ calibration.setups }}</span></div>
@@ -32,7 +32,7 @@
 
 <section class="card" aria-labelledby="acct-h">
   <h2 id="acct-h">Each demo account apart</h2>
-  <p class="muted">A robot's HFM demo and its own Exness demo are separate records: their results are never added together here.</p>
+  <p class="muted">A robot's earlier demo and its own Exness demo are separate records: their results are never added together here.</p>
   {% if rep.by_account %}
   <div class="scroll"><table>
     <thead><tr><th scope="col">Account</th><th scope="col" class="num">Trades</th><th scope="col" class="num">Win rate</th><th scope="col" class="num">Expectancy</th><th scope="col" class="num">Net after costs</th><th scope="col" class="num">Profit factor</th><th scope="col" class="num">Worst drawdown</th><th scope="col" class="num">Longest losing streak</th></tr></thead>

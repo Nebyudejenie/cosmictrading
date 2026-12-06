@@ -40,21 +40,21 @@ VENUE = "HFM"
 # What each gate still needs before the portal's BUY/SELL for the real HFM account (S114), and
 # who does it. A gate passes only on recorded evidence (``cosmic golive record``), never here.
 NEXT: dict[str, str] = {
-    "A": "Identify the real account's type and data from HFM's own report (terminal 3), then "
-    "record the server check of the version running with every criterion's evidence.",
+    "A": "Identify the real account's type and data from the broker's own report (terminal 3), "
+    "then record the server check of the version running with every criterion's evidence.",
     "B": "Recorded from the test run of the version running, criterion by criterion; recorded "
     "again for each version that goes live.",
-    "C": "I build HFM's live connection as its own reviewed change, with contract tests run "
-    "first on an HFM demo; it needs its own passed run. Blocked until it exists.",
+    "C": "I build the broker's live connection as its own reviewed change, with contract tests run "
+    "first on a demo; it needs its own passed run. Blocked until it exists.",
     "D": "Recorded from the adversarial tests of the version running, criterion by criterion; "
     "the portal button's own cases (double click, stale price, wrong account, changed ticket) "
     "come with gate C's connection.",
     "E": "A VM restart drill on the version that goes live (with your OK: it restarts the "
     "server) and a memory-pressure drill; the rest is recorded.",
-    "F": "A kill-switch drill with you, and the live connection's permissions as HFM reports "
-    "them; it needs gate C's connection first.",
+    "F": "A kill-switch drill with you, and the live connection's permissions as the broker "
+    "reports them; it needs gate C's connection first.",
     "G": "Time and evidence: 20 closed simulated trades over 30 days, and 20 paper fills "
-    "compared with Binance's real order book. An HFM fill comparison beside it is your "
+    "compared with Binance's real order book. A broker fill comparison beside it is your "
     "decision (docs/reports/2026-11-23-gate-g.md).",
     "H": "Recorded criterion by criterion: monitoring, alerts delivered, backups, the restore "
     "drill, migration rollback, credential revocation, runbooks and the VM's measured use.",
@@ -138,14 +138,14 @@ async def locks(
     closed: list[str] = []
     if HFM_LIVE_ADAPTER not in LIVE_ADAPTERS:
         closed.append(
-            "the HFM live connection is not built into this version (lock 1: it is added only "
+            "the broker live connection is not built into this version (lock 1: it is added only "
             "as its own reviewed change, with its contract tests)"
         )
     cap = mode_cap(settings)
     if cap not in LIVE_MODES:
         closed.append(f"the server allows at most {cap.value} (its own settings file)")
     if VENUE not in settings.live_venues:
-        closed.append("the server lists no live venue for HFM (its own settings file)")
+        closed.append("the server lists no live venue for the broker (its own settings file)")
     state = await get_state(conn)
     if state.mode != Mode.APPROVAL_REQUIRED:
         closed.append(
@@ -167,7 +167,7 @@ async def locks(
         closed.append("your live account is not connected and verified")
     elif account_read_only:
         closed.append(
-            "your live account is signed in read-only (its investor password): HFM refuses "
+            "your live account is signed in read-only (its investor password): The broker refuses "
             "orders on it, as intended for now"
         )
     return closed
@@ -187,7 +187,7 @@ async def submit(
     refusal is recorded in the audit log and its reasons returned; nothing is created or sent."""
     closed = await locks(
         conn, settings, now, account_live=account_live, account_read_only=account_read_only
-    ) or ["no HFM live adapter in this build"]
+    ) or ["no live broker adapter in this build"]
     await audit(
         conn,
         action="manual.portal_execution_refused",

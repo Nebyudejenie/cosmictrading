@@ -78,7 +78,7 @@ def session_closed(now: datetime) -> str | None:
         if day == 5 or (day == 4 and ny.hour >= 17) or (day == 6 and ny.hour < 19):
             return "gold is closed for the weekend, reopened under an hour ago, or closes soon"
         if ny.hour == 17:
-            return "gold is in HFM's daily break from 17:00 New York, or enters it soon"
+            return "gold is in the broker's daily break from 17:00 New York, or enters it soon"
     return None
 
 
@@ -150,7 +150,7 @@ async def _run(adapter: HfmBridgeAdapter, steps: list[Step], now: datetime) -> N
         return
     open_here = await _accounts_open(adapter)
     if not check(
-        "no HFM account is open here on this demo",
+        "no broker account is open here on this demo",
         not open_here,
         f"{', '.join(open_here)} is open on it: its reconciliation would fail for good on the "
         "check's deals; that account's own trades are its evidence"
@@ -176,7 +176,7 @@ async def _run(adapter: HfmBridgeAdapter, steps: list[Step], now: datetime) -> N
     spec = (report.get("symbols") or {}).get(SYMBOL)
     tick = (report.get("ticks") or {}).get(SYMBOL)
     if not check(
-        "HFM reports gold's rules and a current price",
+        "The broker reports gold's rules and a current price",
         bool(spec and tick and tick.get("bid") and tick.get("ask")),
         "",
     ):
@@ -217,7 +217,7 @@ async def _run(adapter: HfmBridgeAdapter, steps: list[Step], now: datetime) -> N
         report = await adapter.report()
         reason = refused.reject_reason or f"status {refused.raw.get('status')}"
         check(
-            "HFM rejects a buy below its minimum volume (10014), and nothing is bought",
+            "The broker rejects a buy below its minimum volume (10014), and nothing is bought",
             not refused.accepted
             and reason.startswith("10014")
             and not _held(report, magic(tiny.client_order_id)),
@@ -228,7 +228,7 @@ async def _run(adapter: HfmBridgeAdapter, steps: list[Step], now: datetime) -> N
         first = await adapter.submit_order(ACCOUNT, buy)
         filled = first.accepted and first.raw.get("status") == "FILLED"
         detail = first.reject_reason or f"status {first.raw.get('status')}"
-        if check("a market buy of the smallest volume fills at HFM", filled, detail):
+        if check("a market buy of the smallest volume fills at the broker", filled, detail):
             await _bought(adapter, check, buy, stop, target)
     except BROKER_ERRORS as exc:
         check("the bridge answered", False, str(exc))
@@ -257,16 +257,16 @@ async def _bought(
     held = _held(report, m)
     sl = Decimal(str(held[0]["sl"])) if held else None
     check(
-        "HFM holds the stop-loss on the position",
+        "The broker holds the stop-loss on the position",
         len(held) == 1 and sl == stop,
-        f"HFM reports {[p.get('sl') for p in held]}, sent {stop}",
+        f"The broker reports {[p.get('sl') for p in held]}, sent {stop}",
     )
     if target is not None:
         tp = Decimal(str(held[0]["tp"])) if held else None
         check(
-            "HFM holds the take-profit on the position",
+            "The broker holds the take-profit on the position",
             len(held) == 1 and tp == target,
-            f"HFM reports {[p.get('tp') for p in held]}, sent {target}",
+            f"The broker reports {[p.get('tp') for p in held]}, sent {target}",
         )
     if _deal(report, m):  # only once HFM's history shows the buy can a re-send find it
         again = await adapter.submit_order(ACCOUNT, buy)
@@ -280,13 +280,13 @@ async def _bought(
         check(
             "sending the same order again buys nothing more",
             False,
-            "HFM's history did not show the buy in time, so it was not sent again",
+            "The broker's history did not show the buy in time, so it was not sent again",
         )
     fills = await adapter.get_fills(ACCOUNT, None)
     check(
-        "the fill is read back from HFM's deals",
+        "the fill is read back from the broker's deals",
         any(f.client_order_id == buy.client_order_id for f in fills),
-        f"{len(fills)} fill(s) in HFM's history",
+        f"{len(fills)} fill(s) in the broker's history",
     )
 
 
@@ -386,12 +386,14 @@ async def _balance(
             ),
         )
     except BROKER_ERRORS as exc:
-        check("HFM's balance moved by exactly what the check's deals booked", False, str(exc))
+        check(
+            "The broker's balance moved by exactly what the check's deals booked", False, str(exc)
+        )
         return
     after = Decimal(str(report["account"]["balance"]))
     booked = _booked(report, magics)
     check(
-        "HFM's balance moved by exactly what the check's deals booked",
+        "The broker's balance moved by exactly what the check's deals booked",
         abs(after - before - booked) < CENT,
         f"balance {before} -> {after}, deals booked {booked}",
     )
@@ -416,7 +418,7 @@ async def _nothing_open(
     check(
         "nothing the check bought is left open",
         not left,
-        "still open at HFM: position ticket(s) "
+        "still open at the broker: position ticket(s) "
         + ", ".join(str(p.get("ticket")) for p in left)
         + f" (comment starting '{PREFIX}'); close them in MT5 on the Windows VM"
         if left

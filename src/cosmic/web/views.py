@@ -7,19 +7,20 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import Response
 
+from cosmic.core import exness_only
 from cosmic.identity.capabilities import Capability
 from cosmic.identity.service import Principal
 from cosmic.web.deps import state
 
-# HFM gold only (the owner, 2026-11-04): its pages first; everything else under "More",
-# Binance's marked paused (kept, never deleted).
+# Gold first (the owner, 2026-11-04): its pages first; everything else under "More", Binance's
+# marked paused (kept, never deleted). S139: Exness only; the HFM demo's page only while HFM's
+# dormant code is on (``exness_only.HFM``).
 NAV: tuple[tuple[str, str, Capability], ...] = (
     ("/gold/analysis", "Gold analysis", Capability.READ_MARKET_DATA),
     ("/gold/sim", "My Gold Auto-Trader", Capability.READ_ACCOUNT),
     ("/manual", "Manual Trading", Capability.READ_ACCOUNT),
     # S120: the owner's Exness demo, where the portal's BUY and SELL are tested
     ("/manual/demo", "Exness demo", Capability.READ_ACCOUNT),
-    ("/hfm/settings", "HFM demo", Capability.READ_ACCOUNT),
     ("/brokers", "Broker connections", Capability.ADMINISTER_SYSTEM),
     ("/ai", "AI", Capability.VIEW),
     ("/settings/risk", "Risk settings", Capability.READ_ACCOUNT),
@@ -43,9 +44,15 @@ MORE: tuple[tuple[str, str, Capability], ...] = (
 )
 
 
+# The HFM demo's page (S60), offered only while HFM's dormant code is on (S139)
+HFM_NAV = ("/hfm/settings", "Previous broker's demo", Capability.READ_ACCOUNT)
+
+
 def nav_for(
     principal: Principal, items: tuple[tuple[str, str, Capability], ...] = NAV
 ) -> list[dict[str, str]]:
+    if items is NAV and exness_only.hfm():
+        items = (*items[:4], HFM_NAV, *items[4:])
     return [{"href": h, "label": label} for h, label, cap in items if principal.has(cap)]
 
 
@@ -56,6 +63,7 @@ async def page_context(request: Request, principal: Principal) -> dict[str, Any]
         "csrf_token": principal.csrf_token,
         "nav_items": nav_for(principal),
         "nav_more": nav_for(principal, MORE),
+        "hfm_on": exness_only.hfm(),  # S139: HFM's dormant sections only while its code is on
         "now": st.clock.now(),
         # privileged forms show an authenticator-code field when this is False
         "mfa_fresh": principal.step_up_fresh(st.clock.now(), st.settings.step_up_minutes),

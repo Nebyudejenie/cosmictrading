@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from cosmic.core import exness_only
 from cosmic.core.labels import DataLabel
 from cosmic.core.money import ZERO
 from cosmic.db.schema import incidents, jobs, worker_heartbeats
@@ -223,6 +224,8 @@ async def portfolio(conn: AsyncConnection, now: datetime) -> list[AccountView]:
     except Exception:
         policy = None
     for acct in await list_accounts(conn):
+        if exness_only.hidden(acct.alias):  # S139: HFM's accounts, out of sight while it is dormant
+            continue
         state = await account_state(conn, acct, now)
         pos_rows = list(
             await conn.execute(

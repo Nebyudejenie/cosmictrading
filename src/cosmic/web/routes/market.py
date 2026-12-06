@@ -8,6 +8,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import Response
 from sqlalchemy import desc, select
 
+from cosmic.core import exness_only
+from cosmic.core.errors import NotFoundError
 from cosmic.core.labels import DataLabel
 from cosmic.db.schema_market import fetch_runs, sources
 from cosmic.identity.capabilities import Capability
@@ -35,7 +37,11 @@ async def sources_page(request: Request) -> Response:
     principal = await authorize(request, Capability.READ_MARKET_DATA)
     now = st.clock.now()
     async with st.db.connect() as conn:
-        rows = list(await conn.execute(select(sources).order_by(sources.c.key)))
+        rows = [  # S139: HFM's sources, out of sight while it is dormant
+            r
+            for r in await conn.execute(select(sources).order_by(sources.c.key))
+            if not exness_only.hidden(r.key)
+        ]
         runs = list(
             await conn.execute(
                 select(fetch_runs, sources.c.key.label("source_key"))
@@ -70,7 +76,9 @@ async def market_page(request: Request) -> Response:
     principal = await authorize(request, Capability.READ_MARKET_DATA)
     now = st.clock.now()
     async with st.db.connect() as conn:
-        instruments = await md.list_instruments(conn)
+        instruments = [  # S139: HFM's instruments, out of sight while it is dormant
+            i for i in await md.list_instruments(conn) if not exness_only.hidden(i.canonical_key)
+        ]
         quotes = {i.id: await md.latest_quote(conn, i.id, now) for i in instruments}
         pairs = sorted({i.pair_key for i in instruments})
         deviations = [await md.cross_source_deviation(conn, p, now) for p in pairs]
@@ -94,6 +102,8 @@ async def instrument_page(request: Request, canonical_key: str) -> Response:
     st = state(request)
     principal = await authorize(request, Capability.READ_MARKET_DATA)
     now = st.clock.now()
+    if exness_only.hidden(canonical_key):  # S139: HFM's, while it is dormant
+        raise NotFoundError(f"unknown instrument {canonical_key}")
     async with st.db.connect() as conn:
         inst = await md.instrument_by_key(conn, canonical_key)
         quote = await md.latest_quote(conn, inst.id, now)

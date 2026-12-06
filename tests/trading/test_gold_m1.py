@@ -220,7 +220,7 @@ async def test_start_with_100_runs_the_1_minute_rule_and_a_practice_trade_needs_
             assert "at most 2.00 to lose, 4.00 to win (risk to reward 1:2)" in d.reasons[-1]
             assert "that the take-profit comes first (7" in d.reasons[-1]  # and the stop-loss
             assert d.reasons[-1].endswith(
-                "sent to HFM's demo under the approval you gave in advance"
+                "sent to the broker's demo under the approval you gave in advance"
             )
             async with db.connect() as conn:
                 intent = (
@@ -249,7 +249,7 @@ async def test_start_with_100_runs_the_1_minute_rule_and_a_practice_trade_needs_
                 ]
             assert intent.details["practice"] is True and intent.details["model"] == "m1-prob-1"
             assert intent.details["rule"] == "gold_m1" and intent.details["band"] == "REJECT"
-            assert intent.plain_summary.startswith("HFM demo: buy 1 ounce of gold. PRACTICE trade")
+            assert intent.plain_summary.startswith("demo: buy 1 ounce of gold. PRACTICE trade")
             assert (ticket.ended, ticket.intent_id, ticket.practice) == ("USED", intent.id, True)
             assert approval.channel == "MANDATE" and entry.status == "FILLED"
             assert armed == ["robot.trade_approved_in_advance", "robot.trade_approval_used"]
@@ -314,7 +314,7 @@ async def test_a_take_profit_hfm_does_not_hold_is_an_alarm_and_pauses_the_robot(
                 )
             )
         assert [(a.severity, a.status) for a in alarms] == [("CRITICAL", "OPEN")], alarms
-        assert "HFM does not hold the take-profit" in alarms[0].title
+        assert "The broker does not hold the take-profit" in alarms[0].title
         assert pos.sl == D("4098.40")  # the stop-loss is still HFM's
         # No new entry: the robot is paused until the owner resumes it.
         await _minute(h, w)
@@ -322,7 +322,7 @@ async def test_a_take_profit_hfm_does_not_hold_is_an_alarm_and_pauses_the_robot(
         async with db.connect() as conn:
             ctl = await controls.get(conn, m.id)
         assert ctl is not None and ctl.status == controls.PAUSED
-        assert "HFM does not hold the take-profit of T-" in ctl.status_reason
+        assert "The broker does not hold the take-profit of T-" in ctl.status_reason
         assert (await _last(db)).reasons[-1].startswith("WAIT — paused")
         # Meanwhile the robot watches the target itself and closes there, the stop still on.
         await _move(h, "4104.40", "4104.70")
@@ -499,9 +499,11 @@ async def test_the_order_leaves_for_hfm_in_the_same_step_as_its_prediction(
         async with client_for(app) as c:  # and the dashboard says it
             await full_login(c, h.env.owner, h.env.clock)
             home = (await c.get("/")).text
-        assert "an order leaves for HFM within 1 second of its prediction" in home
-        assert "The fast path to HFM is up" in home
-        assert f"The last order left {total} ms after its prediction; HFM answered in" in home
+        assert "an order leaves for the broker within 1 second of its prediction" in home
+        assert "The fast path to the broker is up" in home
+        assert (
+            f"The last order left {total} ms after its prediction; the broker answered in" in home
+        )
         await _cycles(h)  # the cycles then book the fill and find nothing to repair
         assert await h.reconcile() == ()
     # S91: with the bridge on its direct home-network link, the page says so, with that
@@ -631,7 +633,9 @@ async def test_the_robot_opens_nothing_while_the_fast_path_is_not_up(
         sent = len(emu.sent)
         assert await hfm_demo.decide(db, h.env.clock.now()) == [f"{m.id}:WAIT"]
         why = (await _last(db)).reasons[-1]
-        assert why.startswith("NO TRADE — an order could not leave for HFM within one second")
+        assert why.startswith(
+            "NO TRADE — an order could not leave for the broker within one second"
+        )
         assert "must be version 8 (the fast path); it is version 7" in why
         async with db.connect() as conn:
             (ticket,) = list(await conn.execute(select(robot_tickets)))
@@ -645,7 +649,7 @@ async def test_the_robot_opens_nothing_while_the_fast_path_is_not_up(
         async with client_for(app) as c:
             await full_login(c, h.env.owner, h.env.clock)
             home = (await c.get("/")).text
-        assert "Not possible now: the HFM bridge on the Windows computer must be version 8" in home
+        assert "Not possible now: the bridge on the Windows computer must be version 8" in home
         assert "No order measured yet." in home
 
 
@@ -668,7 +672,7 @@ async def test_with_a_bridge_before_version_7_the_rule_opens_nothing(
         await _setup(w)
         assert await hfm_demo.decide(db, h.env.clock.now()) == [f"{m.id}:WAIT"]
         why = (await _last(db)).reasons[-1]
-        assert why.startswith("NO TRADE — the HFM bridge") and "it is version 6" in why
+        assert why.startswith("NO TRADE — the bridge") and "it is version 6" in why
         assert len(emu.sent) == sent
         async with db.connect() as conn:  # the approval was not used up
             assert await predictions.waiting(conn, m.id, h.env.clock.now(), expire=False)

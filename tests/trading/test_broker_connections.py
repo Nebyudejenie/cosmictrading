@@ -263,7 +263,7 @@ async def test_4_5_6_a_closed_terminal_a_lost_network_and_the_reconnection(
         )
         async with db.connect() as conn:
             assert await connections.entry_problem(conn, BRIDGE_2, clock.now()) == (
-                "MT5 has lost its link to HFM's server"
+                "MT5 has lost its link to the broker's server"
             )
         assert await _open_incident(db, f"broker.connection:{cid}")
         # 6. Reconnection: MT5 reaches HFM again by itself.
@@ -529,7 +529,7 @@ async def test_10_switching_is_refused_while_positions_are_open_and_never_touche
         assert (kept.volume, kept.sl) == (D("0.01"), D("4050.00"))  # untouched at HFM
         assert two.sent == []  # no order, close or modification was ever sent to MT5
         e = await _last_event(db, first)
-        assert e.kind == "DISCONNECTED" and "left at HFM with their stop-loss" in e.message
+        assert e.kind == "DISCONNECTED" and "left at the broker with their stop-loss" in e.message
 
 
 # ---- 8. The account's identity, again, before every order -------------------------------------
@@ -723,7 +723,7 @@ async def test_the_signed_in_demo_behind_bridge_6_is_verified_from_its_own_repor
         assert (
             ra is not None
             and ra.problem
-            == "no HFM account is opened on Terminal 1 · HFM demo (before the move to Exness) yet"
+            == "no account is opened on Terminal 1 · demo (before the move to Exness) yet"
         )
         async with db.connect() as conn:
             assert await conn.scalar(select(text("count(*)")).select_from(bridge_commands)) == 0
@@ -731,7 +731,7 @@ async def test_the_signed_in_demo_behind_bridge_6_is_verified_from_its_own_repor
         async with db.transaction() as conn:
             c = await connections.get(conn, other)
             with pytest.raises(
-                ConflictError, match=r"Terminal 2 · HFM demo \(before the move\) has never reported"
+                ConflictError, match=r"Terminal 2 · demo \(before the move\) has never reported"
             ):
                 await connections.start_test(conn, c, actor=OWNER, now=clock.now())
 

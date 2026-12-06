@@ -91,7 +91,7 @@ def timing(
         why = (
             "gold's weekly break (Friday 17:00 to Sunday 18:00 New York)"
             if weekend(now)
-            else "HFM has sent no new gold price for 5 minutes (a daily break or a pause)"
+            else "The broker has sent no new gold price for 5 minutes (a daily break or a pause)"
         )
         return Timing(sessions, CLOSED, f"the market is closed now: {why}", window)
     hourly = reading.frames.get("1h")
@@ -117,7 +117,7 @@ def timing(
         return Timing(
             sessions,
             COSTLY,
-            f"HFM's spread now ({spread:.2f}) is over a tenth of the stop distance "
+            f"The broker's spread now ({spread:.2f}) is over a tenth of the stop distance "
             f"({stop:.2f}): a trade starts far behind",
             window,
         )

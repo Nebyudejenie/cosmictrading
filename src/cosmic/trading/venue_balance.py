@@ -126,13 +126,13 @@ async def accept(conn: AsyncConnection, account: Account, *, actor: Actor, now: 
     found = await gap(conn, account)
     if found is None:
         raise ConflictError(
-            "there is no balance difference to accept: the account is not an HFM demo account, "
+            "there is no balance difference to accept: the account is not a demo account, "
             "something is open, or its latest check did not fail on its money alone"
         )
     cash = found.managed_after - found.managed
     outside = found.outside_after - found.outside
     if cash == ZERO and outside == ZERO:
-        raise ConflictError("the books already hold HFM's balance")
+        raise ConflictError("the books already hold the broker's balance")
     entries = [
         e
         for e in (
@@ -149,7 +149,8 @@ async def accept(conn: AsyncConnection, account: Account, *, actor: Actor, now: 
         ref_type=ledger.BALANCE_ACCEPTED,
         ref_id=f"{account.id}:{now.isoformat()}",
         description=(
-            f"HFM's balance {found.hfm} {found.currency}, changed outside the system, accepted by "
+            f"The broker's balance {found.hfm} {found.currency}, changed outside the system, "
+            "accepted by "
             f"the owner: the system manages {found.managed_after}, the rest is outside its money"
         ),
         entries=entries,

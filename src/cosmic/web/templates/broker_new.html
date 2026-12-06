@@ -17,11 +17,11 @@
 
   <fieldset>
     <legend>Broker (MT5 confirms it in the test; a wrong choice is refused)</legend>
-    <label class="choice"><input type="radio" name="broker" value="HFM" checked><span><strong>HFM</strong>demo accounts for the robots, or your real account read-only</span></label>
-    <label class="choice"><input type="radio" name="broker" value="EXNESS"><span><strong>Exness</strong>your real account only, read-only for Manual Trading (its investor password)</span></label>
+    {% if hfm_on %}<label class="choice"><input type="radio" name="broker" value="HFM" checked><span><strong>HFM</strong>demo accounts for the robots, or your real account read-only</span></label>{% endif %}
+    <label class="choice"><input type="radio" name="broker" value="EXNESS"{% if not hfm_on %} checked{% endif %}><span><strong>Exness</strong>the robots' demo accounts, or your real account read-only</span></label>
   </fieldset>
 
-  <label for="login">Account login (the MT5 account number: myHF → Accounts for HFM, the Personal Area for Exness)</label>
+  <label for="login">Account login (the MT5 account number, from your Exness Personal Area)</label>
   <input id="login" name="login" inputmode="numeric" pattern="[0-9]{1,15}" maxlength="15" required autocomplete="off">
 
   <label for="server">Broker server</label>

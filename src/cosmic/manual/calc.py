@@ -152,7 +152,7 @@ def size(
     normal_spread: Decimal | None = None,
     margin_used: Decimal | None = None,
     stop_out_pct: Decimal | None = None,
-    broker: str = "HFM",
+    broker: str = "Exness",
 ) -> Sizing:
     """The lot size and the trade's figures, with every reason to warn or refuse.
 

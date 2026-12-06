@@ -2,9 +2,9 @@
 {% from "_macros.html" import code_field %}
 {% block title %}Broker connections · COSMICTRADING QUANT{% endblock %}
 {% block content %}
-<p class="muted">Admin → Broker Connections → HFM MT5</p>
+<p class="muted">Admin → Broker Connections → Exness MT5</p>
 <h1>Broker connections</h1>
-<p>Your HFM MetaTrader 5 accounts. <strong>The account type shown is the one HFM reports</strong>, never only the one chosen in the form. A REAL account is connected <strong>read-only</strong> (its investor password): connecting it never enables trading; live trading needs its own, separate authorization. Passwords are encrypted the moment you save them and never shown again.</p>
+<p>Your Exness MetaTrader 5 accounts. <strong>The account type shown is the one the broker reports</strong>, never only the one chosen in the form. A REAL account is connected <strong>read-only</strong> (its investor password): connecting it never enables trading; live trading needs its own, separate authorization. Passwords are encrypted the moment you save them and never shown again.</p>
 {% if request.query_params.get("assigned") %}<p class="pos" role="status">✓ Robot assignment saved.</p>{% endif %}
 <p class="hero-actions"><a class="button" href="/brokers/new">Add account</a></p>
 
@@ -12,7 +12,7 @@
   <h2 id="accounts">Accounts</h2>
   {% if rows %}
   <div class="scroll"><table>
-    <thead><tr><th>Account</th><th>Type (HFM)</th><th>Status</th><th>Balance</th><th>Equity</th><th>Currency</th><th>Robot</th><th>Last synchronisation</th><th></th></tr></thead>
+    <thead><tr><th>Account</th><th>Type (reported)</th><th>Status</th><th>Balance</th><th>Equity</th><th>Currency</th><th>Robot</th><th>Last synchronisation</th><th></th></tr></thead>
     <tbody>
     {% for row in rows %}{% set c = row.c %}{% set a = row.account %}
     <tr>
@@ -36,21 +36,21 @@
 
 <section class="card" aria-labelledby="robots">
   <h2 id="robots">Robots and their accounts</h2>
-  <p class="muted">The robot only ever trades the account shown here, checked again before every order. Moving a robot never closes or moves positions: it is refused while the robot runs or has orders open, unless you choose to leave them at HFM with their stop-loss.</p>
+  <p class="muted">The robot only ever trades the account shown here, checked again before every order. Moving a robot never closes or moves positions: it is refused while the robot runs or has orders open, unless you choose to leave them at the broker with their stop-loss.</p>
   {% for r in robots %}{% set ra = r.account %}
   <form method="post" action="/brokers/assign" class="stack" aria-labelledby="robot-{{ r.key }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="robot" value="{{ r.key }}">
     <h3 id="robot-{{ r.key }}">{{ r.name }} → {% if ra %}<strong>{{ ra.connection.nickname }}</strong> <span class="tag {{ 'tag-sim' if ra.connection.verified_type == 'DEMO' else 'tag-bad' }}">{{ ra.connection.verified_type or "not verified" }}</span>{% else %}<span class="tag tag-muted">no account</span>{% endif %}</h3>
     {% if ra %}<p class="{{ 'pos' if not ra.problem else 'muted' }}">{% if ra.problem %}Cannot trade now: {{ ra.problem }}{% else %}Ready: {{ ra.connection.login }} · {{ ra.connection.server }} · system account {{ ra.account_alias }}{% endif %}</p>{% endif %}
-    <label for="assign-{{ r.key }}">Account for the {{ r.name }} ({{ "HFM-verified DEMO only" if r.key == "DEMO_ROBOT" else "HFM-verified REAL only; read-only until live trading is separately authorised" }})</label>
+    <label for="assign-{{ r.key }}">Account for the {{ r.name }} ({{ "broker-verified DEMO only" if r.key == "DEMO_ROBOT" else "broker-verified REAL only; read-only until live trading is separately authorised" }})</label>
     <select id="assign-{{ r.key }}" name="connection">
       <option value="none">none</option>
       {% for row in rows %}{% set c = row.c %}{% if c.status == "CONNECTED" and c.verified_type == ("DEMO" if r.key == "DEMO_ROBOT" else "REAL") %}
       <option value="{{ c.id }}" {% if r.id == c.id %}selected{% endif %}>{{ c.nickname }} ({{ c.login }}, {{ c.verified_type }})</option>
       {% endif %}{% endfor %}
     </select>
-    <label class="choice"><input type="checkbox" name="leave_open" value="1"><span>If its orders or positions are open where it is now: leave them at HFM with their stop-loss</span></label>
+    <label class="choice"><input type="checkbox" name="leave_open" value="1"><span>If its orders or positions are open where it is now: leave them at the broker with their stop-loss</span></label>
     {{ code_field(mfa_fresh, "code-assign-" ~ r.key) }}
     <button type="submit" class="secondary">Assign</button>
   </form>
@@ -60,7 +60,7 @@
 <section class="card" aria-labelledby="terminals">
   <h2 id="terminals">Terminals on the bridge computer</h2>
   <div class="scroll"><table>
-    <thead><tr><th>Terminal</th><th>Bridge</th><th>Last report</th><th>Signed in to</th><th>MT5 link to HFM</th></tr></thead>
+    <thead><tr><th>Terminal</th><th>Bridge</th><th>Last report</th><th>Signed in to</th><th>MT5 link to the broker</th></tr></thead>
     <tbody>{% for t in terminals %}
     <tr>
       <td>{{ t.slot.label }}</td>

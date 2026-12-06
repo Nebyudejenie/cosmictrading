@@ -12,7 +12,7 @@
 {% endmacro %}
 <section class="hero" aria-labelledby="start-title">
   <h1 id="start-title">Start with $100</h1>
-  <p class="hero-sub">{{ label("SIMULATED") }} Two rehearsals with {{ start_money|dec(2) }} of simulated money each, treated exactly like your real $100 to come: Binance gold, and HFM's gold prices with the Cent account's terms. A daily rule, bold (each trade risks at most 2 % of the money), and each stops for good if its money falls to {{ floor|dec(2) }}.</p>
+  <p class="hero-sub">{{ label("SIMULATED") }} {% if hfm_on %}Two rehearsals with {{ start_money|dec(2) }} of simulated money each, treated exactly like your real $100 to come: Binance gold, and HFM's gold prices with the Cent account's terms.{% else %}A rehearsal with {{ start_money|dec(2) }} of simulated money, treated exactly like your real $100 to come: Binance gold (paused). Your 100 USD Cent account is simulated on My Gold Auto-Trader, from the robots' own Exness trades.{% endif %} A daily rule, bold (each trade risks at most 2 % of the money), and each stops for good if its money falls to {{ floor|dec(2) }}.</p>
   <div class="grid">
   {% for st in s.rehearsals %}{% set b = st.board %}
     <div class="card">
@@ -70,7 +70,7 @@
   </table></div>
   {% endif %}
   {% endif %}{% endfor %}
-  <p class="muted">Trades, result, fees and skipped signals count from the day it opened; "Its current run" counts from the day its auto-trader was last started or renewed, the days its replay covers. "Fill price against the price when sent": how much more a buy paid than the ask, or a sell got less than the bid, when the order went out; a stop apart, against its stop price, a gap through it included. The replays assume {{ replay_slippage }} bps a fill. The paper simulator adds those {{ replay_slippage }} bps itself, so a figure near {{ replay_slippage }} bps is its own and anything beyond is how far the price moved before the fill; a venue's own fills are on Risk policy. "Against the venue's real order book": each paper fill compared with Binance's public book read seconds later, for the same size; positive means the paper fill was harsher than the real venue would have been (HFM publishes no book, so its side has none). An open trade's result is before its closing fee.</p>
+  <p class="muted">Trades, result, fees and skipped signals count from the day it opened; "Its current run" counts from the day its auto-trader was last started or renewed, the days its replay covers. "Fill price against the price when sent": how much more a buy paid than the ask, or a sell got less than the bid, when the order went out; a stop apart, against its stop price, a gap through it included. The replays assume {{ replay_slippage }} bps a fill. The paper simulator adds those {{ replay_slippage }} bps itself, so a figure near {{ replay_slippage }} bps is its own and anything beyond is how far the price moved before the fill; a venue's own fills are on Risk policy. "Against the venue's real order book": each paper fill compared with Binance's public book read seconds later, for the same size; positive means the paper fill was harsher than the real venue would have been (a CFD broker publishes no book, so its side has none). An open trade's result is before its closing fee.</p>
 </section>
 {% endif %}
 
@@ -140,7 +140,7 @@
   </table></div>
   {% endif %}
   {% if s.chosen %}
-  {% set a = s.chosen.e.summary %}{% set c = s.cent.summary if s.cent else none %}
+  {% set a = s.chosen.e.summary %}{% set c = s.cent.summary if s.cent else none %}{% if hfm_on %}
   <h3>{{ s.chosen.name }}: Binance gold against HFM Cent terms</h3>
   <div class="scroll"><table>
     <thead><tr><th scope="col">Same rule, same $100</th><th scope="col" class="num">Result</th><th scope="col" class="num">Trades</th><th scope="col" class="num">Deepest drop</th><th scope="col">Costs</th></tr></thead>
@@ -149,7 +149,7 @@
       <tr><th scope="row">HFM Cent terms</th>{% if c %}<td class="num {{ 'pos' if c.total > 0 else ('neg' if c.total < 0 else '') }}">{{ c.total|signed }}</td><td class="num">{{ c.trades }}</td><td class="num neg">{{ c.max_drawdown|signed }}</td>{% else %}<td colspan="3" class="muted">{{ s.cent.note if s.cent else "HFM's gold prices have not arrived through the bridge yet." }}</td>{% endif %}<td class="muted">{% if s.cent %}{% for co in s.cent.costs %}fee {{ co.fee_pct|dec(3) }} % a side, spread {{ co.spread_pct|dec(3) }} %, {{ swap_text(co.swap) }}{% endfor %}{% endif %}</td></tr>
     </tbody>
   </table></div>
-  <p class="muted">The HFM Cent line uses HFM's own gold prices (the bridge), the Cent account's 0.01-ounce lots and HFM's swap for each night held, and closes at weekends. A real Cent account's spread may be wider.</p>
+  <p class="muted">The HFM Cent line uses HFM's own gold prices (the bridge), the Cent account's 0.01-ounce lots and HFM's swap for each night held, and closes at weekends. A real Cent account's spread may be wider.</p>{% endif %}
   {{ expectation(s.chosen.e, e_curve, e_months, full=False) }}
   {% endif %}
 </section>

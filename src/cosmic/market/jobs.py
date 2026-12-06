@@ -9,6 +9,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from cosmic.core import exness_only
+from cosmic.db.schema import incidents
 from cosmic.db.schema_market import sources
 from cosmic.db.schema_trading import bridge_fast, bridge_state
 from cosmic.market import usual_gap
@@ -175,9 +177,14 @@ async def check_source_freshness(ctx: WorkerContext) -> None:
     bridge whose heartbeat stopped is one incident, not one per source it pushes (ADR-028)."""
     now = ctx.clock.now()
     async with ctx.db.connect() as conn:
-        rows = list(await conn.execute(select(sources).where(sources.c.enabled.is_(True))))
+        rows = [  # S139: HFM's sources are not watched while its code is dormant
+            r
+            for r in await conn.execute(select(sources).where(sources.c.enabled.is_(True)))
+            if not exness_only.hidden(r.key)
+        ]
     bridges: dict[str, list[Any]] = {}
     async with ctx.db.transaction() as conn:
+        await rest_dormant_hfm(conn, now)
         for s in rows:
             if s.base_url.startswith("bridge:"):
                 bridges.setdefault(s.base_url.removeprefix("bridge:"), []).append(s)
@@ -185,6 +192,25 @@ async def check_source_freshness(ctx: WorkerContext) -> None:
                 await _source_freshness(conn, s, now)
         for bridge, srcs in sorted(bridges.items()):
             await _bridge_freshness(conn, bridge, srcs, now)
+
+
+DORMANT = "HFM's code is dormant: CosmicTrading uses Exness only (S139)"
+
+
+async def rest_dormant_hfm(conn: AsyncConnection, now: datetime) -> int:
+    """S139 (Exness only): an open incident about HFM's bridges, sources or accounts is closed
+    while its code is dormant, since nothing of HFM's is watched or traded then. Returns how many
+    were closed."""
+    if exness_only.hfm():
+        return 0
+    closed = 0
+    for r in await conn.execute(
+        select(incidents.c.dedup_key).where(incidents.c.status != "RESOLVED")
+    ):
+        parts = (r.dedup_key or "").split(":")
+        if len(parts) > 1 and exness_only.hidden(parts[1]):
+            closed += await resolve_by_key(conn, dedup_key=r.dedup_key, now=now, resolution=DORMANT)
+    return closed
 
 
 def _stale(s: Any, now: datetime) -> bool:
@@ -243,13 +269,13 @@ async def _lane_freshness(conn: AsyncConnection, bridge: str, now: datetime) -> 
         alert=Alert(
             title=f"Bridge {bridge}: the fast lane is silent",
             severity="WARNING",
-            what_happened=f"The bridge {bridge} still sends its report, but its fast lane (HFM's "
-            f"newest prices up, orders down) has not asked for more than "
+            what_happened=f"The bridge {bridge} still sends its report, but its fast lane (the "
+            f"broker's newest prices up, orders down) has not asked for more than "
             f"{int(LANE_SILENT.total_seconds())} seconds.",
             verified=f"Its last request on the fast lane: {heard:%Y-%m-%d %H:%M:%S} UTC.",
             uncertain="Whether the bridge's window is held, or the bridge is stuck otherwise.",
-            risk_now="The robot opens no trade: an order could not leave for HFM within a "
-            "second. Open positions keep the stop-losses HFM holds.",
+            risk_now="The robot opens no trade: an order could not leave for the broker within a "
+            "second. Open positions keep the stop-losses the broker holds.",
             action_taken="Nothing is sent on the lane; the robot waits for it.",
             owner_action="On the Windows VM, click into the bridge's window and press Esc. If "
             "the lane stays silent, restart the bridge (bridge/README.md).",

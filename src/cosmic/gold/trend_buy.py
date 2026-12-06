@@ -46,7 +46,7 @@ HOLD = timedelta(hours=24)  # out at the latest after this long
 COST_FLOOR = Decimal("0.05")  # no entry when the spread is more than 5 % of the stop distance
 FOUR_HOURS = timedelta(hours=4)
 EVIDENCE = (
-    "lab Run 8 trial 24 (pre-registered 2026-11-17 09:32 UTC), HFM M1 2022-10-31 to "
+    "lab Run 8 trial 24 (pre-registered 2026-11-17 09:32 UTC), 1-minute 2022-10-31 to "
     "2026-11-09: BUY side 372 trades, +0.177 R a trade (t 2.41), train +0.236 R, test +0.159 R; "
     "the whole rule +0.122 R (t 2.12), random timing beaten in 88.5 % of 200 runs (needed "
     "98.3 %), 2026 −0.02 R: not an edge, a candidate for a forward test"
@@ -253,7 +253,7 @@ def levels(
         return "no price or no volatility to set the stop by"
     if spread > COST_FLOOR * distance:
         return (
-            f"HFM's spread ({spread:.2f}) is more than 5 % of the stop distance "
+            f"The broker's spread ({spread:.2f}) is more than 5 % of the stop distance "
             f"({distance:.2f}): the cost would eat the trade"
         )
     if side == SELL:

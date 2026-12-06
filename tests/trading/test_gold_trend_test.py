@@ -157,7 +157,7 @@ async def test_robot_a_buys_one_ounce_in_the_uptrend_and_closes_after_24_hours(
         # The daily report says it (S110): HFM's own balance, the signal, what is open.
         async with db.connect() as conn:
             lines = await daily_report.robot_lines(conn, h.env.clock.now())
-        assert lines[0].startswith("Robot A (HFM demo 2) [DEMO · real orders, virtual money]")
+        assert lines[0].startswith("Robot A (demo 2) [DEMO · real orders, virtual money]")
         assert "USD at HFM" in lines[0]
         assert lines[1].startswith("  last 24 h: 1 signal(s), 1 sent to HFM")
         assert lines[1].endswith("open: 1 trade, its stop and target held by HFM")
@@ -243,8 +243,8 @@ async def test_robot_a_rejects_below_30_and_leaves_what_made_no_money_and_says_s
         assert not emu2.positions and not emu1.positions
         told = await _told(h)
         assert len(told) == 2
-        assert told[0].startswith("HFM DEMO 2 (Robot A): a SELL signal REJECTED, below your 30 %")
-        assert told[1].startswith("HFM DEMO 2 (Robot A): a BUY signal NOT TAKEN")
+        assert told[0].startswith("DEMO 2 (Robot A): a SELL signal REJECTED, below your 30 %")
+        assert told[1].startswith("DEMO 2 (Robot A): a BUY signal NOT TAKEN")
         assert "only with a positive expected value" in told[1]
 
 
@@ -269,7 +269,7 @@ async def test_robot_a_waits_when_one_ounce_would_risk_more_than_its_ceiling(
         assert d.reasons[-1].endswith("gold is too volatile for it now")
         assert not emu2.positions
         (told,) = await _told(h)
-        assert told.startswith("HFM DEMO 2 (Robot A): a SELL was not taken.")
+        assert told.startswith("DEMO 2 (Robot A): a SELL was not taken.")
 
 
 async def test_robot_a_is_only_for_the_second_demo_automatic_and_at_most_30_percent(

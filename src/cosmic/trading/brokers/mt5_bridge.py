@@ -29,6 +29,7 @@ from typing import Any
 from sqlalchemy import desc, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from cosmic.core import exness_only
 from cosmic.core.clock import Clock
 from cosmic.core.ids import uuid7
 from cosmic.core.logs import get_logger
@@ -241,8 +242,8 @@ SLOTS: dict[str, Slot] = {
     ),
     # The HFM demos the robots had before S125, on the same terminals: kept for the connections
     # saved on them. A terminal set up for its Exness demo no longer reports them.
-    BRIDGE: Slot(BRIDGE, "DEMO", ADAPTER, "Terminal 1 · HFM demo (before the move to Exness)"),
-    BRIDGE_2: Slot(BRIDGE_2, "DEMO", ADAPTER_2, "Terminal 2 · HFM demo (before the move)"),
+    BRIDGE: Slot(BRIDGE, "DEMO", ADAPTER, "Terminal 1 · demo (before the move to Exness)"),
+    BRIDGE_2: Slot(BRIDGE_2, "DEMO", ADAPTER_2, "Terminal 2 · demo (before the move)"),
     BRIDGE_EXNESS: Slot(
         BRIDGE_EXNESS,
         "DEMO",
@@ -251,6 +252,26 @@ SLOTS: dict[str, Slot] = {
         frozenset({"EXNESS"}),
     ),
 }
+
+
+def shown(name: str) -> bool:
+    """S139 (Exness only): an HFM demo's bridge is shown, and asked for anything, only while
+    HFM's dormant code is on (``exness_only.HFM``)."""
+    spec = BRIDGES.get(name)
+    return spec is None or spec.venue != VENUE or exness_only.hfm()
+
+
+def served() -> list[HfmBridge]:
+    """The bridges the worker serves (S139: HFM's demos only while HFM's code is on)."""
+    return [b for b in BRIDGES.values() if shown(b.name)]
+
+
+def label(name: str) -> str:
+    """A bridge as the owner knows it: its terminal (``SLOTS``), else its name."""
+    slot = SLOTS.get(name)
+    return slot.label if slot is not None else f"Bridge {name}"
+
+
 # Commands about the account itself (S83, bridge version 7): sign in, or say who is signed in.
 # They go to a terminal whatever account it holds; trading commands only to the opened demo.
 CONNECTION_COMMANDS = frozenset({"LOGIN", "VERIFY"})
@@ -302,8 +323,8 @@ ATTACHED_TP_VERSION = 7
 # to its level (S123). An older one would take it as a limit and fill it at once: never sent.
 STOP_ENTRY_VERSION = 17
 # Why the bridge cannot be traded through (shared with the reconciliation's advice).
-MONEY_NOT_HANDLED = "the HFM account's money is in"
-OTHER_ACCOUNT = "the bridge reports a different HFM account than the one opened here"
+MONEY_NOT_HANDLED = "the account's money is in"
+OTHER_ACCOUNT = "the bridge reports a different account than the one opened here"
 # Runs that are not the broker contract: the HFM trade check (S56) proves HFM's behaviour on a
 # demo before an account is opened, but it is not the contract that lets one be opened.
 NOT_CONTRACT = "hfm-mt5-trade-%"
@@ -343,7 +364,7 @@ def report_problem(
     rule for the adapter, and for whatever offers a trade on it. ``expected``: ``opened_on``."""
     age = now - received_at
     if age > STALE_AFTER:
-        return f"the HFM bridge last reported {int(age.total_seconds())} s ago"
+        return f"the bridge last reported {int(age.total_seconds())} s ago"
     account = snap.get("account") or {}
     if account.get("trade_mode") != "DEMO":
         return "the MT5 terminal is not on a demo account"
@@ -380,7 +401,7 @@ def trading_off(snap: Mapping[str, Any]) -> str | None:
     Algo Trading switched off. The report is still read; only orders are refused."""
     terminal = snap.get("terminal") or {}
     if not terminal.get("connected"):
-        return "MT5 has lost its link to HFM"
+        return "MT5 has lost its link to the broker"
     if terminal.get("trade_allowed") is not True or terminal.get("tradeapi_disabled") is True:
         return "Algo Trading is off in MT5"
     return None
@@ -548,7 +569,7 @@ class HfmBridgeAdapter:
     async def _state(self) -> tuple[dict[str, Any], datetime]:
         row = await self._row()
         if row is None:
-            raise BrokerUnavailableError("the HFM bridge has never connected")
+            raise BrokerUnavailableError("the bridge has never connected")
         if STALE_AFTER < self.clock.now() - row.received_at <= SLOW:
             # Slow, perhaps not silent: wait a little for the next report. A report older than
             # SLOW is an outage, refused at once.
@@ -643,11 +664,11 @@ class HfmBridgeAdapter:
             if row.status == "FAILED":
                 return {"failed": row.error or "failed at the bridge"}
             if row.status == "EXPIRED":  # never handed out: nothing was sent
-                raise BrokerUnavailableError("the HFM bridge did not take the request in time")
+                raise BrokerUnavailableError("the bridge did not take the request in time")
             if time.monotonic() > deadline:
                 if mutating and row.status == "SENT":
-                    raise BrokerAmbiguousError("the HFM bridge did not answer: outcome unknown")
-                raise BrokerUnavailableError("the HFM bridge did not answer in time")
+                    raise BrokerAmbiguousError("the bridge did not answer: outcome unknown")
+                raise BrokerUnavailableError("the bridge did not answer in time")
             await asyncio.sleep(self.poll_seconds)
 
     async def _shown(self, cmd: Any) -> None:
@@ -698,7 +719,7 @@ class HfmBridgeAdapter:
     async def submit_order(self, account_ref: uuid.UUID, req: SubmitRequest) -> SubmitResult:
         symbol = self.symbols.get(req.instrument_key)
         if symbol is None:
-            return SubmitResult(False, None, f"{req.instrument_key} is not traded at HFM")
+            return SubmitResult(False, None, f"{req.instrument_key} is not traded at this broker")
         purpose, guess = purpose_of(req.client_order_id)
         entry = await self._entry_of(req.client_order_id, guess)
         snap, _ = await self._state()
@@ -738,7 +759,7 @@ class HfmBridgeAdapter:
             return SubmitResult(  # an older bridge would refuse it, or worse: nothing is sent
                 False,
                 None,
-                f"the HFM bridge (version {snap.get('version')}) cannot open a short; update the "
+                f"the bridge (version {snap.get('version')}) cannot open a short; update the "
                 f"bridge program to version {SHORTS_VERSION}",
             )
         expected = await self._expected_account()
@@ -755,7 +776,7 @@ class HfmBridgeAdapter:
                 return SubmitResult(
                     False,
                     None,
-                    f"the HFM bridge (version {snap.get('version')}) cannot send the stop-loss "
+                    f"the bridge (version {snap.get('version')}) cannot send the stop-loss "
                     f"with the entry; update the bridge program to version {ATTACHED_SL_VERSION}",
                 )
             payload["attached_sl"] = canonical_str(req.attached_stop)
@@ -786,8 +807,8 @@ class HfmBridgeAdapter:
             return SubmitResult(True, str(venue_id), None, detail)
         if status == "REJECTED":
             reason = f"{res.get('retcode') or ''} {res.get('comment') or ''}".strip()
-            return SubmitResult(False, None, reason or "rejected by HFM", speed)
-        raise BrokerAmbiguousError(f"HFM outcome unknown ({status})")
+            return SubmitResult(False, None, reason or "rejected by the broker", speed)
+        raise BrokerAmbiguousError(f"the broker's outcome unknown ({status})")
 
     async def _speed(
         self, req: SubmitRequest, res: Mapping[str, Any], times: Mapping[str, Any]
@@ -840,7 +861,7 @@ class HfmBridgeAdapter:
         if cmd is None or cmd.status == "EXPIRED":  # never handed to the bridge: nothing sent
             raise BrokerOrderNotFoundError(client_order_id)
         if cmd.status in ("PENDING", "SENT") or not reflects(snap, cmd, received_at):
-            raise BrokerUnavailableError("waiting for the HFM bridge's next report")
+            raise BrokerUnavailableError("waiting for the bridge's next report")
         p = cmd.payload
         symbol = p["symbol"]
         contract = self._contract(snap, symbol)
@@ -875,7 +896,9 @@ class HfmBridgeAdapter:
             elif filled:
                 status = VenueOrderStatus.PARTIALLY_FILLED
             else:
-                raise BrokerAmbiguousError(f"{client_order_id} is neither open nor finished at HFM")
+                raise BrokerAmbiguousError(
+                    f"{client_order_id} is neither open nor finished at the broker"
+                )
         elif purpose == "STOP_LOSS":
             em = magic(entry)
             positions = [p_ for p_ in snap.get("positions") or [] if p_["magic"] == em]
@@ -953,7 +976,7 @@ class HfmBridgeAdapter:
         res = await self._command("CANCEL", payload, mutating=True)
         if res.get("status") in ("CANCELLED", "NOT_OPEN"):
             return
-        raise BrokerAmbiguousError(f"cancel not confirmed by HFM: {res}")
+        raise BrokerAmbiguousError(f"cancel not confirmed by the broker: {res}")
 
     async def _ids(self) -> OrderIds:
         """Our orders as the bridge's commands name them. A stop-loss sent with an entry is
@@ -1162,7 +1185,7 @@ class HfmBridgeAdapter:
         need = RATES_VERSION if before is None else HISTORY_VERSION
         if bridge_version(snap) < need:
             raise BrokerUnavailableError(
-                f"the HFM bridge (version {snap.get('version')}) cannot send "
+                f"the bridge (version {snap.get('version')}) cannot send "
                 f"{'candles' if before is None else 'older candles'}; update the bridge program "
                 f"to version {need}"
             )

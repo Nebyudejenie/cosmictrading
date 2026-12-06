@@ -778,12 +778,12 @@ class ProtectionManager(ExecutionBase):
                     dedup_key=key,
                     category=Category.TRADING,
                     alert=Alert(
-                        title=f"{intent.trade_code}: HFM does not hold the take-profit",
+                        title=f"{intent.trade_code}: The broker does not hold the take-profit",
                         severity="CRITICAL",
-                        what_happened="The position is open at HFM, but its take-profit there "
-                        "is missing or is not the planned one.",
-                        verified="HFM's own position record, from the bridge's report.",
-                        uncertain="Why HFM does not show it: it was sent inside the order.",
+                        what_happened="The position is open at the broker, but its take-profit "
+                        "there is missing or is not the planned one.",
+                        verified="The broker's own position record, from the bridge's report.",
+                        uncertain="Why the broker does not show it: it was sent inside the order.",
                         risk_now="If this server were down, the trade would not close at its "
                         "target. Its stop-loss is not affected by this.",
                         action_taken="The robot watches the target itself and closes at "
@@ -800,7 +800,9 @@ class ProtectionManager(ExecutionBase):
             await self._take_profit_over(
                 str(intent.id),
                 now,
-                "HFM holds the take-profit" if state == "HELD" else "HFM closed it at the target",
+                "The broker holds the take-profit"
+                if state == "HELD"
+                else "The broker closed it at the target",
             )
 
     async def _take_profit_over(self, intent_id: str, now: datetime, why: str) -> None:

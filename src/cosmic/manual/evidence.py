@@ -176,7 +176,7 @@ def facts(
     stop_out: Decimal | None = None,
     stop_out_mode: str | None = None,
     margin_call: Decimal | None = None,
-    broker: str = "HFM",
+    broker: str = "Exness",
 ) -> list[Fact]:
     """Each figure the calculator uses, its value on this account and what proves it."""
     if spec is None:

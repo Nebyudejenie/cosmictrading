@@ -307,7 +307,7 @@ class CancelAndRecovery(ExecutionBase):
                     ),
                     action_taken="The cancel keeps being sent every 5 minutes until the venue "
                     "confirms it.",
-                    owner_action="If you can, cancel the order in the venue's own app (HFM: "
+                    owner_action="If you can, cancel the order in the venue's own app (the broker: "
                     "MetaTrader 5), then press Reconcile on Portfolio. This closes by itself "
                     "once the venue reports the order finished.",
                     account=account_ref(account.alias, account.kind, account.broker_adapter),

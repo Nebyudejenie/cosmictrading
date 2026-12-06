@@ -75,6 +75,7 @@ class Robot:
     ticket: Any | None = None  # the owner's approval waiting for its next trade (S85)
     last_decision: Any | None = None
     learning: learning.Card | None = None  # S124: a demo in learning mode, its card
+    broker: str = "Exness"  # S139: its own broker's name, as the owner reads it
 
     @property
     def m1(self) -> bool:
@@ -388,6 +389,7 @@ async def build(conn: AsyncConnection, now: datetime) -> Panel:
             Robot(
                 mandate=m,
                 account_alias=account.alias,
+                broker=home.broker,
                 demo=acct.get("trade_mode") == "DEMO" and account.kind == "SANDBOX",
                 broker_ok=row is not None and now - row.received_at <= FRESH,
                 mt5_ok=bool(terminal.get("connected")) and bool(terminal.get("trade_allowed")),
@@ -453,7 +455,7 @@ async def build(conn: AsyncConnection, now: datetime) -> Panel:
         accuracy=await predictions.accuracy(conn, since=now - ACCURACY_DAYS),
         speed=await _speed(conn, now, speed_bridge),
         gaps=await _gaps(conn),
-        margin=policy.margin_for("HFM", "CFD", "SANDBOX"),
+        margin=policy.margin_for("EXNESS", "CFD", "SANDBOX"),  # S139: the robots' broker
         limits=await _limits(conn, robots, policy),
         by_account=report.by_account,
     )

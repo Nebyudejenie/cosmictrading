@@ -82,7 +82,7 @@ def test_the_contract_is_verified_by_hfms_own_booked_profit() -> None:
     assert f["Contract size"].status == VERIFIED  # type: ignore[attr-defined]
     assert "on 2 closed trades equals" in f["Contract size"].evidence  # type: ignore[attr-defined]
     assert f["Value of a price move"].status == VERIFIED  # type: ignore[attr-defined]
-    assert "HFM filled 2 orders on this grid" in f["Lot sizes"].evidence  # type: ignore[attr-defined]
+    assert "Exness filled 2 orders on this grid" in f["Lot sizes"].evidence  # type: ignore[attr-defined]
     wrong = list(deals)
     wrong[1] = replace(wrong[1], profit=D("30.00"))  # booked 30.00 where 37.02 was due
     assert _by_item(wrong)["Contract size"].status == CONTRADICTED  # type: ignore[attr-defined]
@@ -96,7 +96,7 @@ def test_a_swap_hfm_never_booked_is_contradicted_not_trusted() -> None:
     f = _by_item(deals)
     buy = f["Swap, BUY"]
     assert buy.status == CONTRADICTED  # type: ignore[attr-defined]
-    assert "HFM booked 0.00 on 1 overnight positions (1 nights)" in buy.evidence  # type: ignore[attr-defined]
+    assert "Exness booked 0.00 on 1 overnight positions (1 nights)" in buy.evidence  # type: ignore[attr-defined]
     assert "terms give -0.74" in buy.evidence  # type: ignore[attr-defined]
     assert f["Swap, SELL"].status == REPORTED  # type: ignore[attr-defined]  # never held overnight
     paid = _trade(1, "BUY", "3500.00", "3501.00", "0.01", held=timedelta(days=1), swap="-0.7356")
@@ -126,7 +126,7 @@ def test_the_margin_is_verified_only_by_hfms_own_calculator() -> None:
     assert m.status == VERIFIED and "the leverage formula agrees" in m.evidence  # type: ignore[attr-defined]
     gold_rate = replace(own, margin_buy_1lot=D("7077.18"))  # HFM asking twice the formula's
     g = _by_item([], spec=gold_rate)["Margin and leverage"]
-    assert "the leverage formula would give 353.86: HFM's is used" in g.evidence  # type: ignore[attr-defined]
+    assert "the leverage formula would give 353.86: Exness's is used" in g.evidence  # type: ignore[attr-defined]
 
 
 def test_figures_an_older_bridge_does_not_read_are_not_reported_never_assumed() -> None:

@@ -5,13 +5,16 @@ from __future__ import annotations
 import hmac
 import re
 import uuid
+from collections.abc import Sequence
 from decimal import Decimal, InvalidOperation
+from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 from sqlalchemy import select
 
 from cosmic.ai.admin import provider_overview
+from cosmic.core import exness_only
 from cosmic.core.errors import ConflictError, NotFoundError, ValidationFailedError
 from cosmic.core.logs import get_logger
 from cosmic.core.redaction import scrub_text
@@ -89,7 +92,12 @@ async def home(request: Request) -> Response:
         hfm_status = await conn.scalar(
             select(accounts.c.status).where(accounts.c.alias == hfm_home.ACCOUNT)
         )
-        if principal.has(Capability.READ_ACCOUNT) and hfm_status != "DISABLED":
+        # S139: and only while HFM's dormant code is on (``exness_only.HFM``)
+        if (
+            principal.has(Capability.READ_ACCOUNT)
+            and hfm_status != "DISABLED"
+            and exness_only.hfm()
+        ):
             try:
                 async with conn.begin_nested():
                     hfm = await hfm_home.build(conn, now, unread=unread)
@@ -225,6 +233,35 @@ def parse_venue_fees(raw: str) -> list[dict[str, str]]:
     return out
 
 
+_NAMED_BY = ("venue", "instrument", "instrument_key", "alias", "account", "key")
+
+
+def _without_hfm(value: Any) -> Any:
+    """S139: the risk policy as the page shows it while HFM's code is dormant: without its HFM
+    entries (instruments, venues, fees, margins, accounts). They stay in the policy, unchanged,
+    and a change made on the page keeps them (``_keep_hfm``)."""
+    if isinstance(value, dict):
+        return {k: _without_hfm(v) for k, v in value.items() if not exness_only.hidden(str(k))}
+    if isinstance(value, list | tuple):
+        kept = [
+            _without_hfm(v)
+            for v in value
+            if not (isinstance(v, str) and exness_only.hidden(v))
+            and not (
+                isinstance(v, dict)
+                and any(exness_only.hidden(str(v.get(n) or "")) for n in _NAMED_BY)
+            )
+        ]
+        return type(value)(kept) if isinstance(value, tuple) else kept
+    return value
+
+
+def _keep_hfm(new: tuple[Any, ...], current: Sequence[Any], name_of: Any = None) -> tuple[Any, ...]:
+    """The entries of HFM's the page did not show, kept after the owner's own (S139)."""
+    hidden = tuple(x for x in current if exness_only.hidden(str(name_of(x) if name_of else x)))
+    return (*new, *(x for x in hidden if x not in new))
+
+
 @router.get("/settings/risk", include_in_schema=False)
 async def risk_page(request: Request) -> Response:
     st = state(request)
@@ -259,7 +296,7 @@ async def risk_page(request: Request) -> Response:
         book_min=real_book.MIN_CHECKS,
         book_kinder=real_book.KINDER_LIMIT_BPS,
         book_cautious=real_book.CAUTIOUS_LIMIT_BPS,
-        policy=policy.model_dump(),
+        policy=_without_hfm(policy.model_dump()),
         editable=EDITABLE,
         allowlists=ALLOWLISTS,
         semantics=LIMIT_SEMANTICS,
@@ -295,6 +332,15 @@ async def risk_change(request: Request) -> Response:
                 if raw_shorts.lower() == "none"
                 else tuple(x for x in re.split(r"[\s,]+", raw_shorts) if x)
             )
+        current = policy.model_dump(mode="python")
+        for key in ALLOWLISTS:  # S139: HFM's entries, not shown, are kept as they were
+            params[key] = _keep_hfm(tuple(params[key]), current[key])
+        params["venue_fees"] = _keep_hfm(
+            tuple(params["venue_fees"]),
+            current["venue_fees"],
+            lambda f: f["venue"] if isinstance(f, dict) else f.venue,
+        )
+        params["short_venues"] = _keep_hfm(tuple(params["short_venues"]), current["short_venues"])
         await change_policy(
             conn,
             principal=principal,

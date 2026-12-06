@@ -79,8 +79,8 @@ async def rehearsal_start(request: Request) -> Response:
     principal, form = await authorize_form(request, Capability.APPROVE_TRADE)
     rule = str(form.get("rule", rehearsal.DEFAULT_RULE))
     venue = str(form.get("venue", "binance"))
-    if venue not in trading_rehearsal.REHEARSALS:
-        raise ValidationFailedError("choose Binance or HFM Cent")
+    if venue not in trading_rehearsal.rehearsals():
+        raise ValidationFailedError("choose Binance or the broker Cent")
     now = st.clock.now()
     async with st.db.transaction() as conn:
         account_id, opened = await trading_rehearsal.start(
@@ -159,8 +159,8 @@ async def rehearsal_stop_renewing(request: Request) -> Response:
     if not principal.has(Capability.APPROVE_TRADE):
         raise PermissionDeniedError("missing capability APPROVE_TRADE")
     venue = str(form.get("venue", ""))
-    if venue not in trading_rehearsal.REHEARSALS:
-        raise ValidationFailedError("choose Binance or HFM Cent")
+    if venue not in trading_rehearsal.rehearsals():
+        raise ValidationFailedError("choose Binance or the broker Cent")
     async with st.db.transaction() as conn:
         acct = await trading_rehearsal.account(conn, venue)
         last = (

@@ -318,13 +318,9 @@ async def retire(conn: AsyncConnection, now: datetime, spec: Spec | None = None)
         await _tell(
             conn,
             f"robot-setup:retired:{m.id}",
-            f"{spec.name.upper()} — its run on its earlier HFM demo ({account.alias}) has ended: "
+            f"{spec.name.upper()} — its run on its earlier demo ({account.alias}) has ended: "
             f"{moved}. Nothing was open there."
-            + (
-                " That HFM demo account is closed in the books (kept as they are)."
-                if disabled
-                else ""
-            ),
+            + (" That demo account is closed in the books (kept as they are)." if disabled else ""),
             now,
         )
         ended += 1

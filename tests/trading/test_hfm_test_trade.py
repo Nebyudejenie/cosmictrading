@@ -214,12 +214,12 @@ async def test_no_test_trade_unless_hfm_is_safe_to_trade(
             await _snapshot_until(h, lambda s, b=before: _seen(s) == b)
             assert await _refusal(h) is None
     h.env.clock.advance(minutes=1)  # the bridge has stopped reporting
-    assert await _refusal(h) == "the HFM bridge last reported 60 s ago"
+    assert await _refusal(h) == "the bridge last reported 60 s ago"
     app = create_app(settings, db=db, clock=h.env.clock)
     async with client_for(app) as c:
         await full_login(c, h.env.owner, h.env.clock)
         page = (await c.get("/")).text
-        assert "A test demo trade is not possible now: the HFM bridge last reported" in page
+        assert "A test demo trade is not possible now: the bridge last reported" in page
         r = await c.post("/hfm/test-trade", data={"csrf_token": csrf_from(page)})
         assert r.status_code == 422 and "last reported" in r.text
     assert await _intents(db) == []

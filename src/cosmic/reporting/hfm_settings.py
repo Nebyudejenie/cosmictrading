@@ -43,8 +43,8 @@ from cosmic.trading.risk.context import AccountState
 
 SIMULATION, HFM_DEMO = "SIMULATION", "HFM_DEMO"
 MODES = {
-    SIMULATION: "Internal simulation: HFM's gold prices, from 0.01 ounce, nothing sent to HFM",
-    HFM_DEMO: "HFM demo: HFM's own demo account; its smallest trade is 0.01 lot = 1 ounce",
+    SIMULATION: "Internal simulation: gold prices, from 0.01 ounce, nothing sent to the broker",
+    HFM_DEMO: "demo: The broker's own demo account; its smallest trade is 0.01 lot = 1 ounce",
 }
 ACCOUNTS = {SIMULATION: "hfm-sim", HFM_DEMO: "hfm-demo"}
 GOLD = {SIMULATION: "CFD:XAU/USD@HFM_CENT", HFM_DEMO: "CFD:XAU/USD@HFM"}
@@ -177,7 +177,7 @@ async def preview(conn: AsyncConnection, now: datetime, choice: Choice) -> Previ
     hfm = await _hfm_account(conn)
     leverage = _d(hfm.get("leverage"))
     if account is None and choice.mode == HFM_DEMO:
-        return _with(out, why="no HFM demo account is set up here")
+        return _with(out, why="no demo account is set up here")
     state = (
         await account_state(conn, account, now)
         if account is not None
@@ -227,7 +227,7 @@ async def preview(conn: AsyncConnection, now: datetime, choice: Choice) -> Previ
         atr=_q(Decimal(str(atr_value))) if atr_value else None,
     )
     if q.label not in (DataLabel.LIVE, DataLabel.DELAYED) or q.ask is None or q.bid is None:
-        return _with(out, why=f"there is no current gold price from HFM ({q.label.value})")
+        return _with(out, why=f"there is no current gold price from the broker ({q.label.value})")
     sized = await auto.size_entry(
         conn,
         state=state,
@@ -270,7 +270,8 @@ async def preview(conn: AsyncConnection, now: datetime, choice: Choice) -> Previ
             return _with(
                 out,
                 ok=False,
-                why=f"HFM would want {out.margin:,.2f} of margin; it has {free_margin:,.2f} free",
+                why=f"The broker would want {out.margin:,.2f} of margin; it has "
+                f"{free_margin:,.2f} free",
             )
         return out
     fixes = _fixes(out, choice, sized)
@@ -301,7 +302,7 @@ def _fixes(out: Preview, choice: Choice, sized: auto.EntrySize) -> list[str]:
     )
     if choice.mode == HFM_DEMO:
         tips.append(
-            "The internal simulation trades from 0.01 ounce on HFM's prices (about "
+            "The internal simulation trades from 0.01 ounce on the broker's prices (about "
             f"{_q(out.stop_distance / 100):,.2f} at the stop, before costs)"
         )
     return tips

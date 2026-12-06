@@ -287,7 +287,7 @@ async def apply_sync(
                         uncertain="Whether MT5 signs in again by itself (it keeps its saved "
                         "login across restarts).",
                         risk_now="No new trade can be sent through this terminal. Open trades "
-                        "keep the stop-loss and take-profit HFM holds.",
+                        "keep the stop-loss and take-profit the broker holds.",
                         action_taken="No command but a sign-in is sent to this bridge.",
                         owner_action="If it lasts, sign the account in again in Admin → Broker "
                         "Connections.",
@@ -310,7 +310,7 @@ async def apply_sync(
                     risk_now="Real money could be at stake; the rule is demo only.",
                     action_taken="No command is sent to this bridge; the bridge also refuses "
                     "to trade on a non-demo account.",
-                    owner_action="Log the terminal back in to the HFM demo account.",
+                    owner_action="Log the terminal back in to the demo account.",
                 ),
                 now=now,
                 detail={"bridge": sync.bridge},
@@ -422,8 +422,8 @@ async def _read_only(
                     "server never sends one to this terminal.",
                     action_taken="No trading command is sent to this terminal.",
                     owner_action="Admin → Broker Connections: replace the REAL account's "
-                    "password with its investor (read-only) password (myHF for HFM, the "
-                    "Personal Area for Exness).",
+                    "password with its investor (read-only) password (from your Exness Personal "
+                    "Area).",
                 ),
                 now=now,
                 detail={"bridge": sync.bridge},

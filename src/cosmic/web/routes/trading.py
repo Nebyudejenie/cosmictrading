@@ -17,6 +17,7 @@ from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import desc, select
 
 from cosmic.audit.service import Actor
+from cosmic.core import exness_only
 from cosmic.core.errors import (
     ConflictError,
     NotFoundError,
@@ -62,14 +63,14 @@ SANDBOX_TEXT = {
         "fingerprint_label": "key",
     },
     "hfm_mt5_demo": {
-        "note": "HFM demo account through MetaTrader 5 on the owner's computer; virtual funds. "
+        "note": "demo account through MetaTrader 5 on the owner's computer; virtual funds. "
         "Buy only, no leverage; stops sit on the position.",
         "quote": "USD",
         "example": "hfm-demo",
         "fingerprint_label": "account",
     },
     "hfm_mt5_demo_2": {  # S74: its own MT5 terminal and bridge, for the daily robot
-        "note": "A second HFM demo account, with its own MetaTrader 5 and bridge on the Windows "
+        "note": "A second demo account, with its own MetaTrader 5 and bridge on the Windows "
         "computer; virtual funds. For the daily gold robot.",
         "quote": "USD",
         "example": "hfm-demo-2",
@@ -290,11 +291,19 @@ async def proposal_form(request: Request) -> Response:
     principal = await authorize(request, Capability.PROPOSE_TRADE)
     st = state(request)
     async with st.db.connect() as conn:
-        tradable = [i for i in await md.list_instruments(conn) if i.tradable]
+        tradable = [  # S139: HFM's instruments, out of sight while it is dormant
+            i
+            for i in await md.list_instruments(conn)
+            if i.tradable and not exness_only.hidden(i.canonical_key)
+        ]
         quotes = {
             i.canonical_key: await md.latest_quote(conn, i.id, st.clock.now()) for i in tradable
         }
-        active = [a for a in await list_accounts(conn) if a.status == "ACTIVE"]
+        active = [
+            a
+            for a in await list_accounts(conn)
+            if a.status == "ACTIVE" and not exness_only.hidden(a.alias)
+        ]
     return await render(
         request,
         "proposal_new.html",
@@ -367,12 +376,20 @@ async def proposal_create(request: Request) -> Response:
     return RedirectResponse(f"/approvals/{result.intent_id}", status_code=303)
 
 
+def _hfm_on() -> None:
+    """S139: HFM's pages and actions exist only while its dormant code is on
+    (``exness_only.HFM``)."""
+    if not exness_only.hfm():
+        raise NotFoundError("not found")
+
+
 @router.post("/hfm/test-trade", include_in_schema=False)
 async def hfm_test_trade_create(request: Request) -> Response:
     """The home page's test trade on the HFM demo (S57): proposed here, sent only once the owner
     approves it with their code."""
     st = state(request)
     principal, _ = await authorize_form(request, Capability.PROPOSE_TRADE)
+    _hfm_on()
     async with st.db.transaction() as conn:
         result = await hfm_test_trade.propose(conn, actor=principal.actor, now=st.clock.now())
     return RedirectResponse(f"/approvals/{result.intent_id}", status_code=303)
@@ -386,7 +403,7 @@ def _gold_choice(q: Any, base: hfm_settings.Choice) -> tuple[hfm_settings.Choice
     try:
         mode = str(q.get("mode") or base.mode)
         if mode not in hfm_settings.MODES:
-            return base, "choose the internal simulation or the HFM demo"
+            return base, "choose the internal simulation or the demo"
         raw = str(q.get("amount") or "").strip()
         amount = Decimal(raw) if raw else base.amount
         raw = str(q.get("risk") or "").strip()
@@ -418,6 +435,7 @@ async def hfm_demo(request: Request) -> Response:
     """HFM demo (Mode B): HFM's own account, positions and deals, whether HFM would take a trade
     from the owner's amount at their risk, and the execution test. Never the simulation's."""
     principal = await authorize(request, Capability.READ_ACCOUNT)
+    _hfm_on()
     st = state(request)
     now = st.clock.now()
     async with st.db.connect() as conn:
@@ -549,6 +567,7 @@ async def ops_page(request: Request) -> Response:
         sandboxes = [
             {**await sandbox_status(conn, adapter), **SANDBOX_TEXT[adapter]}
             for adapter in SANDBOXES
+            if not exness_only.hidden(adapter)  # S139: HFM's demos, while it is dormant
         ]
         current = (await authority.get_state(conn)).mode
         auto_trader = await mandates.view(conn, now)
@@ -707,7 +726,7 @@ async def ops_sandbox_account(request: Request) -> Response:
     if not SANDBOX_ALIAS.fullmatch(alias):
         raise ValidationFailedError("alias: lower-case letters, digits and dashes (2–41)")
     adapter = str(form.get("adapter", "") or SANDBOX_DEFAULT)
-    if adapter not in SANDBOXES:
+    if adapter not in SANDBOXES or exness_only.hidden(adapter):  # S139: none of HFM's
         raise ValidationFailedError("unknown test venue")
     await _enqueue(
         request,

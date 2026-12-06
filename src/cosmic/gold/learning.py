@@ -53,11 +53,9 @@ class Record:
 
 
 # Robot B: the 1-minute rule's model (lab Run 6): 26.9 % on 2026, 33.3 % needed.
-M1 = Record("Robot B", Decimal("0.269"), Decimal("0.333"), "HFM 1-minute gold, 2022-11 to 2026-11")
+M1 = Record("Robot B", Decimal("0.269"), Decimal("0.333"), "1-minute gold, 2022-11 to 2026-11")
 # Robot A: the trend rule, both sides (lab Run 8): BUY 36.6 % of 372, SELL 31.2 % of 224.
-TREND = Record(
-    "Robot A", Decimal("0.346"), Decimal("0.333"), "HFM 15-minute gold, 2022-11 to 2026-11"
-)
+TREND = Record("Robot A", Decimal("0.346"), Decimal("0.333"), "15-minute gold, 2022-11 to 2026-11")
 RECORDS = {mandates.GOLD_M1: M1, mandates.GOLD_TREND_BUY: TREND}
 
 

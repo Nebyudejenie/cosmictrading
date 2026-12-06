@@ -127,7 +127,7 @@ async def hfm_preview(
     _, policy = await active_policy(conn)
     fee, source = hfm_costs.fee_bps(policy, costs)
     if price is None:
-        return HfmPreview(ZERO, "no current HFM price", fee_bps=fee, fee_source=source, costs=costs)
+        return HfmPreview(ZERO, "no current price", fee_bps=fee, fee_source=source, costs=costs)
     inst = await md.instrument_by_key(conn, hfm_demo.GOLD)
     tick = inst.tick_size or CENT
     # The 1-minute rule's one shape (S85): entered within 0.10 of the price, the stop-loss 1.90
@@ -211,13 +211,16 @@ async def hfm_trader(conn: AsyncConnection, now: datetime, feed: str) -> HfmTrad
     if waiting is not None:
         status = (ATTENTION, f"{waiting.trade_code} waits for your approval in Approvals")
     elif feed in (sim.BRIDGE_SILENT, sim.NOT_DEMO, sim.NO_PRICE):
-        status = (ATTENTION, f"{no_price}: no new trade; HFM holds the stops of open ones")
+        status = (ATTENTION, f"{no_price}: no new trade; the broker holds the stops of open ones")
     elif feed == sim.FEED_OK and now - since > DECIDES_EVERY:
-        status = (ATTENTION, "no decision for over 3 minutes while HFM's market is open")
+        status = (ATTENTION, "no decision for over 3 minutes while the broker's market is open")
     elif held:
-        status = (RUNNING, f"{held} trade(s) open at HFM, each with its stop-loss held by HFM")
+        status = (
+            RUNNING,
+            f"{held} trade(s) open at the broker, each with its stop-loss held by the broker",
+        )
     elif feed == sim.MARKET_CLOSED:
-        status = (WAITING, "HFM's gold market is closed; it decides again when it reopens")
+        status = (WAITING, "the gold market is closed; it decides again when it reopens")
     else:
         why = decisions[0].reasons[-1] if decisions and decisions[0].reasons else ""
         status = (WAITING, f"waiting for an opportunity{': ' + why if why else ''}")
@@ -227,7 +230,7 @@ async def hfm_trader(conn: AsyncConnection, now: datetime, feed: str) -> HfmTrad
         status = (
             (
                 WAITING,
-                "the self-test waits for HFM's gold market to open, then runs by itself: one "
+                "the self-test waits for the gold market to open, then runs by itself: one "
                 "buy, then one short, each closed by itself; nothing more to press",
             )
             if feed == sim.MARKET_CLOSED and run.phase in ("BUY", "SELL") and trade is None
@@ -306,24 +309,24 @@ async def daily_trader(conn: AsyncConnection, now: datetime) -> DailyTrader:
     if account is None:
         status = (
             WAITING,
-            "the second HFM demo account is not open yet: it opens once its MT5 on the Windows "
+            "the second demo account is not open yet: it opens once its MT5 on the Windows "
             "computer is signed in and its check has passed",
         )
     elif m is None:
-        status = (READY, "the second HFM demo account is open; START it below with your code")
+        status = (READY, "the second demo account is open; START it below with your code")
     elif seen is None or now - seen > BRIDGE_FRESH:
         status = (
             ATTENTION,
-            "the second HFM bridge is not reporting: no new trade; HFM holds the stop of an "
+            "the second bridge is not reporting: no new trade; the broker holds the stop of an "
             "open one",
         )
     elif held:
-        status = (RUNNING, f"{held} trade open at HFM, its stop-loss held by HFM")
+        status = (RUNNING, f"{held} trade open at the broker, its stop-loss held by the broker")
     else:
         status = (
             WAITING,
             "waiting for a day to close beyond its 55-day high or low; it decides once a day, "
-            "when HFM's gold reopens after its daily close (around 01:00–02:00 at night in "
+            "when gold reopens after its daily close (around 01:00–02:00 at night in "
             "Addis Ababa)",
         )
     return DailyTrader(account, m, reading, decisions, held, status, one_ounce, suggested)
@@ -529,7 +532,8 @@ class Board:
             return ATTENTION, "a trade waits for your answer (below)"
         if self.feed in (sim.BRIDGE_SILENT, sim.NOT_DEMO, sim.NO_PRICE):
             return ATTENTION, (
-                f"{no_price}: no new trade opens; open trades are checked at HFM's next price"
+                f"{no_price}: no new trade opens; open trades are checked at the broker's next "
+                "price"
             )
         if not self.running:
             return PAUSED, (
@@ -543,17 +547,17 @@ class Board:
         quiet = self.now is not None and self.now - since > DECIDES_EVERY
         if self.feed == sim.FEED_OK and quiet:
             return ATTENTION, (
-                "no decision for over 3 minutes while HFM's market is open: the background "
+                "no decision for over 3 minutes while the broker's market is open: the background "
                 "worker may have stopped"
             )
         if self.open:
             n = len(self.open)
             return RUNNING, (
                 f"{n} trade{'s' if n > 1 else ''} open; stop-loss and take-profit checked every "
-                "second at HFM's price"
+                "second at the broker's price"
             )
         if self.feed == sim.MARKET_CLOSED:
-            return WAITING, "HFM's gold market is closed; it decides again when it reopens"
+            return WAITING, "the gold market is closed; it decides again when it reopens"
         why = self.decisions[0].reasons[-1] if self.decisions and self.decisions[0].reasons else ""
         return WAITING, f"waiting for an opportunity{': ' + why if why else ''}"
 
