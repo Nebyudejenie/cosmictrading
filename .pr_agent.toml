@@ -1,0 +1,53 @@
+# Qodo's review of this repository's pull requests (the owner's choice of 2026-12-06; trial until
+# about 2026-12-20). Qodo is an independent reviewer, never an editor: it reports findings and the
+# developer decides. Read from the default branch. REVIEW.md holds the full review directive.
+# Nothing secret is in this repository: .env and secret files are never committed.
+
+[review_agent]
+enable_review_md = true
+override_effort = "extended"
+comments_location_policy = "both"
+inline_comments_severity_threshold = 1
+issues_user_guidelines = """
+CosmicTrading trades gold (XAUUSD) through MetaTrader 5 on two Exness DEMO accounts, one per robot.
+The owner's real account is read-only and must never receive an order.
+Rank every finding P0 to P4:
+P0 critical: a security hole, a wrong risk or size calculation, an uncontrolled or unprotected order, or any defect that can lose money.
+P1 blocking: it prevents reliable demo trading or correct order execution.
+P2 important: a weakness in the strategy, prediction, market data, broker integration or trade management.
+P3 quality: maintainability, performance, duplication.
+P4 optional.
+Each finding must give the exact file and function, the problem, the evidence (a reproducible explanation), the impact on trading, a recommended correction, and a test that would prove the correction.
+Report nothing without evidence.
+Review the money path first:
+- sizing: trading/adaptive_risk.py, trading/sizing.py, gold/edge.py, gold/trend_test.py, gold/hfm_demo.py;
+- the governor: trading/governor.py, gold/cent_book.py;
+- risk checks: trading/risk/, trading/policy.py;
+- execution and protection: trading/execution/;
+- the MT5 bridge: trading/brokers/mt5_bridge.py, bridge/cosmic_mt5_bridge.py;
+- reconciliation and balances: trading/reconcile.py, trading/venue_balance.py, trading/ledger.py;
+- robot isolation: Robot A on exness-demo-2 and Robot B on exness-demo-1 keep separate accounts, orders, records, learning and statistics, and one robot can never trade with the other's account.
+Money is Decimal, never float. A simulated figure is labelled SIMULATED and never shown as live.
+"""
+compliance_user_guidelines = """
+Flag any change that:
+- enables live trading, adds a live broker adapter, routes an order to a REAL account, or raises the authority mode;
+- lets cosmic.trading, cosmic.audit or cosmic.identity import cosmic.ai or cosmic.workforce;
+- uses float for money;
+- logs, prints or returns a secret (passwords, API keys, tokens);
+- changes the database schema other than through an Alembic migration with a tested downgrade();
+- weakens an append-only table's triggers or grants;
+- lets the AI use anything but free cloud routes, or fail open;
+- turns HFM's dormant code on (core/exness_only.HFM) or shows HFM to the owner;
+- changes either robot's trading behaviour without saying so in the pull request.
+"""
+smart_router_extra_instructions = """
+Review in depth, as high risk: src/cosmic/trading/, src/cosmic/gold/, bridge/ and src/cosmic/db/migrations/.
+Lower risk: src/cosmic/web/templates/, docs/ and tests/. There, check that a test proves what it claims.
+"""
+
+[github_app]
+pr_commands = ["/agentic_describe", "/agentic_review"]
+feedback_on_draft_pr = true
+handle_push_trigger = true
+push_commands = ["/agentic_review"]
