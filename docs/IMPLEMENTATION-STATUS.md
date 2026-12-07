@@ -3694,4 +3694,12 @@ The owner asked to trade their real account from the dashboard now. That stays l
 - **Tests:** `tests/trading/test_robots_on_exness.py`:
   - `test_robot_a_s_learning_run_stops_for_good_30_percent_below_its_best_two_locks`. The run gains to 14,500 and falls back to its 10,000 (31.03 % below its best, nothing lost). With its account at 60 %, its own step stops it, tells the owner and stays stopped. The owner's button sets 30 %, and Robot B's limits are untouched. With its own step out of the way, R08 refuses the trade alone.
   - `test_a_learning_run_s_own_stop_is_30_percent_below_its_best`: the line (29.99 % trades, 30.00 % stops).
+- **Qodo's review of S139a (PR #3):** 8 findings, none P0 or P1. Fixed:
+  - the stop is judged first on every decision (a 24-hour exit too);
+  - its entries not yet sent are withdrawn;
+  - its best is never below its START money;
+  - the button changes only the stop, and only down;
+  - the card says "stopped for good";
+  - the confirmation shows only for a learning run.
+  - Kept, as P3 (ADR-052): lock 2 counts from the money's last restart; the button's new policy version.
 - **Unchanged:** sizes, signals, exits, Robot B, the 100 USD run, every real account.

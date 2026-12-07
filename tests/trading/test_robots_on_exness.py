@@ -702,13 +702,14 @@ def _limits(policy: Any, alias: str) -> tuple[Any, ...]:
     )
 
 
-async def _account_stop(h: Hfm, settings: Settings, alias: str, pct: D) -> None:
-    """Its demo account's own stop in the risk policy at ``pct`` below its best."""
+async def _account_stop(h: Hfm, settings: Settings, alias: str, pct: D, **tighter: object) -> None:
+    """Its demo account's own stop in the risk policy at ``pct`` below its best (and any limit
+    the owner made tighter)."""
     async with h.env.db.transaction() as conn:
         version, policy = await active_policy(conn)
         params = policy.model_dump()
         own = trend_test.account_limits(alias, learning=True).model_copy(
-            update={"max_drawdown_pct": pct}
+            update={"max_drawdown_pct": pct, **tighter}
         )
         params["account_limits"] = [
             x.model_dump() for x in policy.account_limits if x.account != alias
@@ -760,8 +761,9 @@ async def test_robot_a_s_learning_run_stops_for_good_30_percent_below_its_best_t
         assert policy.for_account(spec.alias, "SANDBOX").max_drawdown_pct == 30
         assert (m.capital, m.total_limit) == (D(10_000), D(3_000))
         assert (await h.env.svc.reconciler.reconcile(account.id, trigger="test")).passed
-        # Production since its START of 2026-12-06 (before S139a): its account's stop at 60 %.
-        await _account_stop(h, settings, spec.alias, D(60))
+        # Production since its START of 2026-12-06 (before S139a): its account's stop at 60 %;
+        # and an order limit the owner made tighter, which the button must keep (Qodo's review)
+        await _account_stop(h, settings, spec.alias, D(60), max_order_notional=D(50_000))
         # Its best since START, 14,500 (it gained 45 % and gave it back): back at 10,000 it is
         # 31.03 % below its best, and has lost nothing of the money it started with.
         await _later(h, emus, 120)
@@ -824,10 +826,11 @@ async def test_robot_a_s_learning_run_stops_for_good_30_percent_below_its_best_t
         await _later(h, emus, 15 * 60)
         assert await _decided(h, w, emus) == [f"{m.id}:WAIT"]
 
-        # The page offers the second lock, with the owner's code
+        # The page shows it stopped, and offers the second lock, with the owner's code
         async with client_for(app) as c:
             await full_login(c, h.env.owner, h.env.clock)
             page = (await c.get("/gold/sim")).text
+            assert "stopped for good: its demo&#39;s equity 10,000.00 is 31.03 % below" in page
             assert "its demo account's own stop in the risk policy: 60 % below its best" in page
             assert "Set Robot A's account stop at 30 % below its best" in page
             r = await c.post("/gold/test/account-stop", data={"csrf_token": csrf_from(page)})
@@ -840,7 +843,8 @@ async def test_robot_a_s_learning_run_stops_for_good_30_percent_below_its_best_t
         async with db.connect() as conn:
             _, policy = await active_policy(conn)
             state = await account_state(conn, account, h.env.clock.now())
-        assert policy.for_account(spec.alias, "SANDBOX").max_drawdown_pct == 30
+        mine = policy.for_account(spec.alias, "SANDBOX")
+        assert (mine.max_drawdown_pct, mine.max_order_notional) == (30, 50_000)  # only the stop
         assert _limits(policy, robot_setup.ROBOT_B.alias) == robot_b  # untouched
         r08 = loss_limits(state, policy.for_account(spec.alias, "SANDBOX"))
         assert r08.status == Status.FAIL and "drawdown 31.03% reached limit 30" in r08.message
