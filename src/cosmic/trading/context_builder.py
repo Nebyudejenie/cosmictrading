@@ -115,11 +115,16 @@ async def money_restarted_at(
 
 
 async def loss_history(
-    conn: AsyncConnection, account_id: uuid.UUID, before: datetime | None = None
+    conn: AsyncConnection,
+    account_id: uuid.UUID,
+    before: datetime | None = None,
+    *,
+    since: datetime | None = None,
 ) -> tuple[Decimal | None, int]:
     """R08's history of an account: its equity's highest snapshot and its losing trades in a
     row, as they stood at ``before`` (now when None). The replay of a mandate's own days starts
-    from them, so it applies R08 as the checks did (S39).
+    from them, so it applies R08 as the checks did (S39). ``since``: the highest snapshot also
+    counts from then only (S139a: Robot A's learning run, its best since its START).
 
     The highest snapshot counts from the money's latest restart (``money_restarted_at``, S100):
     the old money's best is no drawdown of the new money. Without it a demo set from 20,000 to
@@ -131,6 +136,8 @@ async def loss_history(
     restarted = await money_restarted_at(conn, account_id, before)
     if restarted is not None:
         hwm_q = hwm_q.where(equity_snapshots.c.taken_at > restarted + RESTART_SETTLE)
+    if since is not None:
+        hwm_q = hwm_q.where(equity_snapshots.c.taken_at >= since)
     reviews_q = (
         select(post_trade_reviews.c.realized_pnl)
         .join(trade_intents, trade_intents.c.id == post_trade_reviews.c.intent_id)

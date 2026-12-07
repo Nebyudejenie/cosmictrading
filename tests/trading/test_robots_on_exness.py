@@ -29,12 +29,13 @@ from bridge.cosmic_mt5_bridge import Bridge, Config, Journal, _fingerprint
 from sqlalchemy import select
 
 from cosmic.core.config import Settings
+from cosmic.core.ids import uuid7
 from cosmic.db.engine import Database
-from cosmic.db.schema import incidents
+from cosmic.db.schema import incidents, notifications
 from cosmic.db.schema_execution import orders, trade_intents, trading_mandates
-from cosmic.db.schema_gold import robot_starts
+from cosmic.db.schema_gold import gold_hfm_decisions, robot_starts
 from cosmic.db.schema_market import bars, instruments, sources
-from cosmic.db.schema_trading import accounts, bridge_state
+from cosmic.db.schema_trading import accounts, bridge_state, equity_snapshots
 from cosmic.gold import controls, hfm_demo, learning, robot_setup, sim, trend_test
 from cosmic.market import hfm_candles
 from cosmic.notify.telegram import robots as telegram_robots
@@ -54,8 +55,9 @@ from cosmic.trading.brokers.mt5_bridge import (
     market_bridge,
     symbols_of,
 )
-from cosmic.trading.context_builder import critical_categories
+from cosmic.trading.context_builder import account_state, critical_categories
 from cosmic.trading.policy import active_policy, change_policy
+from cosmic.trading.risk.checks import Status, loss_limits
 from cosmic.trading.services import TradingServices
 from cosmic.web.app import create_app
 from tests.helpers import client_for, csrf_from, full_login, principal_for
@@ -672,6 +674,209 @@ async def test_robot_a_s_learning_run_on_its_10000_usd_demo_sizes_itself_with_th
             await full_login(c, h.env.owner, h.env.clock)
             page = (await c.get("/gold/sim")).text
         assert "Your 100 USD real account, simulated" in page
+
+
+async def _decided(h: Hfm, w: World, emus: dict[str, MT5Emulator]) -> list[str]:
+    """A BUY signal on a new 15-minute candle, and Robot A's decision on it."""
+    await w.candles("1h", RISING_HOURS, 3.0)
+    await w.candles("15m", TURN_UP, 3.0)
+    await _later(h, emus, 1)
+    decided: list[str] = []
+    for _ in range(50):
+        decided = await trend_test.decide(h.env.db, h.env.clock.now())
+        if decided:
+            break
+        await asyncio.sleep(0.05)
+    return decided
+
+
+def _limits(policy: Any, alias: str) -> tuple[Any, ...]:
+    """A demo account's own loss and size limits, as the risk checks apply them."""
+    x = policy.for_account(alias, "SANDBOX")
+    return (
+        x.max_drawdown_pct,
+        x.max_open_risk_pct,
+        x.max_order_notional,
+        x.max_position_notional,
+        x.max_gross_exposure,
+    )
+
+
+async def _account_stop(h: Hfm, settings: Settings, alias: str, pct: D) -> None:
+    """Its demo account's own stop in the risk policy at ``pct`` below its best."""
+    async with h.env.db.transaction() as conn:
+        version, policy = await active_policy(conn)
+        params = policy.model_dump()
+        own = trend_test.account_limits(alias, learning=True).model_copy(
+            update={"max_drawdown_pct": pct}
+        )
+        params["account_limits"] = [
+            x.model_dump() for x in policy.account_limits if x.account != alias
+        ] + [own.model_dump()]
+        await change_policy(
+            conn,
+            principal=principal_for(h.env.owner, h.env.clock),
+            new_params=params,
+            reason=f"its account's own stop at {pct} % below its best",
+            now=h.env.clock.now(),
+            settings=settings,
+            expected_version=version,
+        )
+
+
+async def test_robot_a_s_learning_run_stops_for_good_30_percent_below_its_best_two_locks(
+    settings: Settings, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S139a (Qodo's P1 on S137+S138; the owner's approval of 2026-12-06, "two locks"): Robot A's
+    learning run stops for good 30 % below its best since START, also while it is above the money
+    it started with (where its 3,000 USD total stop does not act). Each lock is tested alone:
+    its own decision step, and its demo account's own stop in the risk policy, set by START; a
+    run started before S139a (its account at 60 %, as production's) gets it with the owner's code
+    on the gold page."""
+    h, emus, adapters, w = await _exness_world(settings, db)
+    t1, t2 = emus[BRIDGE_EXNESS_1], emus[BRIDGE_EXNESS_2]
+    spec = robot_setup.ROBOT_A
+    app = create_app(settings, db=db, clock=h.env.clock)
+    async with _terminals(h, emus, tmp_path):
+        old = await _start(h, spec, adapters[BRIDGE_EXNESS_2], settings)
+        t2.balance = D(10_000)  # the owner's "Set balance" in their Exness Personal Area
+        await _reported(t2)
+        assert not (await h.env.svc.reconciler.reconcile(old.account_id, trigger="test")).passed
+        async with client_for(app) as c:
+            await full_login(c, h.env.owner, h.env.clock)
+            page = (await c.get("/gold/sim")).text
+            r = await c.post("/gold/test/start", data={"csrf_token": csrf_from(page)})
+            assert r.status_code == 303
+            page = (await c.get("/gold/sim")).text
+        assert (
+            "lost in all; and 30 % below its best since START; its demo account's own stop in "
+            "the risk policy: 30 % below its best"
+        ) in page
+        assert "Set Robot A's account stop" not in page  # its START set it: nothing to press
+        async with db.connect() as conn:
+            (m,) = await robot_setup.running(conn, h.env.clock.now(), spec)
+            account = await get_account(conn, account_id=m.account_id)
+            _, policy = await active_policy(conn)
+        assert policy.for_account(spec.alias, "SANDBOX").max_drawdown_pct == 30
+        assert (m.capital, m.total_limit) == (D(10_000), D(3_000))
+        assert (await h.env.svc.reconciler.reconcile(account.id, trigger="test")).passed
+        # Production since its START of 2026-12-06 (before S139a): its account's stop at 60 %.
+        await _account_stop(h, settings, spec.alias, D(60))
+        # Its best since START, 14,500 (it gained 45 % and gave it back): back at 10,000 it is
+        # 31.03 % below its best, and has lost nothing of the money it started with.
+        await _later(h, emus, 120)
+        async with db.transaction() as conn:
+            await conn.execute(
+                equity_snapshots.insert().values(
+                    id=uuid7(),
+                    account_id=account.id,
+                    taken_at=h.env.clock.now(),
+                    equity=D(14_500),
+                    cash=D(14_500),
+                    positions_value=D(0),
+                    price_label="DELAYED",
+                    is_simulated=False,
+                )
+            )
+        await _later(h, emus, 60)
+        async with db.connect() as conn:
+            below = await trend_test.below_best(conn, account, m, h.env.clock.now())
+            state = await account_state(conn, account, h.env.clock.now())
+            _, policy = await active_policy(conn)
+        assert below is not None and (below.equity, below.best) == (D(10_000), D(14_500))
+        assert f"{below.pct:.2f}" == "31.03"
+        r08 = loss_limits(state, policy.for_account(spec.alias, "SANDBOX"))
+        assert r08.status == Status.PASS  # at 60 % the policy alone lets it trade
+        robot_b = _limits(policy, robot_setup.ROBOT_B.alias)
+
+        # Lock 1 alone: its own step stops it for good, and tells the owner
+        assert await _decided(h, w, emus) == [f"{m.id}:WAIT"]
+        async with db.connect() as conn:
+            ctl = await controls.get(conn, m.id)
+            (why,) = (
+                await conn.execute(
+                    select(gold_hfm_decisions.c.reasons)
+                    .where(gold_hfm_decisions.c.mandate_id == m.id)
+                    .order_by(gold_hfm_decisions.c.bar.desc())
+                    .limit(1)
+                )
+            ).one()
+            told = [
+                n.payload["text"]
+                for n in await conn.execute(
+                    select(notifications.c.payload).where(notifications.c.kind == "gold_sim")
+                )
+            ]
+            sent = await conn.scalar(
+                select(trade_intents.c.id).where(
+                    trade_intents.c.details["mandate_id"].astext == str(m.id)
+                )
+            )
+        assert ctl is not None and ctl.status == controls.LOSS_LIMIT
+        assert ctl.status_reason.startswith(
+            "its demo's equity 10,000.00 is 31.03 % below its best since START (14,500.00): a "
+            "learning run stops for good 30 % below its best"
+        )
+        assert why[-1].startswith("WAIT — stopped for good: its demo's equity 10,000.00")
+        assert any(t.startswith("Robot A (Exness demo 2): LOSS LIMIT — its demo's") for t in told)
+        assert sent is None and not t2.positions and not t1.positions
+        # the next candle: still stopped, it does not start again by itself
+        await _later(h, emus, 15 * 60)
+        assert await _decided(h, w, emus) == [f"{m.id}:WAIT"]
+
+        # The page offers the second lock, with the owner's code
+        async with client_for(app) as c:
+            await full_login(c, h.env.owner, h.env.clock)
+            page = (await c.get("/gold/sim")).text
+            assert "its demo account's own stop in the risk policy: 60 % below its best" in page
+            assert "Set Robot A's account stop at 30 % below its best" in page
+            r = await c.post("/gold/test/account-stop", data={"csrf_token": csrf_from(page)})
+            assert r.status_code == 303 and r.headers["location"].startswith(
+                "/gold/sim?stop=robot-a"
+            )
+            page = (await c.get("/gold/sim?stop=robot-a")).text
+        assert "Robot A's demo account stops new trades 30 % below its best" in page
+        assert "Set Robot A's account stop" not in page
+        async with db.connect() as conn:
+            _, policy = await active_policy(conn)
+            state = await account_state(conn, account, h.env.clock.now())
+        assert policy.for_account(spec.alias, "SANDBOX").max_drawdown_pct == 30
+        assert _limits(policy, robot_setup.ROBOT_B.alias) == robot_b  # untouched
+        r08 = loss_limits(state, policy.for_account(spec.alias, "SANDBOX"))
+        assert r08.status == Status.FAIL and "drawdown 31.03% reached limit 30" in r08.message
+
+        # Lock 2 alone: without its own step's stop, the risk policy refuses the trade
+        monkeypatch.setattr(trend_test, "breaker", lambda _b: None)
+        async with db.transaction() as conn:
+            await controls.set_status(
+                conn, m.id, controls.RUNNING, "resumed", now=h.env.clock.now(), actor=controls.ACTOR
+            )
+        await _later(h, emus, 15 * 60)
+        assert await _decided(h, w, emus) == [f"{m.id}:REFUSED"]
+        async with db.connect() as conn:
+            (why,) = (
+                await conn.execute(
+                    select(gold_hfm_decisions.c.reasons)
+                    .where(gold_hfm_decisions.c.mandate_id == m.id)
+                    .order_by(gold_hfm_decisions.c.bar.desc())
+                    .limit(1)
+                )
+            ).one()
+        assert "drawdown 31.03% reached limit 30" in why[-1]
+        for _ in range(4):
+            await h.env.svc.execution.run_cycle()
+        assert not t2.positions and not t1.positions  # nothing reached either demo
+
+
+def test_a_learning_run_s_own_stop_is_30_percent_below_its_best() -> None:
+    """S139a: the first lock's line, 30 % below its best, R08's own formula."""
+    assert trend_test.breaker(trend_test.BelowBest(D("10150.01"), D(14_500))) is None  # 29.99 %
+    at = trend_test.breaker(trend_test.BelowBest(D(10_150), D(14_500)))  # 30.00 %
+    assert at is not None and "30.00 % below its best since START (14,500.00)" in at
+    assert trend_test.BelowBest(D(0), D(0)).pct == 0
+    own = trend_test.account_limits("exness-demo-2", learning=True)
+    assert own.max_drawdown_pct == trend_test.LEARNING_TOTAL_PCT == 30
+    assert trend_test.account_limits("exness-demo-2").max_drawdown_pct == 60  # its 100 USD run
 
 
 async def _hfm_run_of_robot_b(h: Hfm, tmp_path: Path, settings: Settings) -> uuid.UUID:

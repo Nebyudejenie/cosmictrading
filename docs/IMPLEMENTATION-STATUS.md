@@ -3683,3 +3683,15 @@ The owner asked to trade their real account from the dashboard now. That stays l
   - the HFM accounts' records;
   - the bridge computer's names and configuration;
   - internal module names.
+
+## S139a — Robot A's learning run stops 30 % below its best: two locks (2026-12-06)
+
+- **The request:** Qodo's review of S137+S138 (PR #1) found one P1: Robot A's learning run states a stop for good at 30 %, but its demo account kept the risk policy's 60 % below its best. After a gain, a fall of 30 % from its best that leaves it above its starting money passed both checks. The owner approved, on 2026-12-06, "two locks": the 30 % stop in Robot A's decision step, and the same 30 % on its account (exness-demo-2) in the risk policy.
+- **The change (ADR-052):**
+  - **Lock 1** (`gold/trend_test.below_best`, `breaker`, in `_decide_one`): each decision of a learning run measures its demo's equity against its best since START, as R08 does (`context_builder.loss_history(since=)`). At 30 % or more it stops for good: `LOSS_LIMIT`, audited, told on Telegram. It opens nothing more and does not start again by itself; an open trade keeps its broker-held stop-loss and target. An unknown equity opens nothing.
+  - **Lock 2** (`trend_test.account_limits`, `own_limits`): a learning run's demo account stops new trades 30 % below its best (60 % for the 100 USD run). START sets it. For the run already going (started before S139a, at 60 %), the gold page offers "Set Robot A's account stop at 30 % below its best", with the owner's code (`POST /gold/test/account-stop`).
+  - The gold page states both stops on Robot A's card.
+- **Tests:** `tests/trading/test_robots_on_exness.py`:
+  - `test_robot_a_s_learning_run_stops_for_good_30_percent_below_its_best_two_locks`. The run gains to 14,500 and falls back to its 10,000 (31.03 % below its best, nothing lost). With its account at 60 %, its own step stops it, tells the owner and stays stopped. The owner's button sets 30 %, and Robot B's limits are untouched. With its own step out of the way, R08 refuses the trade alone.
+  - `test_a_learning_run_s_own_stop_is_30_percent_below_its_best`: the line (29.99 % trades, 30.00 % stops).
+- **Unchanged:** sizes, signals, exits, Robot B, the 100 USD run, every real account.

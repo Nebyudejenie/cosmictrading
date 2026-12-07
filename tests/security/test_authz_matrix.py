@@ -180,6 +180,7 @@ async def test_privileged_posts_refused_for_viewer(settings: Settings, db: Datab
             "/gold/test/start",  # S98
             "/gold/test/off",
             "/gold/test/arm",  # S111
+            "/gold/test/account-stop",  # S139a
             "/gold/test/disarm",
             "/gold/robot-b/arm",  # S125
             "/gold/robot-b/disarm",

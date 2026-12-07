@@ -926,6 +926,33 @@ async def gold_test_start(request: Request) -> Response:
     return RedirectResponse("/gold/sim?started=test", status_code=303)
 
 
+@router.post("/gold/test/account-stop", include_in_schema=False)
+async def gold_test_account_stop(request: Request) -> Response:
+    """The second lock of Robot A's learning run (S139a, the owner's approval of 2026-12-06):
+    with the owner's code, its demo account's own stop in the risk policy at 30 % below its best,
+    as the run's own stop (a run started before S139a kept 60 %). Only that demo account's limits
+    change; Robot B's never."""
+    st = state(request)
+    principal, _ = await _owner(request)
+    now = st.clock.now()
+    async with st.db.transaction() as conn:
+        spec = robot_setup.robot_a()
+        found = await robot_setup.own_account(conn, spec)
+        running = await robot_setup.running(conn, now, spec)
+        if found is None or not running or not trend_test.is_learning(running[0]):
+            raise ConflictError("Robot A has no learning run going: its START sets this stop")
+        account = await get_account(conn, account_id=found)
+        await trend_test.own_limits(
+            conn,
+            principal=principal,
+            alias=account.alias,
+            now=now,
+            settings=st.settings,
+            learning=True,
+        )
+    return RedirectResponse("/gold/sim?stop=robot-a#test-h", status_code=303)
+
+
 @router.post("/gold/test/arm", include_in_schema=False)
 async def gold_test_arm(request: Request) -> Response:
     """START when ready (S111): the owner approves, with their code, that Robot A starts the

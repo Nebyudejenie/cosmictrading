@@ -23,6 +23,10 @@
   trade, and three losses in a row pause it until the owner resumes (in learning mode both stop
   it for the rest of the day only). The account's own limits
   (the policy's ``account_limits``, set at START): a stop at 60 % below its best.
+- **A learning run (S138) stops for good 30 % below its best since START** (S139a, Directive v3's
+  demo breaker): two locks, each enough alone. Its own step (``below_best``, ``breaker``) measures
+  as the risk policy's R08 does and stops it (``LOSS_LIMIT``, audited and told); its demo
+  account's own stop in the risk policy is 30 % too (``own_limits``).
 - **Speed (S87):** the order is sent in the same step, within a second of the decision, or not
   at all; only while that terminal's fast lane is up.
 - **No AI second opinion:** the rule is tested as it was measured.
@@ -32,6 +36,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_DOWN, Decimal
 from typing import Any
@@ -65,7 +70,7 @@ from cosmic.identity.service import Principal
 from cosmic.market import data as md
 from cosmic.market import hfm_candles
 from cosmic.notify.outbox import notify_owners
-from cosmic.trading import adaptive_risk, flags, mandates
+from cosmic.trading import adaptive_risk, context_builder, flags, mandates
 from cosmic.trading.accounts import Account, get_account
 from cosmic.trading.brokers.mt5_bridge import (
     BRIDGE,
@@ -160,6 +165,46 @@ def is_learning(m: mandates.Mandate) -> bool:
     return (m.capital or ZERO) >= LEARNING_FROM
 
 
+@dataclass(frozen=True)
+class BelowBest:
+    """Its demo's equity now and its best since its run's START (S139a)."""
+
+    equity: Decimal
+    best: Decimal
+
+    @property
+    def pct(self) -> Decimal:
+        """How far below its best, in % (R08's own formula)."""
+        return (self.best - self.equity) / self.best * 100 if self.best > ZERO else ZERO
+
+
+async def below_best(
+    conn: AsyncConnection, account: Account, m: mandates.Mandate, now: datetime
+) -> BelowBest | None:
+    """Its demo's equity against its best since this run's START, measured as the risk policy's
+    R08 measures it: the account's equity at the mark now, against its highest equity snapshot
+    since START (and since its money last restarted). None when its equity is unknown (what it
+    holds has no price)."""
+    state = await context_builder.account_state(conn, account, now)
+    if state.equity is None:
+        return None
+    hwm, _ = await context_builder.loss_history(conn, account.id, since=m.granted_at)
+    return BelowBest(state.equity, max(hwm if hwm is not None else state.equity, state.equity))
+
+
+def breaker(b: BelowBest) -> str | None:
+    """Why a learning run stops for good now (Directive v3's demo breaker, S139a: 30 % below its
+    best since START), or None."""
+    if b.pct < LEARNING_TOTAL_PCT:
+        return None
+    return (
+        f"its demo's equity {b.equity:,.2f} is {b.pct:.2f} % below its best since START "
+        f"({b.best:,.2f}): a learning run stops for good {LEARNING_TOTAL_PCT} % below its best; "
+        "an open trade keeps the stop-loss and target its broker holds; it does not start "
+        "again by itself"
+    )
+
+
 def terms_for(
     alias: str, gold: str = hfm_demo.GOLD, money: Decimal = AMOUNT
 ) -> mandates.MandateTerms:
@@ -200,22 +245,13 @@ def terms_for(
     )
 
 
-async def own_limits(
-    conn: AsyncConnection,
-    *,
-    principal: Principal,
-    alias: str,
-    now: datetime,
-    settings: Settings,
-    learning: bool = False,
-) -> bool:
-    """That demo account's own loss limits in the risk policy (60 % below its best; one trade of
-    up to 75 % of its equity at risk), with the owner's code; on a learning run (S138) also its
-    own size limits. True when the policy changed."""
-    version, policy = await active_policy(conn)
-    own = AccountLimits(
+def account_limits(alias: str, *, learning: bool = False) -> AccountLimits:
+    """Its demo account's own limits in the risk policy: new trades stop 60 % below its best
+    (30 % on a learning run, S139a: the run's own stop, the second lock), one trade of up to 75 %
+    of its equity at risk; on a learning run (S138) also its own size limits."""
+    return AccountLimits(
         account=alias,
-        max_drawdown_pct=DRAWDOWN_PCT,
+        max_drawdown_pct=LEARNING_TOTAL_PCT if learning else DRAWDOWN_PCT,
         max_open_risk_pct=OPEN_RISK_PCT,
         **(
             {
@@ -228,6 +264,28 @@ async def own_limits(
             else {}
         ),
     )
+
+
+async def limits_due(conn: AsyncConnection, alias: str, *, learning: bool) -> bool:
+    """Its demo account's own limits in the risk policy differ from what its run needs (S139a: a
+    learning run started before its 30 % stop, until the owner sets it with their code)."""
+    _, policy = await active_policy(conn)
+    return account_limits(alias, learning=learning) not in policy.account_limits
+
+
+async def own_limits(
+    conn: AsyncConnection,
+    *,
+    principal: Principal,
+    alias: str,
+    now: datetime,
+    settings: Settings,
+    learning: bool = False,
+) -> bool:
+    """That demo account's own limits in the risk policy (``account_limits``), with the owner's
+    code. True when the policy changed."""
+    version, policy = await active_policy(conn)
+    own = account_limits(alias, learning=learning)
     if own in policy.account_limits:
         return False
     params = policy.model_dump()
@@ -244,8 +302,8 @@ async def own_limits(
                 f"2026-12-06 (its demo at 10,000 USD, its own size from its measured edge): for "
                 f"that demo account alone, an order, a position and all its gold of up to "
                 f"{LEARNING_NOTIONAL:,} USD, on margin at up to {LEARNING_LEVERAGE} x its equity; "
-                f"new trades stop {DRAWDOWN_PCT} % below its best; every other account keeps "
-                "its own limits; with the owner's code"
+                f"new trades stop {own.max_drawdown_pct} % below its best, as its run does "
+                "(S139a); every other account keeps its own limits; with the owner's code"
             )
             if learning
             else (
@@ -476,7 +534,27 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         if ctl.status in controls.SHUT or ctl.status == controls.PAUSED:
             reasons.append(f"WAIT — {ctl.status.replace('_', ' ').lower()}: {ctl.status_reason}")
             return await record()
-        stopped_today = controls.day_stop(m, ctl, res) if learn else None
+    # S139a (Qodo's P1 on S138, the owner's approval of 2026-12-06): a learning run stops for good
+    # 30 % below its best since START, also above the money it started with. The first lock; the
+    # second is its demo account's own stop in the risk policy (``own_limits``).
+    if is_learning(m):
+        below = await below_best(conn, account, m, now)
+        if below is None:
+            reasons.append(
+                "WAIT — its demo's equity is unknown now (what it holds has no price), so how "
+                "far it is below its best is unknown"
+            )
+            return await record()
+        stop = breaker(below)
+        if stop is not None:
+            if ctl is not None:
+                await controls.set_status(
+                    conn, m.id, controls.LOSS_LIMIT, stop, now=now, actor=controls.ACTOR
+                )
+            reasons.append(f"WAIT — stopped for good: {stop}")
+            return await record()
+    if ctl is not None and res is not None and learn:
+        stopped_today = controls.day_stop(m, ctl, res)
         if stopped_today is not None:
             reasons.append(stopped_today)
             return await record()

@@ -354,10 +354,19 @@ class TestTrader:
     money: Decimal | None = None
     managed: Decimal | None = None
     offer: bool = False
+    # S139a: on a learning run, its demo account's own stop in the risk policy (% below its
+    # best) and whether it still waits for the owner's code to become the run's own 30 %
+    account_stop: Decimal | None = None
+    limits_due: bool = False
 
     @property
     def learning_run(self) -> bool:
         return self.mandate is not None and trend_test.is_learning(self.mandate)
+
+    @property
+    def stop_pct(self) -> Decimal:
+        """A learning run stops for good this far below its best since START (S139a)."""
+        return trend_test.LEARNING_TOTAL_PCT
 
 
 async def test_trader(conn: AsyncConnection, now: datetime) -> TestTrader:
@@ -404,6 +413,11 @@ async def test_trader(conn: AsyncConnection, now: datetime) -> TestTrader:
         and (m is None or not trend_test.is_learning(m))
         and not held
     )
+    account_stop, limits_due = None, False
+    if account is not None and m is not None and trend_test.is_learning(m):
+        _, policy = await active_policy(conn)
+        account_stop = policy.for_account(account.alias, account.kind).max_drawdown_pct
+        limits_due = await trend_test.limits_due(conn, account.alias, learning=True)
     b = spec.broker
     if account is None:
         status = (WAITING, f"Robot A's own {b} demo sets itself up: {setup.text}")
@@ -438,6 +452,8 @@ async def test_trader(conn: AsyncConnection, now: datetime) -> TestTrader:
         money,
         managed,
         offer,
+        account_stop,
+        limits_due,
     )
 
 
