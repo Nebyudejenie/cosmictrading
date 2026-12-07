@@ -658,6 +658,7 @@ async def create_candidate(
         stage=Stage.PRE_APPROVAL,
         mode=authority.mode,
         policy_version=policy_version,
+        policy=policy,
         now=now,
         venue_quote=venue_quote,
     )
@@ -893,6 +894,7 @@ async def repropose(
         stage=Stage.PRE_APPROVAL,
         mode=authority.mode,
         policy_version=policy_version,
+        policy=policy,
         now=now,
     )
     # This intent itself is pending; do not count it as a duplicate of itself.

@@ -28,7 +28,9 @@ import pytest
 from bridge.cosmic_mt5_bridge import Bridge, Config, Journal, _fingerprint
 from sqlalchemy import select, text, update
 
+from cosmic.audit.service import record as audit_record
 from cosmic.core.config import Settings
+from cosmic.core.errors import ConflictError
 from cosmic.core.ids import uuid7
 from cosmic.db.engine import Database
 from cosmic.db.schema import incidents, notifications
@@ -41,6 +43,9 @@ from cosmic.market import hfm_candles
 from cosmic.notify.telegram import robots as telegram_robots
 from cosmic.trading import mandates, venue_balance
 from cosmic.trading.accounts import get_account
+from cosmic.trading.approvals import expire_sweep
+from cosmic.trading.approvals import revoke as revoke_approval
+from cosmic.trading.authority import get_state
 from cosmic.trading.bridge_fast import BridgeFast, apply_fast
 from cosmic.trading.bridge_sync import BridgeSync, apply_sync
 from cosmic.trading.brokers.mt5_bridge import (
@@ -738,7 +743,7 @@ async def test_robot_a_s_learning_run_stops_for_good_30_percent_below_its_best_t
     t1, t2 = emus[BRIDGE_EXNESS_1], emus[BRIDGE_EXNESS_2]
     spec = robot_setup.ROBOT_A
     app = create_app(settings, db=db, clock=h.env.clock)
-    async with _terminals(h, emus, tmp_path):
+    async with _terminals(h, emus, tmp_path) as (_, silent):
         old = await _start(h, spec, adapters[BRIDGE_EXNESS_2], settings)
         t2.balance = D(10_000)  # the owner's "Set balance" in their Exness Personal Area
         await _reported(t2)
@@ -899,14 +904,32 @@ async def test_robot_a_s_learning_run_stops_for_good_30_percent_below_its_best_t
             return [("an entry", D(1))]
 
         monkeypatch.setattr(board.hfm_demo, "_held_entries", one_held)
-        monkeypatch.setattr(board, "BRIDGE_FRESH", timedelta(seconds=-1))
+        async with db.connect() as conn:
+            tt = await board.test_trader(conn, h.env.clock.now())
+        assert tt.status[0] == board.STOPPED  # its terminal reports: its exit can run
+        # Qodo's third review: as soon as its exit would wait (a report 20 s old), not a minute
+        # later; no threshold overridden
+        silent.add(BRIDGE_EXNESS_2)
+        await asyncio.sleep(0.1)  # its loops see it
+        h.env.clock.advance(seconds=20)
         async with db.connect() as conn:
             tt = await board.test_trader(conn, h.env.clock.now())
         assert tt.status[0] == board.ATTENTION
         assert tt.status[1].startswith("stopped for good: its demo's equity 10,000.00")
         assert "1 trade open, its stop-loss and target held by Exness" in tt.status[1]
         assert "bridge is not reporting: its 24-hour exit waits for it" in tt.status[1]
+
+        # Qodo's third review: a risk policy that cannot be read leaves the card standing
+        async def unreadable(*_args: object) -> tuple[D, bool]:
+            raise ConflictError("no sound risk policy")
+
+        monkeypatch.setattr(board.trend_test, "account_stop", unreadable)
+        async with db.connect() as conn:
+            tt = await board.test_trader(conn, h.env.clock.now())
+        assert tt.status[0] == board.ATTENTION and tt.account_stop is None
         monkeypatch.undo()  # its terminal and its holdings as they are
+        silent.discard(BRIDGE_EXNESS_2)
+        await _later(h, emus, 1)
 
         # Lock 2 alone: without its own step's stop, the risk policy refuses the trade
         monkeypatch.setattr(trend_test, "breaker", lambda _b: None)
@@ -1018,6 +1041,7 @@ async def test_a_new_learning_run_counts_its_account_s_best_from_its_own_start(
         assert r.status_code == 409
         async with db.connect() as conn:
             assert (await active_policy(conn))[0] == version  # nothing pinned
+            _, without_own = await active_policy(conn)
 
         # The owner STARTs a new learning run on the same 10,000: nothing to accept or move
         await _later(h, emus, 60)
@@ -1037,6 +1061,26 @@ async def test_a_new_learning_run_counts_its_account_s_best_from_its_own_start(
         assert state.high_water_mark == D(10_000)  # the first run's 14,500 is not its best
         r08 = loss_limits(state, policy.for_account(spec.alias, "SANDBOX"))
         assert r08.status == Status.PASS  # its first entry may go
+        # Qodo's third review: a check's history window comes from the policy it judges with,
+        # not from a newer one read again (here the version before this START)
+        async with db.connect() as conn:
+            earlier = await account_state(conn, account, h.env.clock.now(), policy=without_own)
+        assert earlier.high_water_mark == D(14_500)
+        # ... and the button, pressed on a page read before this START, never moves this run's
+        # boundary back to the earlier run's
+        with pytest.raises(ConflictError, match="run changed"):
+            async with db.transaction() as conn:
+                await trend_test.stop_at_learning_pct(
+                    conn,
+                    principal=principal_for(h.env.owner, h.env.clock),
+                    account=account,
+                    since=first.granted_at,
+                    now=h.env.clock.now(),
+                    settings=settings,
+                )
+        async with db.connect() as conn:
+            _, now_policy = await active_policy(conn)
+        assert now_policy.drawdown_from(spec.alias, "SANDBOX") == second.granted_at
 
         # a 30 % fall from a best after its own START is refused
         await _later(h, emus, 120)
@@ -1152,6 +1196,217 @@ async def test_a_stop_and_the_sending_of_the_same_entry_never_deadlock(
                 )
             }
         assert status == "EXECUTING" and states == {"CONSUMED"}
+
+
+async def _own_limits(h: Hfm, settings: Settings, alias: str, own: Any) -> None:
+    """That account's own limits in the risk policy set to ``own`` (an ``AccountLimits``)."""
+    async with h.env.db.transaction() as conn:
+        version, policy = await active_policy(conn)
+        params = policy.model_dump()
+        params["account_limits"] = [
+            x.model_dump() for x in policy.account_limits if x.account != alias
+        ] + [own.model_dump()]
+        await change_policy(
+            conn,
+            principal=principal_for(h.env.owner, h.env.clock),
+            new_params=params,
+            reason=f"{alias}'s own limits (test)",
+            now=h.env.clock.now(),
+            settings=settings,
+            expected_version=version,
+        )
+
+
+async def test_an_approval_is_void_once_its_account_s_rules_changed_even_if_put_back(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """S139a, Qodo's third review: an approval binds the rules that check its own account, in
+    every policy version since it was given. Robot B's entry, approved, then its account's
+    rules tightened and put back before it is sent: it is not sent (R14), as before S139a."""
+    h, emus, adapters, w = await _exness_world(settings, db)
+    t1 = emus[BRIDGE_EXNESS_1]
+    alias = robot_setup.ROBOT_B.alias
+    async with _terminals(h, emus, tmp_path):
+        m = await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
+        await _setup(w)
+        await _later(h, emus, 1)
+        assert await hfm_demo.decide(db, h.env.clock.now()) == [f"{m.id}:PROPOSED"]
+        async with db.connect() as conn:
+            before, policy = await active_policy(conn)
+        mine = policy.own_limits_of(alias, "SANDBOX")
+        assert mine is not None
+        tighter = mine.model_copy(update={"max_drawdown_pct": mine.max_drawdown_pct - 10})
+        await _own_limits(h, settings, alias, tighter)
+        await _own_limits(h, settings, alias, mine)  # put back as they were
+        async with db.connect() as conn:
+            after, now_policy = await active_policy(conn)
+        assert after == before + 2 and now_policy.own_limits_of(alias, "SANDBOX") == mine
+        for _ in range(4):
+            await h.env.svc.execution.run_cycle()
+        assert not t1.positions  # not sent
+        async with db.connect() as conn:
+            row = (
+                await conn.execute(
+                    select(trade_intents.c.status, trade_intents.c.status_reason).where(
+                        trade_intents.c.details["mandate_id"].astext == str(m.id)
+                    )
+                )
+            ).one()
+        assert row.status != "EXECUTED"
+        assert "risk policy changed since approval" in (row.status_reason or "")
+
+
+async def _waits_for_a_lock(conn: Any, pid: list[int]) -> bool:
+    """Whether the other transaction (its backend ``pid``) waits for a lock now; counted, never
+    a fixed sleep."""
+    for _ in range(200):
+        if pid and await conn.scalar(
+            text(
+                "SELECT count(*) FROM pg_stat_activity WHERE pid = :p AND wait_event_type = 'Lock'"
+            ),
+            {"p": pid[0]},
+        ):
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+@pytest.mark.parametrize("other", ["send", "revoke", "expiry", "emergency"])
+async def test_a_robot_s_stop_never_deadlocks_with_whatever_else_holds_its_entry(
+    settings: Settings, db: Database, tmp_path: Path, other: str
+) -> None:
+    """S139a, Qodo's third review: every writer of an entry and its approval takes its locks in
+    one order (the authority state shared, the entry, its approval, then the audit chain; the
+    emergency stop holds the authority state alone). A robot's stop for good (``latch``) meets a
+    send that writes its audit record, the owner's revocation, the expiry sweep and the
+    emergency stop on the same approved entry: both sides commit, never a deadlock (which would
+    undo one of them)."""
+    h, emus, adapters, w = await _exness_world(settings, db)
+    async with _terminals(h, emus, tmp_path):
+        m = await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
+        await _setup(w)
+        await _later(h, emus, 1)
+        assert await hfm_demo.decide(db, h.env.clock.now()) == [f"{m.id}:PROPOSED"]
+        async with db.connect() as conn:
+            intent_id, approval_id = (
+                await conn.execute(
+                    select(trade_intents.c.id, approvals.c.id)
+                    .join(approvals, approvals.c.intent_id == trade_intents.c.id)
+                    .where(
+                        trade_intents.c.details["mandate_id"].astext == str(m.id),
+                        trade_intents.c.status == "APPROVED",
+                        approvals.c.status == "ACTIVE",
+                    )
+                )
+            ).one()
+        now = h.env.clock.now()
+        pid: list[int] = []
+
+        async def in_turn(step: Any) -> Any:
+            async with db.transaction() as conn:
+                pid.append(int(await conn.scalar(text("SELECT pg_backend_pid()"))))
+                await conn.execute(text("SET LOCAL lock_timeout = '10s'"))
+                return await step(conn)
+
+        async def stop(conn: Any) -> None:
+            await trend_test.latch(conn, m, "a stop for good", now)
+
+        async def revoke(conn: Any) -> None:
+            await revoke_approval(
+                conn,
+                principal=principal_for(h.env.owner, h.env.clock),
+                approval_id=approval_id,
+                reason="the owner revokes it",
+                now=now,
+            )
+
+        async def expiry(conn: Any) -> dict[str, int]:
+            return await expire_sweep(conn, now=now + timedelta(minutes=20))
+
+        outcome: Any = None
+        if other in ("send", "emergency"):
+            # the other side holds the entry (a send) or the authority state and the approvals
+            # (the emergency stop) first; the stop waits, then finishes after it
+            async with db.transaction() as first:
+                await first.execute(text("SET LOCAL lock_timeout = '10s'"))
+                if other == "send":
+                    await get_state(first, lock="share")
+                    await first.execute(
+                        select(trade_intents.c.id)
+                        .where(trade_intents.c.id == intent_id)
+                        .with_for_update()
+                    )
+                else:
+                    await get_state(first, lock="update")
+                    await first.execute(
+                        update(approvals)
+                        .where(approvals.c.status == "ACTIVE")
+                        .values(status="REVOKED", status_reason="emergency stop")
+                    )
+                task = asyncio.create_task(in_turn(stop))
+                assert await _waits_for_a_lock(first, pid)
+                if other == "send":
+                    await first.execute(
+                        update(approvals)
+                        .where(approvals.c.id == approval_id)
+                        .values(status="CONSUMED", consumed_at=now)
+                    )
+                    await first.execute(
+                        update(trade_intents)
+                        .where(trade_intents.c.id == intent_id)
+                        .values(status="EXECUTING", updated_at=now)
+                    )
+                    await audit_record(
+                        first,
+                        action="trade.authorized",
+                        actor=controls.ACTOR,
+                        occurred_at=now,
+                        entity_type="trade_intent",
+                        entity_id=intent_id,
+                        payload={"test": "a send writes its audit record"},
+                    )
+                else:
+                    await first.execute(
+                        update(trade_intents)
+                        .where(trade_intents.c.status.in_(["PROPOSED", "APPROVED"]))
+                        .values(status="BLOCKED", status_reason="emergency stop", updated_at=now)
+                    )
+            await asyncio.wait_for(task, 30)
+        else:
+            # the stop holds the entry first; the owner's revocation or the expiry sweep waits
+            # for it, then finds it withdrawn
+            async with db.transaction() as first:
+                await first.execute(text("SET LOCAL lock_timeout = '10s'"))
+                await get_state(first, lock="share")
+                await first.execute(
+                    select(trade_intents.c.id)
+                    .where(trade_intents.c.id == intent_id)
+                    .with_for_update()
+                )
+                task = asyncio.create_task(in_turn(revoke if other == "revoke" else expiry))
+                assert await _waits_for_a_lock(first, pid)
+                await stop(first)
+            if other == "revoke":
+                with pytest.raises(ConflictError, match="only an unconsumed active approval"):
+                    await asyncio.wait_for(task, 30)
+            else:
+                outcome = await asyncio.wait_for(task, 30)
+        async with db.connect() as conn:
+            ctl = await controls.get(conn, m.id)
+            status = await conn.scalar(
+                select(trade_intents.c.status).where(trade_intents.c.id == intent_id)
+            )
+            states = {
+                r.status
+                for r in await conn.execute(
+                    select(approvals.c.status).where(approvals.c.intent_id == intent_id)
+                )
+            }
+        assert ctl is not None and ctl.status == controls.LOSS_LIMIT  # the stop committed
+        assert status == {"send": "EXECUTING", "emergency": "BLOCKED"}.get(other, "BLOCKED")
+        assert states == {"CONSUMED"} if other == "send" else states == {"REVOKED"}
+        if other == "expiry":
+            assert outcome is not None  # the sweep committed too, finding it withdrawn
 
 
 async def _hfm_run_of_robot_b(h: Hfm, tmp_path: Path, settings: Settings) -> uuid.UUID:

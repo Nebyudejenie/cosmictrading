@@ -548,6 +548,18 @@ async def policy_at(conn: AsyncConnection, version: int) -> RiskPolicyParams | N
     return params if policy_hash(params) == row.params_hash else None
 
 
+async def versions_after(conn: AsyncConnection, version: int, until: int) -> list[int]:
+    """The policy versions stored after ``version``, up to ``until`` included, in order."""
+    return [
+        int(v)
+        for v in await conn.scalars(
+            select(risk_policies.c.version)
+            .where(risk_policies.c.version > version, risk_policies.c.version <= until)
+            .order_by(risk_policies.c.version)
+        )
+    ]
+
+
 async def ensure_default_policy(conn: AsyncConnection, now: datetime) -> int:
     """Create version 1 if no policy exists. Returns the active version."""
     existing = (

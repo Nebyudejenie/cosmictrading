@@ -3708,4 +3708,18 @@ The owner asked to trade their real account from the dashboard now. That stays l
   - **An approval binds its own account's rules.** `RiskPolicyParams.same_for_account`, `policy_at`, `execution/entry._same_rules`. Robot A's button no longer voids an entry of Robot B approved and not yet sent. A change to the policy's own rules still voids it (AT05).
   - **No limit pinned.** Without its account's own limits the button refuses. It never copies the policy's open risk into them.
   - **The card.** NEEDS ATTENTION when the stopped run still holds a trade and terminal 2 is silent.
+- **Qodo's third review (PR #3, 2026-12-07):** 8 findings, 3 of them High. All fixed; the eighth had already been fixed in the second round.
+  - **High:** one lock order for every writer of an entry and its approval:
+    - the authority state, shared;
+    - then the entries, in id order;
+    - then their approvals;
+    - then the audit chain.
+
+    The robot's stop (`trend_test.latch`) withdraws before it records itself. `approvals.revoke` and `expire_sweep` lock the entry first, and `controls.withdraw_entries` shares the authority state. A stop, a send, a revocation, an expiry and the emergency stop never deadlock.
+  - **High:** a risk check's R08 window comes from the policy it judges with (`context_builder.build_context(policy=)`).
+  - **Medium:**
+    - an approval survives only policy versions that all checked its account the same way (`entry._same_rules`, `policy.versions_after`);
+    - the account-stop button refuses a run that changed after the page was read;
+    - the card warns as soon as the 24-hour exit would wait (its own price check);
+    - an unreadable policy leaves the card standing.
 - **Unchanged:** sizes, signals, exits, Robot B's own limits, the 100 USD run, every real account.

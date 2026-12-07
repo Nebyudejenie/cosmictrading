@@ -50,7 +50,7 @@ from cosmic.trading.modes import (
     mode_permits,
 )
 from cosmic.trading.orders import TERMINAL, OrderRow, Source
-from cosmic.trading.policy import RiskPolicyParams, active_policy, policy_at
+from cosmic.trading.policy import RiskPolicyParams, active_policy, policy_at, versions_after
 from cosmic.trading.proposals import (
     ManagementPlan,
     entry_available,
@@ -77,15 +77,22 @@ async def _same_rules(
     account: Account,
 ) -> bool:
     """Whether the approval was given under the rules that check its account now: the same
-    policy version, or one that checks this account exactly as now (S139a, Qodo's review: a
-    change to another account's own limits alone leaves it valid). A version that cannot be
-    read back, or fails its integrity check, never matches (fail closed)."""
+    policy version, or every version since it checked this account exactly as then (S139a,
+    Qodo's reviews: a change to another account's own limits alone leaves it valid; a change
+    to this account's rules voids it even when a later version puts them back). A version that
+    cannot be read back, or fails its integrity check, never matches (fail closed)."""
     if approval is None:
         return False
     if approval.policy_version == version:
         return True
     then = await policy_at(conn, int(approval.policy_version))
-    return then is not None and then.same_for_account(policy, account.alias, account.kind)
+    if then is None:
+        return False
+    for v in await versions_after(conn, int(approval.policy_version), version - 1):
+        between = await policy_at(conn, v)
+        if between is None or not then.same_for_account(between, account.alias, account.kind):
+            return False
+    return then.same_for_account(policy, account.alias, account.kind)
 
 
 class EntryExecution(ExecutionBase):
@@ -179,6 +186,7 @@ class EntryExecution(ExecutionBase):
                 stage=Stage.PRE_SUBMISSION,
                 mode=authority.mode,
                 policy_version=policy_version,
+                policy=policy,
                 now=checked_at,
                 authorization=authz,
                 venue_quote=venue_quote,

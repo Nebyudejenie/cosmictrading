@@ -12,6 +12,7 @@ from typing import Any
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from cosmic.core.errors import ConflictError
 from cosmic.core.money import ZERO
 from cosmic.db.schema_execution import trade_intents
 from cosmic.db.schema_gold import gold_hfm_decisions, gold_sim_accounts, gold_sim_decisions
@@ -415,7 +416,10 @@ async def test_trader(conn: AsyncConnection, now: datetime) -> TestTrader:
     )
     account_stop, limits_due = None, False
     if account is not None and m is not None and trend_test.is_learning(m):
-        account_stop, limits_due = await trend_test.account_stop(conn, account, m.granted_at)
+        try:
+            account_stop, limits_due = await trend_test.account_stop(conn, account, m.granted_at)
+        except ConflictError:  # the risk policy unreadable: the card still shows (Qodo's third)
+            account_stop, limits_due = None, False
     ctl = await controls.get(conn, m.id) if m is not None else None
     b = spec.broker
     if account is None:
@@ -423,7 +427,12 @@ async def test_trader(conn: AsyncConnection, now: datetime) -> TestTrader:
     elif m is None:
         status = (READY, f"Robot A's own {b} demo is open; START Robot A below with your code")
     elif ctl is not None and ctl.status == controls.LOSS_LIMIT:  # S139a, Qodo's review
-        silent = held and (seen is None or now - seen > BRIDGE_FRESH)
+        # the 24-hour exit's own test of its terminal's price (Qodo's third review): it waits
+        # as soon as the exit would, not a minute later
+        silent = bool(held) and (
+            home is None
+            or await sim.price_now(conn, now, bridge=home.prices, symbol=home.symbol) is None
+        )
         status = (
             ATTENTION if silent else STOPPED,
             f"stopped for good: {ctl.status_reason}"

@@ -37,3 +37,25 @@
   - no limit pinned by the button;
   - the card says NEEDS ATTENTION when the stopped run still holds a trade and its terminal is silent (its 24-hour exit needs it).
   - Each has a test that fails on the code before it: `tests/trading/test_robots_on_exness.py` (`..._two_locks`, `test_a_new_learning_run_counts_its_account_s_best_from_its_own_start`, `test_robot_a_s_account_stop_leaves_robot_b_s_approved_entry_to_be_sent`, `test_a_stop_and_the_sending_of_the_same_entry_never_deadlock`) and `tests/unit/test_trading_primitives.py`.
+- **Qodo's third review (PR #3, c358d34):** 8 findings, 3 of them High. All fixed; the eighth was already fixed in the second round.
+  - **One lock order for every writer of an entry and its approval:**
+    - the authority state, shared (the emergency stop holds it alone);
+    - then the entries, in id order;
+    - then their approvals;
+    - then the audit chain.
+
+    A robot's stop (`trend_test.latch`) now withdraws its entries before it records itself. The owner's revocation and the expiry sweep lock the entry before its approval. So the stop never deadlocks with:
+    - a send that writes its audit record;
+    - a revocation;
+    - the expiry sweep;
+    - the emergency stop.
+  - **A risk check reads its policy once:** R08's history window comes from the policy the check judges with (`build_context(policy=)`).
+  - **An approval stays valid only if every policy version since it was given checked its account the same way.** Tightening a rule and putting it back voids it.
+  - **The button refuses a run that changed after the page was read.** It never moves a new run's boundary back to the run before it.
+  - **The card's silent-bridge warning uses the 24-hour exit's own price check.** It shows as soon as the exit would wait.
+  - **An unreadable risk policy leaves the card standing.**
+  - **Tests** (`tests/trading/test_robots_on_exness.py`):
+    - `test_a_robot_s_stop_never_deadlocks_with_whatever_else_holds_its_entry` (send, revoke, expiry, emergency);
+    - `test_an_approval_is_void_once_its_account_s_rules_changed_even_if_put_back`;
+    - additions to `..._two_locks` and `test_a_new_learning_run_counts_its_account_s_best_from_its_own_start`.
+

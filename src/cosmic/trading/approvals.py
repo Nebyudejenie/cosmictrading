@@ -27,6 +27,7 @@ from cosmic.identity.capabilities import Capability
 from cosmic.identity.service import Principal, require
 from cosmic.notify.outbox import notify_owners
 from cosmic.trading.accounts import get_account
+from cosmic.trading.authority import get_state
 from cosmic.trading.modes import account_fields, environment_of
 from cosmic.trading.policy import active_policy
 from cosmic.trading.proposals import get_intent, latest_packet, set_intent_status
@@ -276,6 +277,14 @@ async def revoke(
 ) -> None:
     if not principal.has(Capability.APPROVE_TRADE):
         raise PermissionDeniedError("missing capability APPROVE_TRADE")
+    # The one lock order (S139a, Qodo's third review): the authority state shared, the entry,
+    # then its approval, as a send and a robot's stop take them, so none of them deadlock.
+    await get_state(conn, lock="share")
+    intent_id = await conn.scalar(
+        select(approvals.c.intent_id).where(approvals.c.id == approval_id)
+    )
+    if intent_id is not None:
+        await get_intent(conn, intent_id, lock=True)
     row = (
         await conn.execute(select(approvals).where(approvals.c.id == approval_id).with_for_update())
     ).first()
@@ -307,11 +316,31 @@ async def _account_fields(conn: AsyncConnection, account_id: uuid.UUID) -> dict[
 
 
 async def expire_sweep(conn: AsyncConnection, *, now: datetime) -> dict[str, int]:
-    """Expire stale approvals and intents. Expired approvals never execute."""
+    """Expire stale approvals and intents. Expired approvals never execute.
+
+    Its locks keep the one order (S139a, Qodo's third review): the authority state shared, the
+    entries in id order, then their approvals, as a send and a robot's stop take them."""
+    await get_state(conn, lock="share")
+    stale = select(approvals.c.intent_id).where(
+        approvals.c.status == "ACTIVE", approvals.c.expires_at <= now
+    )
+    held = [
+        r.id
+        for r in await conn.execute(
+            select(trade_intents.c.id)
+            .where(trade_intents.c.id.in_(stale))
+            .order_by(trade_intents.c.id)
+            .with_for_update()
+        )
+    ]
     expired_approvals = list(
         await conn.execute(
             update(approvals)
-            .where(approvals.c.status == "ACTIVE", approvals.c.expires_at <= now)
+            .where(
+                approvals.c.status == "ACTIVE",
+                approvals.c.expires_at <= now,
+                approvals.c.intent_id.in_(held),  # one expiring just now waits for the next sweep
+            )
             .values(status="EXPIRED", status_reason="approval expired before execution")
             .returning(approvals.c.intent_id)
         )
@@ -325,13 +354,20 @@ async def expire_sweep(conn: AsyncConnection, *, now: datetime) -> dict[str, int
             now,
             expected=("APPROVED",),
         )
+    old = (
+        trade_intents.c.status.in_(["PROPOSED", "REQUIRES_REAPPROVAL", "APPROVED"]),
+        trade_intents.c.intent_expires_at <= now,
+    )
+    due = [
+        r.id
+        for r in await conn.execute(
+            select(trade_intents.c.id).where(*old).order_by(trade_intents.c.id).with_for_update()
+        )
+    ]
     expired_intents = list(
         await conn.execute(
             update(trade_intents)
-            .where(
-                trade_intents.c.status.in_(["PROPOSED", "REQUIRES_REAPPROVAL", "APPROVED"]),
-                trade_intents.c.intent_expires_at <= now,
-            )
+            .where(*old, trade_intents.c.id.in_(due))
             .values(status="EXPIRED", status_reason="intent expired", updated_at=now)
             .returning(trade_intents.c.id, trade_intents.c.trade_code, trade_intents.c.account_id)
         )

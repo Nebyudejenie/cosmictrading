@@ -589,6 +589,7 @@ class ProtectionManager(ExecutionBase):
                 stage=Stage.PROTECTIVE,
                 mode=authority.mode,
                 policy_version=policy_version,
+                policy=policy,
                 now=now,
             )
             decision = evaluate(ctx, policy)

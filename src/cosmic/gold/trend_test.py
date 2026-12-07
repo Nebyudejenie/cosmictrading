@@ -307,6 +307,17 @@ async def stop_at_learning_pct(
     from the policy: without its own limits, which its START always sets, it refuses). True
     when the policy changed."""
     version, policy = await active_policy(conn)
+    # The run as it stands once the policy is read (Qodo's third review): a START in between
+    # replaced both, and its run's boundary is never overwritten with the earlier run's.
+    running = await conn.scalar(
+        select(trading_mandates.c.granted_at).where(
+            trading_mandates.c.account_id == account.id,
+            trading_mandates.c.status == "ACTIVE",
+            trading_mandates.c.strategy_key == mandates.GOLD_TREND_BUY,
+        )
+    )
+    if running != since:
+        raise ConflictError("Robot A's run changed after this page was read: reload it")
     current = policy.own_limits_of(account.alias, account.kind)
     if current is None:
         raise ConflictError(
@@ -506,6 +517,19 @@ async def _tell(conn: AsyncConnection, key: str, message: str, now: datetime) ->
     await notify_owners(conn, kind="gold_sim", payload={"text": message}, now=now, dedup_key=key)
 
 
+async def latch(conn: AsyncConnection, m: mandates.Mandate, breach: str, now: datetime) -> None:
+    """A learning run's stop for good: its entries not yet sent withdrawn, then its status
+    (audited, told). In that order, the one a send takes its locks in (the authority state
+    shared, the entry, its approval, then the audit chain), so a stop and a send never
+    deadlock, which would undo the stop with it (Qodo's third review of S139a)."""
+    await controls.withdraw_entries(conn, m, breach, now)
+    ctl = await controls.get(conn, m.id)
+    if ctl is not None and ctl.status != controls.LOSS_LIMIT:
+        await controls.set_status(
+            conn, m.id, controls.LOSS_LIMIT, breach, now=now, actor=controls.ACTOR
+        )
+
+
 async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime) -> str:
     # trend_sim reads this module (its demo check): imported here, once both are loaded.
     from cosmic.gold import trend_sim
@@ -538,12 +562,7 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         unknown = below is None
         breach = breaker(below) if below is not None else None
         if breach is not None:
-            now_ctl = await controls.get(conn, m.id)
-            if now_ctl is not None and now_ctl.status != controls.LOSS_LIMIT:
-                await controls.set_status(
-                    conn, m.id, controls.LOSS_LIMIT, breach, now=now, actor=controls.ACTOR
-                )
-            await controls.withdraw_entries(conn, m, breach, now)
+            await latch(conn, m, breach, now)
     price = await sim.price_now(conn, now, bridge=home.prices, symbol=home.symbol)
     if price is None:
         return ""  # decided at the first fresh price (the daily break, the weekend)

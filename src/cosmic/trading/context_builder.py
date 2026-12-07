@@ -24,7 +24,7 @@ from cosmic.trading.accounts import Account
 from cosmic.trading.brokers.base import VenueQuote
 from cosmic.trading.modes import SIMULATED_ACCOUNT_KINDS, Mode
 from cosmic.trading.orders import TERMINAL, OrderStatus, count_unknown, list_orders
-from cosmic.trading.policy import active_policy
+from cosmic.trading.policy import RiskPolicyParams, active_policy
 from cosmic.trading.risk.context import (
     AccountState,
     AuthorizationState,
@@ -179,7 +179,11 @@ async def account_state(
     *,
     instrument_id: object | None = None,
     side: str | None = None,
+    policy: RiskPolicyParams | None = None,
 ) -> AccountState:
+    """The account now. ``policy``: the risk policy a check judges it by, so R08's history window
+    comes from the very policy its threshold does (S139a, Qodo's third review); without it, the
+    active one."""
     cash = await ledger.book_balance(conn, account.id, "CASH", account.base_currency)
     pos_rows = list(
         await conn.execute(
@@ -229,7 +233,12 @@ async def account_state(
         .join(orders_t, orders_t.c.id == fills.c.order_id)
         .where(orders_t.c.account_id == account.id, fills.c.filled_at >= day_start)
     )
-    hwm, streak = await loss_history(conn, account.id, since=await drawdown_from(conn, account))
+    since = (
+        policy.drawdown_from(account.alias, account.kind)
+        if policy is not None
+        else await drawdown_from(conn, account)
+    )
+    hwm, streak = await loss_history(conn, account.id, since=since)
     high_water = None if equity is None else max(hwm if hwm is not None else equity, equity)
     pending = 0
     if instrument_id is not None and side is not None:
@@ -360,6 +369,7 @@ async def build_context(
     stage: Stage,
     mode: Mode,
     policy_version: int,
+    policy: RiskPolicyParams,
     now: datetime,
     authorization: AuthorizationState | None = None,
     venue_quote: VenueQuote | None = None,
@@ -380,7 +390,9 @@ async def build_context(
         stage=stage,
         mode=mode,
         request=request,
-        account=await account_state(conn, account, now, instrument_id=inst.id, side=request.side),
+        account=await account_state(
+            conn, account, now, instrument_id=inst.id, side=request.side, policy=policy
+        ),
         instrument=instrument_state(inst),
         market=market,
         policy_version=policy_version,

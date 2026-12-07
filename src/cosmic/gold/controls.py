@@ -42,6 +42,7 @@ from cosmic.db.schema_execution import (
 from cosmic.db.schema_gold import robot_controls
 from cosmic.notify.outbox import notify_owners
 from cosmic.trading import mandates
+from cosmic.trading.authority import get_state
 
 RUNNING, PAUSED = "RUNNING", "PAUSED"
 TARGET_REACHED, LOSS_LIMIT = "TARGET_REACHED", "LOSS_LIMIT"
@@ -394,9 +395,12 @@ async def withdraw_entries(
     proposal blocked); an entry already on its way finishes as HFM answers (immediate or
     cancel), and its position is then closed like the others.
 
-    Its proposals are locked first, in one order, then their approvals: the order the sending
-    of an entry takes them in (S139a, Qodo's review), so a stop and a send of the same entry
-    never deadlock (which would undo the stop with it); one already sent is left to finish."""
+    The locks follow the one order every writer of an entry and its approval keeps (S139a,
+    Qodo's second and third reviews): the authority state shared (the emergency stop holds it
+    alone), then the proposals in id order, then their approvals; the order a send takes them
+    in. So a stop never deadlocks with a send, a revocation, an expiry or the emergency stop
+    (which would undo the stop with it); one already sent is left to finish."""
+    await get_state(conn, lock="share")
     ids = [
         r.id
         for r in await conn.execute(
