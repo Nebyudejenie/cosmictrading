@@ -92,6 +92,7 @@ ACCOUNT_LIMITS_ADDED_LATER = (
     "max_position_notional",
     "max_gross_exposure",
     "margin_leverage",
+    "drawdown_from",  # S139a
 )
 
 
@@ -116,6 +117,10 @@ class AccountLimits(BaseModel):
     max_position_notional: Decimal | None = Field(default=None, gt=0, le=MAX_ACCOUNT_NOTIONAL)
     max_gross_exposure: Decimal | None = Field(default=None, gt=0, le=MAX_ACCOUNT_NOTIONAL)
     margin_leverage: Decimal | None = Field(default=None, gt=1, le=MAX_ACCOUNT_MARGIN_LEVERAGE)
+    # S139a (Qodo's review): R08 counts this account's best from then, when later than its
+    # money's last restart: Robot A's learning run, from its START (its run's own stop counts
+    # from there too), so an earlier run's best never stops a new one. Unset: from the restart.
+    drawdown_from: datetime | None = None
 
 
 class RiskPolicyParams(BaseModel):
@@ -255,6 +260,28 @@ class RiskPolicyParams(BaseModel):
                 for m in self.margin_venues
             )
         return self.model_copy(update=update)
+
+    def own_limits_of(self, alias: str, account_kind: str) -> AccountLimits | None:
+        """The account's own limits that apply to it (a demo account listed), or None."""
+        if account_kind not in ACCOUNT_LIMIT_KINDS:
+            return None
+        return next((x for x in self.account_limits if x.account == alias), None)
+
+    def drawdown_from(self, alias: str, account_kind: str) -> datetime | None:
+        """From when R08 counts this account's best (S139a), when its own limits say."""
+        own = self.own_limits_of(alias, account_kind)
+        return None if own is None else own.drawdown_from
+
+    def same_for_account(self, other: RiskPolicyParams, alias: str, account_kind: str) -> bool:
+        """Whether ``other`` checks this account exactly as this policy does: every rule that
+        applies to it, its own limits included, the same; only another account's own limits may
+        differ (Qodo's S139a review: Robot A's own stop never voids Robot B's approval)."""
+
+        def applied(p: RiskPolicyParams) -> tuple[RiskPolicyParams, AccountLimits | None]:
+            own = p.own_limits_of(alias, account_kind)
+            return p.for_account(alias, account_kind).model_copy(update={"account_limits": ()}), own
+
+        return applied(self) == applied(other)
 
     def fee_bps_for(self, venue: str) -> Decimal:
         """The fee assumption for one venue: its own entry, else the general assumption."""
@@ -506,6 +533,21 @@ async def active_policy(conn: AsyncConnection) -> tuple[int, RiskPolicyParams]:
     return int(row.version), params
 
 
+async def policy_at(conn: AsyncConnection, version: int) -> RiskPolicyParams | None:
+    """A stored version of the policy, checked as the active one is; None when it is missing,
+    invalid or fails its integrity check (its caller then fails closed)."""
+    row = (
+        await conn.execute(select(risk_policies).where(risk_policies.c.version == version))
+    ).first()
+    if row is None:
+        return None
+    try:
+        params = RiskPolicyParams.model_validate(row.params)
+    except ValueError:
+        return None
+    return params if policy_hash(params) == row.params_hash else None
+
+
 async def ensure_default_policy(conn: AsyncConnection, now: datetime) -> int:
     """Create version 1 if no policy exists. Returns the active version."""
     existing = (
@@ -625,7 +667,9 @@ async def change_policy(
 ) -> int:
     """Separate authenticated workflow (TRD-11): capability, fresh MFA, reason.
 
-    Non-retroactive: approvals bind the policy version, so a change invalidates them.
+    Non-retroactive: approvals bind the policy version, so a change invalidates them; since
+    S139a only for the accounts whose own rules it changed (``same_for_account``: another
+    account's own limits alone leave an approval valid, its checks run again at sending).
     ``expected_version``: the version the change was worked out from; refused if another
     change came first (a second tab, a double click).
     """

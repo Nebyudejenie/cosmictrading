@@ -3701,5 +3701,11 @@ The owner asked to trade their real account from the dashboard now. That stays l
   - the button changes only the stop, and only down;
   - the card says "stopped for good";
   - the confirmation shows only for a learning run.
-  - Kept, as P3 (ADR-052): lock 2 counts from the money's last restart; the button's new policy version.
-- **Unchanged:** sizes, signals, exits, Robot B, the 100 USD run, every real account.
+- **Qodo's second review (PR #3, 2026-12-07):** 6 findings, two of them P1. All fixed, each with a test that fails on the code before it:
+  - **P1, the stop latched first.** It is judged on each new candle before a fresh price, the venue's status or its price step are needed. Those only build an order. Test: with the venue's status too old for an order, the run is still stopped, and it stays stopped once its equity is back above the line.
+  - **P1, no deadlock.** `controls.withdraw_entries` locks the robot's entries first, in one order, then their approvals, as the sending of an entry does. Test: two PostgreSQL transactions, the sending holding the entry; the old order deadlocked.
+  - **Lock 2 from the run's START.** `AccountLimits.drawdown_from` (hashed only when set); `context_builder.drawdown_from`. A new run on the same money is not stopped by an older best; a 30 % fall after its own START is. The button sets it to the running run's START.
+  - **An approval binds its own account's rules.** `RiskPolicyParams.same_for_account`, `policy_at`, `execution/entry._same_rules`. Robot A's button no longer voids an entry of Robot B approved and not yet sent. A change to the policy's own rules still voids it (AT05).
+  - **No limit pinned.** Without its account's own limits the button refuses. It never copies the policy's open risk into them.
+  - **The card.** NEEDS ATTENTION when the stopped run still holds a trade and terminal 2 is silent.
+- **Unchanged:** sizes, signals, exits, Robot B's own limits, the 100 USD run, every real account.

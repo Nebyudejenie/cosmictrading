@@ -50,7 +50,7 @@ from cosmic.trading.modes import (
     mode_permits,
 )
 from cosmic.trading.orders import TERMINAL, OrderRow, Source
-from cosmic.trading.policy import active_policy
+from cosmic.trading.policy import RiskPolicyParams, active_policy, policy_at
 from cosmic.trading.proposals import (
     ManagementPlan,
     entry_available,
@@ -67,6 +67,25 @@ from cosmic.trading.risk.engine import evaluate
 def _stop_limit(plan: Any) -> Decimal | None:
     stop = ManagementPlan.model_validate(plan).stop_loss
     return stop.limit_price if stop is not None else None
+
+
+async def _same_rules(
+    conn: AsyncConnection,
+    approval: Any,
+    version: int,
+    policy: RiskPolicyParams,
+    account: Account,
+) -> bool:
+    """Whether the approval was given under the rules that check its account now: the same
+    policy version, or one that checks this account exactly as now (S139a, Qodo's review: a
+    change to another account's own limits alone leaves it valid). A version that cannot be
+    read back, or fails its integrity check, never matches (fail closed)."""
+    if approval is None:
+        return False
+    if approval.policy_version == version:
+        return True
+    then = await policy_at(conn, int(approval.policy_version))
+    return then is not None and then.same_for_account(policy, account.alias, account.kind)
 
 
 class EntryExecution(ExecutionBase):
@@ -146,8 +165,9 @@ class EntryExecution(ExecutionBase):
                 packet_hash_matches=approval is not None
                 and approval.packet_id == packet.id
                 and approval.packet_hash == packet.packet_hash,
-                policy_version_matches=approval is not None
-                and approval.policy_version == policy_version,
+                policy_version_matches=await _same_rules(
+                    conn, approval, policy_version, policy, account
+                ),
                 operator_can_approve=approval is not None
                 and await self._operator_can_approve(conn, approval.operator_user_id),
             )

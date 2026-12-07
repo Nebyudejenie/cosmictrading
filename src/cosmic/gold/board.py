@@ -415,8 +415,7 @@ async def test_trader(conn: AsyncConnection, now: datetime) -> TestTrader:
     )
     account_stop, limits_due = None, False
     if account is not None and m is not None and trend_test.is_learning(m):
-        account_stop = await trend_test.account_stop(conn, account)
-        limits_due = account_stop > trend_test.LEARNING_TOTAL_PCT
+        account_stop, limits_due = await trend_test.account_stop(conn, account, m.granted_at)
     ctl = await controls.get(conn, m.id) if m is not None else None
     b = spec.broker
     if account is None:
@@ -424,10 +423,16 @@ async def test_trader(conn: AsyncConnection, now: datetime) -> TestTrader:
     elif m is None:
         status = (READY, f"Robot A's own {b} demo is open; START Robot A below with your code")
     elif ctl is not None and ctl.status == controls.LOSS_LIMIT:  # S139a, Qodo's review
+        silent = held and (seen is None or now - seen > BRIDGE_FRESH)
         status = (
-            STOPPED,
+            ATTENTION if silent else STOPPED,
             f"stopped for good: {ctl.status_reason}"
-            + (f" ({held} trade open, its stop-loss and target held by {b})" if held else ""),
+            + (f" ({held} trade open, its stop-loss and target held by {b})" if held else "")
+            + (
+                f"; {spec.terminal}'s bridge is not reporting: its 24-hour exit waits for it"
+                if silent
+                else ""
+            ),
         )
     elif seen is None or now - seen > BRIDGE_FRESH:
         status = (

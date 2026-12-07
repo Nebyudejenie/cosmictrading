@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
@@ -8,7 +9,7 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from cosmic.core.errors import ValidationFailedError
-from cosmic.core.jsonutil import canonical_hash
+from cosmic.core.jsonutil import canonical_hash, to_jsonable
 from cosmic.trading import ledger
 from cosmic.trading.modes import (
     DESCRIPTIONS,
@@ -386,6 +387,58 @@ def test_an_accounts_own_limits_stored_before_its_size_limits_keep_their_hash() 
     for change in ({"max_order_notional": D(25000)}, {"margin_leverage": D(500)}):
         row = p.account_limits[0].model_copy(update=change)
         assert policy_hash(p.model_copy(update={"account_limits": (row,)})) != policy_hash(p)
+
+
+def test_an_accounts_best_counted_from_its_start_keeps_the_hashes_stored_before() -> None:
+    """S139a (Qodo's review): from when R08 counts a demo's best is hashed only when set, so
+    production's stored versions still pass active_policy's integrity check; once set, it is
+    hashed, and it reads back from storage with the same hash."""
+    stored = {"account": "exness-demo-2", "max_drawdown_pct": "60", "max_open_risk_pct": "75"}
+    p = RiskPolicyParams.model_validate({**DEFAULT_POLICY.model_dump(), "account_limits": [stored]})
+    assert p.account_limits[0].drawdown_from is None
+    assert p.drawdown_from("exness-demo-2", "SANDBOX") is None
+    since = datetime(2026, 12, 6, 14, 51, 7, 123456, tzinfo=UTC)
+    row = p.account_limits[0].model_copy(update={"drawdown_from": since})
+    q = p.model_copy(update={"account_limits": (row,)})
+    assert policy_hash(q) != policy_hash(p)
+    back = RiskPolicyParams.model_validate(to_jsonable(q.model_dump(mode="python")))
+    assert back == q and policy_hash(back) == policy_hash(q)
+    assert back.drawdown_from("exness-demo-2", "SANDBOX") == since
+    for alias, kind in (("exness-demo-1", "SANDBOX"), ("exness-demo-2", "LIVE")):
+        assert back.drawdown_from(alias, kind) is None  # its own account alone, a demo alone
+
+
+def test_an_approval_stays_valid_when_only_another_accounts_own_limits_change() -> None:
+    """S139a (Qodo's review): an approval binds the rules that check its own account. Robot A's
+    own stop leaves Robot B's rules as they were; its own limits, or the policy's, do not; an
+    account that is not a demo is never checked by a demo's own limits."""
+    a = AccountLimits(account="exness-demo-2", max_drawdown_pct=D(60), max_open_risk_pct=D(75))
+    b = AccountLimits(account="exness-demo-1", max_drawdown_pct=D(60), max_open_risk_pct=D(20))
+    p = DEFAULT_POLICY.model_copy(update={"account_limits": (b, a)})
+    since = datetime(2026, 12, 6, 14, 51, tzinfo=UTC)
+    a_stopped = p.model_copy(
+        update={
+            "account_limits": (
+                b,
+                a.model_copy(update={"max_drawdown_pct": D(30), "drawdown_from": since}),
+            )
+        }
+    )
+    assert p.same_for_account(p, "exness-demo-1", "SANDBOX")
+    assert a_stopped.same_for_account(p, "exness-demo-1", "SANDBOX")  # Robot B: unchanged
+    assert not a_stopped.same_for_account(p, "exness-demo-2", "SANDBOX")  # Robot A: changed
+    only_since = p.model_copy(
+        update={"account_limits": (b, a.model_copy(update={"drawdown_from": since}))}
+    )
+    assert not only_since.same_for_account(p, "exness-demo-2", "SANDBOX")  # its R08's start
+    b_tighter = p.model_copy(
+        update={"account_limits": (b.model_copy(update={"max_open_risk_pct": D(10)}), a)}
+    )
+    assert not b_tighter.same_for_account(p, "exness-demo-1", "SANDBOX")
+    globally = p.model_copy(update={"max_order_notional": D(400)})
+    for alias, kind in (("exness-demo-1", "SANDBOX"), ("live-1", "LIVE")):
+        assert not globally.same_for_account(p, alias, kind)
+    assert a_stopped.same_for_account(p, "exness-demo-2", "LIVE")  # a demo's limits only
 
 
 def test_a_demo_accounts_own_sizes_and_leverage_apply_to_it_alone() -> None:

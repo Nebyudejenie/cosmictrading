@@ -392,16 +392,23 @@ async def withdraw_entries(
 ) -> int:
     """This robot's entries not yet sent to HFM are withdrawn (their approval revoked, the
     proposal blocked); an entry already on its way finishes as HFM answers (immediate or
-    cancel), and its position is then closed like the others."""
+    cancel), and its position is then closed like the others.
+
+    Its proposals are locked first, in one order, then their approvals: the order the sending
+    of an entry takes them in (S139a, Qodo's review), so a stop and a send of the same entry
+    never deadlock (which would undo the stop with it); one already sent is left to finish."""
     ids = [
         r.id
         for r in await conn.execute(
-            select(trade_intents.c.id).where(
+            select(trade_intents.c.id)
+            .where(
                 trade_intents.c.account_id == m.account_id,
                 trade_intents.c.effect.in_(["OPEN", "INCREASE"]),
                 trade_intents.c.status.in_(WAITING),
                 trade_intents.c.details["mandate_id"].astext == str(m.id),
             )
+            .order_by(trade_intents.c.id)
+            .with_for_update()
         )
     ]
     if not ids:

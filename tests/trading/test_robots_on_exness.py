@@ -26,17 +26,17 @@ from typing import Any
 
 import pytest
 from bridge.cosmic_mt5_bridge import Bridge, Config, Journal, _fingerprint
-from sqlalchemy import select
+from sqlalchemy import select, text, update
 
 from cosmic.core.config import Settings
 from cosmic.core.ids import uuid7
 from cosmic.db.engine import Database
 from cosmic.db.schema import incidents, notifications
-from cosmic.db.schema_execution import orders, trade_intents, trading_mandates
+from cosmic.db.schema_execution import approvals, orders, trade_intents, trading_mandates
 from cosmic.db.schema_gold import gold_hfm_decisions, robot_starts
 from cosmic.db.schema_market import bars, instruments, sources
 from cosmic.db.schema_trading import accounts, bridge_state, equity_snapshots
-from cosmic.gold import controls, hfm_demo, learning, robot_setup, sim, trend_test
+from cosmic.gold import board, controls, hfm_demo, learning, robot_setup, sim, trend_test
 from cosmic.market import hfm_candles
 from cosmic.notify.telegram import robots as telegram_robots
 from cosmic.trading import mandates, venue_balance
@@ -55,7 +55,7 @@ from cosmic.trading.brokers.mt5_bridge import (
     market_bridge,
     symbols_of,
 )
-from cosmic.trading.context_builder import account_state, critical_categories
+from cosmic.trading.context_builder import account_state, critical_categories, money_restarted_at
 from cosmic.trading.policy import active_policy, change_policy
 from cosmic.trading.risk.checks import Status, loss_limits
 from cosmic.trading.services import TradingServices
@@ -759,6 +759,7 @@ async def test_robot_a_s_learning_run_stops_for_good_30_percent_below_its_best_t
             account = await get_account(conn, account_id=m.account_id)
             _, policy = await active_policy(conn)
         assert policy.for_account(spec.alias, "SANDBOX").max_drawdown_pct == 30
+        assert policy.drawdown_from(spec.alias, "SANDBOX") == m.granted_at  # its best from START
         assert (m.capital, m.total_limit) == (D(10_000), D(3_000))
         assert (await h.env.svc.reconciler.reconcile(account.id, trigger="test")).passed
         # Production since its START of 2026-12-06 (before S139a): its account's stop at 60 %;
@@ -790,6 +791,28 @@ async def test_robot_a_s_learning_run_stops_for_good_30_percent_below_its_best_t
         r08 = loss_limits(state, policy.for_account(spec.alias, "SANDBOX"))
         assert r08.status == Status.PASS  # at 60 % the policy alone lets it trade
         robot_b = _limits(policy, robot_setup.ROBOT_B.alias)
+
+        # Qodo's second review: the stop is latched on a new candle even while the venue's status
+        # is too old for an order (that check only builds one); nothing is decided then
+        can_see = trend_test.daily._checks_can_see
+
+        async def stale(*_args: object) -> bool:
+            return False
+
+        monkeypatch.setattr(trend_test.daily, "_checks_can_see", stale)
+        await w.candles("1h", RISING_HOURS, 3.0)
+        await w.candles("15m", TURN_UP, 3.0)
+        await _later(h, emus, 1)
+        ctl = None
+        for _ in range(50):
+            assert await trend_test.decide(db, h.env.clock.now()) == []
+            async with db.connect() as conn:
+                ctl = await controls.get(conn, m.id)
+            if ctl is not None and ctl.status == controls.LOSS_LIMIT:
+                break
+            await asyncio.sleep(0.05)
+        assert ctl is not None and ctl.status == controls.LOSS_LIMIT
+        monkeypatch.setattr(trend_test.daily, "_checks_can_see", can_see)
 
         # Lock 1 alone: its own step stops it for good, and tells the owner
         assert await _decided(h, w, emus) == [f"{m.id}:WAIT"]
@@ -825,6 +848,26 @@ async def test_robot_a_s_learning_run_stops_for_good_30_percent_below_its_best_t
         # the next candle: still stopped, it does not start again by itself
         await _later(h, emus, 15 * 60)
         assert await _decided(h, w, emus) == [f"{m.id}:WAIT"]
+        # nor once its equity is back above the line (Qodo's second review)
+        monkeypatch.setattr(trend_test, "breaker", lambda _b: None)
+        await _later(h, emus, 15 * 60)
+        assert await _decided(h, w, emus) == [f"{m.id}:WAIT"]
+        async with db.connect() as conn:
+            (why,) = (
+                await conn.execute(
+                    select(gold_hfm_decisions.c.reasons)
+                    .where(gold_hfm_decisions.c.mandate_id == m.id)
+                    .order_by(gold_hfm_decisions.c.bar.desc())
+                    .limit(1)
+                )
+            ).one()
+            sent = await conn.scalar(
+                select(trade_intents.c.id).where(
+                    trade_intents.c.details["mandate_id"].astext == str(m.id)
+                )
+            )
+        assert why[-1].startswith("WAIT — loss limit: its demo's equity 10,000.00 is 31.03 %")
+        assert sent is None
 
         # The page shows it stopped, and offers the second lock, with the owner's code
         async with client_for(app) as c:
@@ -845,9 +888,25 @@ async def test_robot_a_s_learning_run_stops_for_good_30_percent_below_its_best_t
             state = await account_state(conn, account, h.env.clock.now())
         mine = policy.for_account(spec.alias, "SANDBOX")
         assert (mine.max_drawdown_pct, mine.max_order_notional) == (30, 50_000)  # only the stop
+        assert policy.drawdown_from(spec.alias, "SANDBOX") == m.granted_at  # from its START
         assert _limits(policy, robot_setup.ROBOT_B.alias) == robot_b  # untouched
         r08 = loss_limits(state, policy.for_account(spec.alias, "SANDBOX"))
         assert r08.status == Status.FAIL and "drawdown 31.03% reached limit 30" in r08.message
+
+        # Stopped with a trade still open while terminal 2 is silent: the card says both, as its
+        # 24-hour exit needs the terminal (Qodo's second review)
+        async def one_held(*_args: object) -> list[tuple[str, D]]:
+            return [("an entry", D(1))]
+
+        monkeypatch.setattr(board.hfm_demo, "_held_entries", one_held)
+        monkeypatch.setattr(board, "BRIDGE_FRESH", timedelta(seconds=-1))
+        async with db.connect() as conn:
+            tt = await board.test_trader(conn, h.env.clock.now())
+        assert tt.status[0] == board.ATTENTION
+        assert tt.status[1].startswith("stopped for good: its demo's equity 10,000.00")
+        assert "1 trade open, its stop-loss and target held by Exness" in tt.status[1]
+        assert "bridge is not reporting: its 24-hour exit waits for it" in tt.status[1]
+        monkeypatch.undo()  # its terminal and its holdings as they are
 
         # Lock 2 alone: without its own step's stop, the risk policy refuses the trade
         monkeypatch.setattr(trend_test, "breaker", lambda _b: None)
@@ -881,6 +940,218 @@ def test_a_learning_run_s_own_stop_is_30_percent_below_its_best() -> None:
     own = trend_test.account_limits("exness-demo-2", learning=True)
     assert own.max_drawdown_pct == trend_test.LEARNING_TOTAL_PCT == 30
     assert trend_test.account_limits("exness-demo-2").max_drawdown_pct == 60  # its 100 USD run
+
+
+async def _snapshot(h: Hfm, account_id: uuid.UUID, equity: D) -> None:
+    """An equity snapshot of the account now (its best, as R08 reads it)."""
+    async with h.env.db.transaction() as conn:
+        await conn.execute(
+            equity_snapshots.insert().values(
+                id=uuid7(),
+                account_id=account_id,
+                taken_at=h.env.clock.now(),
+                equity=equity,
+                cash=equity,
+                positions_value=D(0),
+                price_label="DELAYED",
+                is_simulated=False,
+            )
+        )
+
+
+async def test_a_new_learning_run_counts_its_account_s_best_from_its_own_start(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """S139a, Qodo's second review: its demo account's own stop (the second lock) counts its best
+    from the run's START, as the run's own stop does. A new learning run on the same 10,000 (no
+    money accepted or moved) is never stopped by the best of the run before it; a 30 % fall from
+    a best after its own START is. The button never pins a limit the account takes from the
+    policy: without its own limits it refuses."""
+    h, emus, adapters, _w = await _exness_world(settings, db)
+    t2 = emus[BRIDGE_EXNESS_2]
+    spec = robot_setup.ROBOT_A
+    app = create_app(settings, db=db, clock=h.env.clock)
+    async with _terminals(h, emus, tmp_path):
+        old = await _start(h, spec, adapters[BRIDGE_EXNESS_2], settings)
+        t2.balance = D(10_000)  # the owner's "Set balance" in their Exness Personal Area
+        await _reported(t2)
+        assert not (await h.env.svc.reconciler.reconcile(old.account_id, trigger="test")).passed
+        async with client_for(app) as c:
+            await full_login(c, h.env.owner, h.env.clock)
+            page = (await c.get("/gold/sim")).text
+            r = await c.post("/gold/test/start", data={"csrf_token": csrf_from(page)})
+            assert r.status_code == 303
+        async with db.connect() as conn:
+            (first,) = await robot_setup.running(conn, h.env.clock.now(), spec)
+            account = await get_account(conn, account_id=first.account_id)
+            restarted = await money_restarted_at(conn, account.id)
+        assert (await h.env.svc.reconciler.reconcile(account.id, trigger="test")).passed
+        # its first run's best, 14,500; back at 10,000: 31.03 % below it, refused
+        await _later(h, emus, 120)
+        await _snapshot(h, account.id, D(14_500))
+        await _later(h, emus, 60)
+        async with db.connect() as conn:
+            state = await account_state(conn, account, h.env.clock.now())
+            version, policy = await active_policy(conn)
+        r08 = loss_limits(state, policy.for_account(spec.alias, "SANDBOX"))
+        assert r08.status == Status.FAIL and "drawdown 31.03% reached limit 30" in r08.message
+
+        # Qodo's P2: without its own limits (its START always sets them) the button refuses
+        params = policy.model_dump()
+        params["account_limits"] = [
+            x.model_dump() for x in policy.account_limits if x.account != spec.alias
+        ]
+        async with db.transaction() as conn:
+            version = await change_policy(
+                conn,
+                principal=principal_for(h.env.owner, h.env.clock),
+                new_params=params,
+                reason="Robot A's demo without its own limits (test)",
+                now=h.env.clock.now(),
+                settings=settings,
+                expected_version=version,
+            )
+        async with client_for(app) as c:
+            await full_login(c, h.env.owner, h.env.clock)
+            page = (await c.get("/gold/sim")).text
+            r = await c.post("/gold/test/account-stop", data={"csrf_token": csrf_from(page)})
+        assert r.status_code == 409
+        async with db.connect() as conn:
+            assert (await active_policy(conn))[0] == version  # nothing pinned
+
+        # The owner STARTs a new learning run on the same 10,000: nothing to accept or move
+        await _later(h, emus, 60)
+        async with client_for(app) as c:
+            await full_login(c, h.env.owner, h.env.clock)
+            page = (await c.get("/gold/sim")).text
+            r = await c.post("/gold/test/start", data={"csrf_token": csrf_from(page)})
+            assert r.status_code == 303
+        async with db.connect() as conn:
+            (second,) = await robot_setup.running(conn, h.env.clock.now(), spec)
+            again = await money_restarted_at(conn, account.id)
+            state = await account_state(conn, account, h.env.clock.now())
+            _, policy = await active_policy(conn)
+        assert second.id != first.id and second.capital == D(10_000)
+        assert again == restarted  # no money accepted or moved: its money did not restart
+        assert policy.drawdown_from(spec.alias, "SANDBOX") == second.granted_at
+        assert state.high_water_mark == D(10_000)  # the first run's 14,500 is not its best
+        r08 = loss_limits(state, policy.for_account(spec.alias, "SANDBOX"))
+        assert r08.status == Status.PASS  # its first entry may go
+
+        # a 30 % fall from a best after its own START is refused
+        await _later(h, emus, 120)
+        await _snapshot(h, account.id, D(14_500))
+        await _later(h, emus, 60)
+        async with db.connect() as conn:
+            state = await account_state(conn, account, h.env.clock.now())
+        r08 = loss_limits(state, policy.for_account(spec.alias, "SANDBOX"))
+        assert r08.status == Status.FAIL and "drawdown 31.03% reached limit 30" in r08.message
+
+
+async def test_robot_a_s_account_stop_leaves_robot_b_s_approved_entry_to_be_sent(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """S139a, Qodo's review: an approval binds the rules that check its own account. Robot B's
+    entry, approved and not yet sent when the owner sets Robot A's account stop, is still sent:
+    Robot B's rules did not change (a change to the policy's own rules still voids it,
+    tests/trading/test_acceptance.py's AT05)."""
+    h, emus, adapters, w = await _exness_world(settings, db)
+    t1, t2 = emus[BRIDGE_EXNESS_1], emus[BRIDGE_EXNESS_2]
+    async with _terminals(h, emus, tmp_path):
+        m = await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
+        await _setup(w)
+        await _later(h, emus, 1)
+        assert await hfm_demo.decide(db, h.env.clock.now()) == [f"{m.id}:PROPOSED"]
+        async with db.connect() as conn:
+            before, _ = await active_policy(conn)
+        await _account_stop(h, settings, robot_setup.ROBOT_A.alias, D(30))  # Robot A's alone
+        async with db.connect() as conn:
+            after, _ = await active_policy(conn)
+        assert after == before + 1
+        for _ in range(4):
+            await h.env.svc.execution.run_cycle()
+        (pos,) = t1.positions.values()  # sent as approved
+        assert pos.sl is not None and pos.tp is not None and not t2.positions
+
+
+async def test_a_stop_and_the_sending_of_the_same_entry_never_deadlock(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """S139a, Qodo's second review: a stop withdraws a robot's entries in the order the sending
+    of an entry locks them, the entry and then its approval, so the two never deadlock (which
+    would undo the stop). Here the sending holds the entry; the stop waits for it; the sending
+    then takes the approval and sends; the stop finds it sent and leaves it to finish."""
+    h, emus, adapters, w = await _exness_world(settings, db)
+    async with _terminals(h, emus, tmp_path):
+        m = await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
+        await _setup(w)
+        await _later(h, emus, 1)
+        assert await hfm_demo.decide(db, h.env.clock.now()) == [f"{m.id}:PROPOSED"]
+        async with db.connect() as conn:
+            intent_id = await conn.scalar(
+                select(trade_intents.c.id).where(
+                    trade_intents.c.details["mandate_id"].astext == str(m.id),
+                    trade_intents.c.status == "APPROVED",
+                )
+            )
+        assert intent_id is not None
+        stop_pid: list[int] = []
+
+        async def stop() -> int:
+            async with db.transaction() as conn:
+                stop_pid.append(int(await conn.scalar(text("SELECT pg_backend_pid()"))))
+                await conn.execute(text("SET LOCAL lock_timeout = '10s'"))
+                return await controls.withdraw_entries(conn, m, "a stop", h.env.clock.now())
+
+        async with db.transaction() as sending:
+            await sending.execute(text("SET LOCAL lock_timeout = '10s'"))
+            await sending.execute(
+                select(trade_intents.c.id).where(trade_intents.c.id == intent_id).with_for_update()
+            )
+            task = asyncio.create_task(stop())
+            waits = 0
+            for _ in range(200):  # until the stop waits for the entry's lock
+                if stop_pid:
+                    waits = int(
+                        await sending.scalar(
+                            text(
+                                "SELECT count(*) FROM pg_stat_activity "
+                                "WHERE pid = :p AND wait_event_type = 'Lock'"
+                            ),
+                            {"p": stop_pid[0]},
+                        )
+                    )
+                    if waits:
+                        break
+                await asyncio.sleep(0.05)
+            assert waits == 1
+            await sending.execute(
+                select(approvals.c.id).where(approvals.c.intent_id == intent_id).with_for_update()
+            )
+            await sending.execute(
+                update(approvals)
+                .where(approvals.c.intent_id == intent_id, approvals.c.status == "ACTIVE")
+                .values(status="CONSUMED", consumed_at=h.env.clock.now())
+            )
+            await sending.execute(
+                update(trade_intents)
+                .where(trade_intents.c.id == intent_id)
+                .values(status="EXECUTING", updated_at=h.env.clock.now())
+            )
+        assert await asyncio.wait_for(task, 30) == 0  # sent: left to finish
+        async with db.connect() as conn:
+            (status,) = (
+                await conn.execute(
+                    select(trade_intents.c.status).where(trade_intents.c.id == intent_id)
+                )
+            ).one()
+            states = {
+                r.status
+                for r in await conn.execute(
+                    select(approvals.c.status).where(approvals.c.intent_id == intent_id)
+                )
+            }
+        assert status == "EXECUTING" and states == {"CONSUMED"}
 
 
 async def _hfm_run_of_robot_b(h: Hfm, tmp_path: Path, settings: Settings) -> uuid.UUID:

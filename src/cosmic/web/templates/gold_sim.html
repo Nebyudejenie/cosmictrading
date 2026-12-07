@@ -253,7 +253,7 @@
   <form method="post" action="/gold/test/account-stop" class="stack" aria-labelledby="test-stop-h">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <h3 id="test-stop-h">The second lock: its account's own stop at {{ tt.stop_pct|plain }} % below its best</h3>
-    <p class="muted">Robot A's learning run stops itself for good {{ tt.stop_pct|plain }} % below its best since START. Its demo account's own stop in the risk policy is still {{ tt.account_stop|plain }} %, from before. With your code it becomes {{ tt.stop_pct|plain }} % too, so either lock alone stops new trades there. Only that demo account's limits change; Robot B's never.</p>
+    <p class="muted">Robot A's learning run stops itself for good {{ tt.stop_pct|plain }} % below its best since START. Its demo account's own stop in the risk policy is {{ tt.account_stop|plain }} % below its best, counted from before this run. With your code it becomes {{ tt.stop_pct|plain }} % below its best since START too, so either lock alone stops new trades there. Only that demo account's limits change; Robot B's never.</p>
     {{ code_field(mfa_fresh, "code-test-stop") }}
     <button type="submit">Set Robot A's account stop at {{ tt.stop_pct|plain }} % below its best</button>
   </form>

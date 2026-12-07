@@ -9,23 +9,31 @@
 ## Decision
 
 1. **Lock 1, its own decision step (`gold/trend_test`).**
-   - Every 15-minute decision of a learning run measures how far its demo is below its best since START (`below_best`). It uses R08's own measure: the account's equity at the mark now, against its highest equity snapshot since START (and since its money last restarted). The best is never below the money it started with.
+   - Every 15-minute decision of a learning run measures how far its demo is below its best since START (`below_best`). It does so first, before a fresh price, the venue's status or its price step are needed (those only build an order): a stop is latched whenever its equity is known. It uses R08's own measure: the account's equity at the mark now, against its highest equity snapshot since START (and since its money last restarted). The best is never below the money it started with.
    - At 30 % or more (`breaker`), the run stops for good:
      - its status becomes `LOSS_LIMIT`, audited, and the owner is told on Telegram and the portal; the gold page's card says "stopped for good" and why;
-     - its entries not yet sent are withdrawn;
+     - its entries not yet sent are withdrawn. The withdrawal locks them in the order the sending of an entry does (the entry, then its approval), so a stop and a send of the same entry never deadlock and undo the stop;
      - it opens nothing more and does not start again by itself;
      - an open trade keeps the stop-loss and target its broker holds. Its 24-hour exit still runs: the stop is judged first on every decision, the exit's too.
    - An unknown equity (what it holds has no price) opens nothing: fail closed.
 2. **Lock 2, its demo account's own stop in the risk policy (`own_limits`).**
-   - A learning run's account limits carry `max_drawdown_pct = 30` (60 for its 100 USD run). A new START sets it with the owner's code.
-   - A run started before S139a keeps 60 % until the owner sets it. The gold page shows the button "Set Robot A's account stop at 30 % below its best" (`POST /gold/test/account-stop`, the owner's code, `stop_at_learning_pct`). Only that value changes, and only down: every other limit of that account stays as it is. Robot B's limits never change.
-3. **Each lock is enough alone.** `tests/trading/test_robots_on_exness.py::test_robot_a_s_learning_run_stops_for_good_30_percent_below_its_best_two_locks` shows each one stopping a trade with the other out of the way. The run gains to 14,500 and falls back to its starting 10,000 (31.03 % below its best, nothing of its money lost).
+   - A learning run's account limits carry `max_drawdown_pct = 30` (60 for its 100 USD run) and `drawdown_from`, its START: R08 counts that account's best from then (`context_builder.drawdown_from`, when later than its money's last restart), as lock 1 does. A new run on the same money is never stopped by the best of the run before it. A new START sets both with the owner's code.
+   - `drawdown_from` is hashed only when set, so every policy version stored before still passes `active_policy`'s integrity check.
+   - A run started before S139a keeps 60 %, counted from its money's last restart, until the owner sets it. The gold page shows the button "Set Robot A's account stop at 30 % below its best" (`POST /gold/test/account-stop`, the owner's code, `stop_at_learning_pct`). Only the stop (down to 30) and `drawdown_from` (the run's START) change: every other limit of that account stays as it is, and without limits of its own (its START always sets them) the button refuses rather than pin one the account takes from the policy. Robot B's limits never change.
+3. **An approval binds the rules that check its own account** (`RiskPolicyParams.same_for_account`, `execution/entry._same_rules`).
+   - Before, any new policy version voided every approved entry not yet sent (R14, "risk policy changed since approval"). Robot A's button would void an entry of Robot B approved in that same second.
+   - Now the approval stays valid when the policy it was approved under, read back with its integrity check, checks its account exactly as the active one: every rule that applies to it, its own limits included. Only another account's own limits differ.
+   - A change to the policy's own rules, or to that account's own limits, still voids it (`tests/trading/test_acceptance.py`'s AT05). A version that cannot be read back never matches (fail closed). Every risk check still runs again at sending.
+4. **Each lock is enough alone.** `tests/trading/test_robots_on_exness.py::test_robot_a_s_learning_run_stops_for_good_30_percent_below_its_best_two_locks` shows each one stopping a trade with the other out of the way. The run gains to 14,500 and falls back to its starting 10,000 (31.03 % below its best, nothing of its money lost).
 
 ## Consequences
 
 - Robot A's learning run stops where Directive v3 says, also after a gain. Its 3,000 USD total stop stays as it was.
 - The owner presses once, with their code, for the run already going. Nothing else changes for them.
 - No size, signal or exit changes. Robot B, the real accounts and the 100 USD run are untouched.
-- Known, from Qodo's review of S139a (P3, kept):
-  - Lock 2 counts from when the account's money last restarted, not from a run's START. A new learning run on the same money, already 30 % below an older best, is refused by it until the owner accepts a new balance. It is stricter, never looser.
-  - The button makes a new policy version, as every change of the risk policy does. An entry of Robot B approved in that same second would not be sent; its next setup is.
+- Qodo's two reviews of S139a (PR #3): all 14 findings fixed. The two first kept as P3 (lock 2 counting from the money's last restart; the button voiding Robot B's approval) were fixed in the second round, with the new ones:
+  - the stop latched before the order-building checks;
+  - the withdrawal's lock order;
+  - no limit pinned by the button;
+  - the card says NEEDS ATTENTION when the stopped run still holds a trade and its terminal is silent (its 24-hour exit needs it).
+  - Each has a test that fails on the code before it: `tests/trading/test_robots_on_exness.py` (`..._two_locks`, `test_a_new_learning_run_counts_its_account_s_best_from_its_own_start`, `test_robot_a_s_account_stop_leaves_robot_b_s_approved_entry_to_be_sent`, `test_a_stop_and_the_sending_of_the_same_entry_never_deadlock`) and `tests/unit/test_trading_primitives.py`.

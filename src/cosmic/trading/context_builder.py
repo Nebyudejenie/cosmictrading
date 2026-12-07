@@ -10,6 +10,7 @@ from decimal import Decimal
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from cosmic.core.errors import ConflictError
 from cosmic.core.labels import DataLabel
 from cosmic.core.money import ZERO
 from cosmic.db.schema import incidents
@@ -23,6 +24,7 @@ from cosmic.trading.accounts import Account
 from cosmic.trading.brokers.base import VenueQuote
 from cosmic.trading.modes import SIMULATED_ACCOUNT_KINDS, Mode
 from cosmic.trading.orders import TERMINAL, OrderStatus, count_unknown, list_orders
+from cosmic.trading.policy import active_policy
 from cosmic.trading.risk.context import (
     AccountState,
     AuthorizationState,
@@ -158,6 +160,18 @@ async def loss_history(
     return (None if hwm is None else Decimal(hwm)), streak
 
 
+async def drawdown_from(conn: AsyncConnection, account: Account) -> datetime | None:
+    """From when R08 counts this account's best, when the risk policy's own limits for it say
+    (S139a, Qodo's review: Robot A's learning run, from its START). None without them, or
+    without a sound active policy (its best then counts from its money's last restart, the
+    stricter; the checks themselves fail closed without a policy)."""
+    try:
+        _, policy = await active_policy(conn)
+    except ConflictError:
+        return None
+    return policy.drawdown_from(account.alias, account.kind)
+
+
 async def account_state(
     conn: AsyncConnection,
     account: Account,
@@ -215,7 +229,7 @@ async def account_state(
         .join(orders_t, orders_t.c.id == fills.c.order_id)
         .where(orders_t.c.account_id == account.id, fills.c.filled_at >= day_start)
     )
-    hwm, streak = await loss_history(conn, account.id)
+    hwm, streak = await loss_history(conn, account.id, since=await drawdown_from(conn, account))
     high_water = None if equity is None else max(hwm if hwm is not None else equity, equity)
     pending = 0
     if instrument_id is not None and side is not None:

@@ -47,6 +47,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from cosmic.audit.service import Actor
 from cosmic.audit.service import record as record_audit
 from cosmic.core.config import Settings
+from cosmic.core.errors import ConflictError
 from cosmic.core.ids import uuid7
 from cosmic.core.money import ZERO
 from cosmic.db.engine import Database
@@ -82,6 +83,7 @@ from cosmic.trading.brokers.mt5_bridge import (
 from cosmic.trading.policy import (
     MAX_ACCOUNT_NOTIONAL,
     AccountLimits,
+    RiskPolicyParams,
     active_policy,
     change_policy,
 )
@@ -247,10 +249,13 @@ def terms_for(
     )
 
 
-def account_limits(alias: str, *, learning: bool = False) -> AccountLimits:
+def account_limits(
+    alias: str, *, learning: bool = False, since: datetime | None = None
+) -> AccountLimits:
     """Its demo account's own limits in the risk policy: new trades stop 60 % below its best
     (30 % on a learning run, S139a: the run's own stop, the second lock), one trade of up to 75 %
-    of its equity at risk; on a learning run (S138) also its own size limits."""
+    of its equity at risk; on a learning run (S138) also its own size limits, and its best
+    counted from ``since``, its START (S139a, Qodo's review: as the run's own stop counts it)."""
     return AccountLimits(
         account=alias,
         max_drawdown_pct=LEARNING_TOTAL_PCT if learning else DRAWDOWN_PCT,
@@ -261,6 +266,7 @@ def account_limits(alias: str, *, learning: bool = False) -> AccountLimits:
                 "max_position_notional": LEARNING_NOTIONAL,
                 "max_gross_exposure": LEARNING_NOTIONAL,
                 "margin_leverage": LEARNING_LEVERAGE,
+                "drawdown_from": since,
             }
             if learning
             else {}
@@ -268,11 +274,21 @@ def account_limits(alias: str, *, learning: bool = False) -> AccountLimits:
     )
 
 
-async def account_stop(conn: AsyncConnection, account: Account) -> Decimal:
+async def account_stop(
+    conn: AsyncConnection, account: Account, since: datetime
+) -> tuple[Decimal, bool]:
     """How far below its best its demo account stops new trades now (R08, as the checks apply
-    the risk policy to it)."""
+    the risk policy to it), and whether that is not yet its learning run's stop (``stop_due``)."""
     _, policy = await active_policy(conn)
-    return policy.for_account(account.alias, account.kind).max_drawdown_pct
+    pct = policy.for_account(account.alias, account.kind).max_drawdown_pct
+    return pct, stop_due(policy, account, since)
+
+
+def stop_due(policy: RiskPolicyParams, account: Account, since: datetime) -> bool:
+    """Whether its demo account's own stop is not yet its learning run's (S139a): 30 % below its
+    best, counted from its START."""
+    own = policy.own_limits_of(account.alias, account.kind)
+    return own is None or own.max_drawdown_pct > LEARNING_TOTAL_PCT or own.drawdown_from != since
 
 
 async def stop_at_learning_pct(
@@ -280,24 +296,29 @@ async def stop_at_learning_pct(
     *,
     principal: Principal,
     account: Account,
+    since: datetime,
     now: datetime,
     settings: Settings,
 ) -> bool:
     """The second lock for a learning run started before S139a, with the owner's code: its demo
-    account's stop at 30 % below its best. Only that value changes, and only down (Qodo's S139a
-    review: the button never loosens another limit). True when the policy changed."""
+    account's stop at 30 % below its best, its best counted from the run's START (``since``),
+    as the run's own stop counts it. Only those values change, and the stop only down (Qodo's
+    S139a review: the button never loosens another limit, and never pins one the account takes
+    from the policy: without its own limits, which its START always sets, it refuses). True
+    when the policy changed."""
     version, policy = await active_policy(conn)
-    if policy.for_account(account.alias, account.kind).max_drawdown_pct <= LEARNING_TOTAL_PCT:
-        return False
-    current = next((x for x in policy.account_limits if x.account == account.alias), None)
-    own = (
-        current.model_copy(update={"max_drawdown_pct": LEARNING_TOTAL_PCT})
-        if current is not None
-        else AccountLimits(
-            account=account.alias,
-            max_drawdown_pct=LEARNING_TOTAL_PCT,
-            max_open_risk_pct=policy.max_open_risk_pct,
+    current = policy.own_limits_of(account.alias, account.kind)
+    if current is None:
+        raise ConflictError(
+            "its demo account has no limits of its own in the risk policy: its START sets them"
         )
+    if not stop_due(policy, account, since):
+        return False
+    own = current.model_copy(
+        update={
+            "max_drawdown_pct": min(current.max_drawdown_pct, LEARNING_TOTAL_PCT),
+            "drawdown_from": since,
+        }
     )
     params = policy.model_dump()
     params["account_limits"] = [
@@ -309,8 +330,9 @@ async def stop_at_learning_pct(
         new_params=params,
         reason=(
             f"Robot A's learning run on its own demo ({account.alias}): its account's own stop at "
-            f"{LEARNING_TOTAL_PCT} % below its best, as the run's own stop (two locks, the "
-            "owner's approval of 2026-12-06); every other limit as it was; with the owner's code"
+            f"{LEARNING_TOTAL_PCT} % below its best since the run's START "
+            f"({since:%Y-%m-%d %H:%M} UTC), as the run's own stop (two locks, the owner's "
+            "approval of 2026-12-06); every other limit as it was; with the owner's code"
         )[:500],
         now=now,
         settings=settings,
@@ -331,7 +353,7 @@ async def own_limits(
     """That demo account's own limits in the risk policy (``account_limits``), with the owner's
     code. True when the policy changed."""
     version, policy = await active_policy(conn)
-    own = account_limits(alias, learning=learning)
+    own = account_limits(alias, learning=learning, since=now if learning else None)
     if own in policy.account_limits:
         return False
     params = policy.model_dump()
@@ -348,8 +370,9 @@ async def own_limits(
                 f"2026-12-06 (its demo at 10,000 USD, its own size from its measured edge): for "
                 f"that demo account alone, an order, a position and all its gold of up to "
                 f"{LEARNING_NOTIONAL:,} USD, on margin at up to {LEARNING_LEVERAGE} x its equity; "
-                f"new trades stop {own.max_drawdown_pct} % below its best, as its run does "
-                "(S139a); every other account keeps its own limits; with the owner's code"
+                f"new trades stop {own.max_drawdown_pct} % below its best since this START, as "
+                "its run does (S139a); every other account keeps its own limits; with the "
+                "owner's code"
             )
             if learning
             else (
@@ -502,6 +525,25 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         return ""
     account = await get_account(conn, account_id=m.account_id)
     home = home_of(account)
+    # S139a (Qodo's P1 on S138, the owner's approval of 2026-12-06): a learning run stops for good
+    # 30 % below its best since START, also above the money it started with. The first lock; the
+    # second is its demo account's own stop in the risk policy. Judged on each new candle before
+    # anything else, a fresh price, the venue's status and its price step included (Qodo's second
+    # review: those only build an order, and a stop is latched whenever its equity is known); its
+    # entries not yet sent withdrawn; a 24-hour exit still runs.
+    breach: str | None = None
+    unknown = False
+    if is_learning(m):
+        below = await below_best(conn, account, m, now)
+        unknown = below is None
+        breach = breaker(below) if below is not None else None
+        if breach is not None:
+            now_ctl = await controls.get(conn, m.id)
+            if now_ctl is not None and now_ctl.status != controls.LOSS_LIMIT:
+                await controls.set_status(
+                    conn, m.id, controls.LOSS_LIMIT, breach, now=now, actor=controls.ACTOR
+                )
+            await controls.withdraw_entries(conn, m, breach, now)
     price = await sim.price_now(conn, now, bridge=home.prices, symbol=home.symbol)
     if price is None:
         return ""  # decided at the first fresh price (the daily break, the weekend)
@@ -538,23 +580,6 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
     shorts = await hfm_demo._held_entries(conn, account, inst.id, {str(m.id)}, "SELL")
     held = longs + shorts
     in_flight = await hfm_demo._in_flight(conn, account, inst.id)
-    # S139a (Qodo's P1 on S138, the owner's approval of 2026-12-06): a learning run stops for good
-    # 30 % below its best since START, also above the money it started with. The first lock; the
-    # second is its demo account's own stop in the risk policy. Judged before anything else on
-    # each decision (a 24-hour exit too, which still runs), its entries not yet sent withdrawn.
-    breach: str | None = None
-    unknown = False
-    if is_learning(m):
-        below = await below_best(conn, account, m, now)
-        unknown = below is None
-        breach = breaker(below) if below is not None else None
-        if breach is not None:
-            now_ctl = await controls.get(conn, m.id)
-            if now_ctl is not None and now_ctl.status != controls.LOSS_LIMIT:
-                await controls.set_status(
-                    conn, m.id, controls.LOSS_LIMIT, breach, now=now, actor=controls.ACTOR
-                )
-            await controls.withdraw_entries(conn, m, breach, now)
     # Out after 24 hours: what is still open then is closed at the market (the rule's exit).
     for entries, long in ((longs, True), (shorts, False)):
         old = []
