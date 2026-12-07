@@ -257,15 +257,28 @@ def _without_hfm(value: Any) -> Any:
 
 
 def _keep_hfm(new: tuple[Any, ...], current: Sequence[Any], name_of: Any = None) -> tuple[Any, ...]:
-    """The entries of HFM's the page did not show, kept after the owner's own (S139); one the
-    owner typed themselves (by its name: a venue's fee, an instrument) replaces the kept one."""
+    """The entries of HFM's the page did not show, kept where they stood (S139): each after the
+    entry it followed, so the form sent back unchanged is the policy unchanged, its order too
+    (Qodo's S139 re-review: a reordered list was a new version, and an order approved under the
+    one before would no longer be sent). One the owner typed themselves (by its name: a venue's
+    fee, an instrument) replaces the kept one."""
 
     def name(x: Any) -> str:
         return str(name_of(x) if name_of else x).upper()
 
     typed = {name(x) for x in new}
-    kept = (x for x in current if exness_only.hidden(name(x)) and name(x) not in typed)
-    return (*new, *kept)
+    out = list(new)
+    for i, x in enumerate(current):
+        if not exness_only.hidden(name(x)) or name(x) in typed:
+            continue
+        at = 0  # first, unless an entry it followed is still there
+        for before in reversed(current[:i]):
+            found = next((k for k, y in enumerate(out) if name(y) == name(before)), None)
+            if found is not None:
+                at = found + 1
+                break
+        out.insert(at, x)
+    return tuple(out)
 
 
 @router.get("/settings/risk", include_in_schema=False)

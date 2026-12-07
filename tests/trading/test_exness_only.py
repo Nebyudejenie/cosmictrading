@@ -43,6 +43,7 @@ from cosmic.trading.brokers.mt5_bridge import (
     BRIDGE_EXNESS_1,
     BRIDGE_EXNESS_2,
 )
+from cosmic.trading.policy import active_policy
 from cosmic.web.app import create_app
 from cosmic.web.routes import brokers as brokers_routes
 from cosmic.web.routes import portal
@@ -386,6 +387,58 @@ def test_the_risk_page_keeps_hfm_s_hidden_entries_once_and_lets_a_typed_one_repl
     kept = portal._keep_hfm(({"venue": "EXNESS", "bps": "5"},), current, lambda f: f["venue"])
     assert kept == ({"venue": "EXNESS", "bps": "5"}, {"venue": "HFM", "bps": D(0)})
     assert portal._keep_hfm(("CFD:XAU/USD@EXNESS",), ("CFD:XAU/USD@HFM", "X")) == (
+        "CFD:XAU/USD@HFM",  # where it stood: first
         "CFD:XAU/USD@EXNESS",
-        "CFD:XAU/USD@HFM",
     )
+    # Qodo's S139 re-review: hidden entries keep their places, so an unchanged form is the
+    # policy unchanged; a list the owner edits keeps them once, where they stood
+    current = ("A@HFM", "B@HFM", "C@BINANCE", "D@HFM_CENT", "E@EXNESS")
+    visible = ("C@BINANCE", "E@EXNESS")
+    assert portal._keep_hfm(visible, current) == current
+    assert portal._keep_hfm(("E@EXNESS", "C@BINANCE"), current) == (
+        "A@HFM",
+        "B@HFM",
+        "E@EXNESS",
+        "C@BINANCE",
+        "D@HFM_CENT",
+    )
+    assert portal._keep_hfm(("E@EXNESS",), current) == ("A@HFM", "B@HFM", "D@HFM_CENT", "E@EXNESS")
+
+
+async def test_the_risk_form_sent_back_unchanged_keeps_the_policy_and_its_version(
+    settings: Settings, db: Database
+) -> None:
+    """Qodo's S139 re-review: production's policy lists HFM's entries before Exness's. The risk
+    page, sent back as it shows them (HFM's hidden), is the policy unchanged: no new version, so
+    an order approved under it is still sent. A real change keeps every hidden entry once, in its
+    place."""
+    h, _, _, _ = await _exness_world(settings, db)
+    async with db.connect() as conn:
+        version, before = await active_policy(conn)
+    assert before.allowed_instruments.index("CFD:XAU/USD@HFM") < before.allowed_instruments.index(
+        "CFD:XAU/USD@EXNESS"
+    )
+    app = create_app(settings, db=db, clock=h.env.clock)
+    async with client_for(app) as c:
+        await full_login(c, h.env.owner, h.env.clock)
+        page = (await c.get("/settings/risk")).text
+        form = page[page.index('<form method="post" action="/settings/risk"') :]
+        form = form[: form.index("</form>")]
+        shown = {
+            k: html.unescape(v)
+            for k, v in re.findall(r'<input id="\w+" name="(\w+)" value="([^"]*)"', form)
+        }
+        assert {"allowed_instruments", "venue_fees", "short_venues"} <= set(shown)
+        assert not HFM.search(" ".join(shown.values()))  # the page hides HFM's entries
+        sent = {**shown, "csrf_token": csrf_from(page), "reason": "sent back as shown"}
+        r = await c.post("/settings/risk", data=sent)
+        assert r.status_code == 409  # identical: no new version
+        async with db.connect() as conn:
+            assert (await active_policy(conn))[0] == version
+        r = await c.post("/settings/risk", data={**sent, "max_daily_loss": "101"})
+        assert r.status_code == 303
+    async with db.connect() as conn:
+        now_version, after = await active_policy(conn)
+    assert now_version == version + 1 and after.max_daily_loss == 101
+    for key in (*portal.ALLOWLISTS, "venue_fees", "short_venues"):
+        assert getattr(after, key) == getattr(before, key), key  # HFM's too, in their places
