@@ -90,6 +90,10 @@ class EdgeStats:
     n: int
     mean_r: Decimal
     lcb95: Decimal  # the one-sided 95 % lower bound of the mean
+    # S139b (Qodo's review of S137+S138): a target-first rate's edge is measured at its own
+    # reward to risk (Robot B's model, 2 to 1 before the spread); ``choose`` takes the rate back
+    # at that ratio and judges it at the trade's own, after its costs. None: measured in R.
+    b: Decimal | None = None
 
 
 class Branch(StrEnum):
@@ -195,10 +199,17 @@ def choose(
     c = max(cost_per_unit, ZERO) / distance
     b_net = (b - c) / (ONE + c)
     needed = max(min_trades, MIN_TRADES)
-    proven = edge is not None and edge.n >= needed and edge.lcb95 > 0
+    # a rate measured at its own reward to risk: its lower bound's win rate, and the edge that
+    # gives at this trade's reward after its costs (S139b)
+    p_rate = (ONE + edge.lcb95) / (ONE + edge.b) if edge is not None and edge.b else None
+    lcb = edge.lcb95 if edge is not None else ZERO
+    if p_rate is not None:
+        lcb = p_rate * b_net - (ONE - p_rate)
+    proven = edge is not None and edge.n >= needed and lcb > 0
     stats = (
         f"edge LCB {_r(edge.lcb95)} (n={edge.n}, mean {_r(edge.mean_r)})"
         + (f", fewer than the {needed} trades it needs" if edge.n < needed else "")
+        + (f"; at this trade's {b_net:.2f} to 1 after costs, {_r(lcb)}" if p_rate else "")
         if edge is not None
         else "no measured edge"
     )
@@ -236,7 +247,12 @@ def choose(
                     None,
                     f"{stats}; the costs eat the reward",
                 )
-            p = p_cal if p_cal is not None else (ONE + edge.lcb95) / (ONE + b_net)
+            if p_cal is not None:
+                p = p_cal
+            elif p_rate is not None:
+                p = p_rate
+            else:
+                p = (ONE + edge.lcb95) / (ONE + b_net)
             p = min(max(p, ZERO), ONE)
             kelly = p - (ONE - p) / b_net
             r_edge = QUARTER * max(kelly, ZERO)

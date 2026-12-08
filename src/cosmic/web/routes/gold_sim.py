@@ -528,7 +528,8 @@ async def gold_hfm_off(request: Request) -> Response:
     principal, _ = await authorize_form(request, Capability.MANAGE_APPROVED_POSITION)
     now = st.clock.now()
     async with st.db.transaction() as conn:
-        for m in await hfm_demo.gold_mandates(conn, now):
+        # every run, a dormant HFM one too (S139b): taking risk away reaches them all
+        for m in await hfm_demo.gold_mandates(conn, now, dormant_too=True):
             await mandates.end(
                 conn,
                 mandate_id=m.id,
@@ -887,7 +888,8 @@ async def gold_test_start(request: Request) -> Response:
         money = trend_test.AMOUNT
         broker = await venue_balance.broker_balance(conn, account)
         if broker is not None and broker >= trend_test.LEARNING_FROM:
-            if await venue_balance.gap(conn, account) is not None:
+            found_gap = await venue_balance.gap(conn, account)
+            if found_gap is not None and found_gap.changes:  # S139b: accepted just before
                 await venue_balance.accept(conn, account, actor=principal.actor, now=now)
             money = await venue_balance.manage_all(
                 conn,

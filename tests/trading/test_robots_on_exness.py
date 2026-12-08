@@ -34,11 +34,27 @@ from cosmic.core.errors import ConflictError
 from cosmic.core.ids import uuid7
 from cosmic.db.engine import Database
 from cosmic.db.schema import incidents, notifications
-from cosmic.db.schema_execution import approvals, orders, trade_intents, trading_mandates
+from cosmic.db.schema_execution import (
+    approvals,
+    fills,
+    orders,
+    post_trade_reviews,
+    trade_intents,
+    trading_mandates,
+)
 from cosmic.db.schema_gold import gold_hfm_decisions, robot_controls, robot_starts
 from cosmic.db.schema_market import bars, instruments, sources
 from cosmic.db.schema_trading import accounts, bridge_state, equity_snapshots
-from cosmic.gold import board, controls, hfm_demo, learning, robot_setup, sim, trend_test
+from cosmic.gold import (
+    board,
+    cent_book,
+    controls,
+    hfm_demo,
+    learning,
+    robot_setup,
+    sim,
+    trend_test,
+)
 from cosmic.market import hfm_candles
 from cosmic.notify.telegram import robots as telegram_robots
 from cosmic.trading import approvals as approval_flow
@@ -1713,3 +1729,117 @@ async def test_a_moved_terminals_old_hfm_alarm_ends_once_its_bound_bridge_report
     assert status == "RESOLVED" and why is not None and "moved to exness-demo-1" in why
     async with db.connect() as conn:
         assert "SECURITY" not in await critical_categories(conn)
+
+
+async def test_robot_a_s_learning_run_starts_right_after_the_balance_is_accepted_and_its_r_is_of_its_fills(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """S139b (Qodo's review of S137+S138). The owner accepts Exness's balance on the home page,
+    then presses START before the next check: the run starts (accepting again would change
+    nothing). Its trade fills at Exness's price, not at its limit; its result in R, and the edge
+    that sizes it, are of what was really at risk: the filled ounces from the filled price to
+    its stop."""
+    from cosmic.gold import edge
+
+    h, emus, adapters, w = await _exness_world(settings, db)
+    t1, t2 = emus[BRIDGE_EXNESS_1], emus[BRIDGE_EXNESS_2]
+    spec = robot_setup.ROBOT_A
+    async with _terminals(h, emus, tmp_path):
+        await _start(h, spec, adapters[BRIDGE_EXNESS_2], settings)
+        t2.balance = D(10_000)
+        await _reported(t2)
+        async with db.connect() as conn:
+            (account_id,) = (
+                await conn.execute(select(accounts.c.id).where(accounts.c.alias == spec.alias))
+            ).one()
+        assert not (await h.env.svc.reconciler.reconcile(account_id, trigger="test")).passed
+        async with db.transaction() as conn:  # the home page's "Accept balance", their code
+            account = await get_account(conn, account_id=account_id)
+            await venue_balance.accept(
+                conn,
+                account,
+                actor=principal_for(h.env.owner, h.env.clock).actor,
+                now=h.env.clock.now(),
+            )
+        await _later(h, emus, 1)
+        app = create_app(settings, db=db, clock=h.env.clock)
+        async with client_for(app) as c:
+            await full_login(c, h.env.owner, h.env.clock)
+            page = (await c.get("/gold/sim")).text
+            assert "START Robot A's learning run with 10,000.00 USD" in page
+            r = await c.post("/gold/test/start", data={"csrf_token": csrf_from(page)})
+            assert r.status_code == 303
+        async with db.connect() as conn:
+            (m,) = await robot_setup.running(conn, h.env.clock.now(), spec)
+            assert await venue_balance.amounts(conn, account) == (D(10_000), D(0))
+        assert m.capital == D(10_000)
+        assert (await h.env.svc.reconciler.reconcile(account_id, trigger="test")).passed
+        # its trade: a BUY, filled at Exness's ask, below its limit (the ask + 0.30)
+        await w.candles("1h", RISING_HOURS, 3.0)
+        await w.candles("15m", TURN_UP, 3.0)
+        await _later(h, emus, 1)
+        decided: list[str] = []
+        for _ in range(50):
+            decided = await trend_test.decide(db, h.env.clock.now())
+            if decided:
+                break
+            await asyncio.sleep(0.05)
+        assert decided == [f"{m.id}:PROPOSED"]
+        for _ in range(4):
+            await h.env.svc.execution.run_cycle()
+        (pos,) = t2.positions.values()
+        assert not t1.positions
+        # Exness closes it at its stop
+        sl = D(str(pos.sl))
+        t2.move("XAUUSD", str(sl - 1), str(sl - D("0.70")))
+        await _later(h, emus, 1)
+        review = None
+        for _ in range(20):
+            await h.env.svc.execution.run_cycle()
+            await h.env.svc.reconciler.reconcile(account_id, trigger="test")
+            async with db.connect() as conn:
+                intent = (
+                    await conn.execute(
+                        select(trade_intents).where(
+                            trade_intents.c.details["mandate_id"].astext == str(m.id)
+                        )
+                    )
+                ).one()
+                review = await conn.scalar(
+                    select(post_trade_reviews.c.realized_pnl).where(
+                        post_trade_reviews.c.intent_id == intent.id
+                    )
+                )
+                entry = (
+                    await conn.execute(
+                        select(orders.c.filled_qty, orders.c.avg_fill_price).where(
+                            orders.c.intent_id == intent.id, orders.c.purpose == "ENTRY"
+                        )
+                    )
+                ).one()
+            if review is not None:
+                break
+            await _later(h, emus, 1)
+        assert review is not None
+        net = D(str(review))
+        stop = D(str(intent.management_plan["stop_loss"]["stop_price"]))
+        assert entry.avg_fill_price != intent.limit_price  # filled better than its limit
+        filled_r = (net / (entry.filled_qty * abs(entry.avg_fill_price - stop))).quantize(D("0.01"))
+        planned_r = (net / (intent.quantity * abs(intent.limit_price - stop))).quantize(D("0.01"))
+        assert filled_r != planned_r
+        edge.forget()
+        async with db.connect() as conn:
+            measured = await edge.robot_a(conn, h.env.clock.now())
+            card = await learning.card(conn, m)
+        assert measured.stats is not None and measured.stats.n == 1
+        assert measured.stats.mean_r == filled_r
+        assert card is not None and card.trades == 1
+        # the SIMULATED Cent book closes it when its exit filled, not when its review was written
+        async with db.connect() as conn:
+            exit_at = await conn.scalar(
+                select(func.max(fills.c.filled_at))
+                .select_from(fills.join(orders, orders.c.id == fills.c.order_id))
+                .where(orders.c.intent_id == intent.id, orders.c.purpose != "ENTRY")
+            )
+            (replayed,) = await cent_book.demo_trades(conn, cent_book.ROBOTS[0])
+        assert exit_at is not None and replayed.closed_at == exit_at

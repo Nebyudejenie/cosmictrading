@@ -3739,3 +3739,26 @@ The owner asked to trade their real account from the dashboard now. That stays l
 - **Test:** `tests/trading/test_robot_b_cap.py`. Seven unfilled entries in one day (five requoted, one expired, one refused by the terminal) leave the count at 0. The eighth fills and counts 1.
 - **Qodo's review (PR #5):** 3 findings, none High, all fixed. The slot of an entry past its time to leave is freed at once. A test runs both sides of the cap on one day. The ADR no longer promises a maximum realised loss: a gap past the stop can exceed the daily limit before it stops new entries.
 - **Unchanged:** signals, sizes, exits, Robot A, every real account.
+
+## S139b — Qodo's other findings on S137+S138 (2026-12-06)
+
+- **The request:** the owner's instruction of 2026-12-06: after S139, fix Qodo's findings on S137+S138 (PR #1), the P1 first (S139a, ADR-052). These are the other nine, P2 and P3.
+- **The money of a learning run (`trading/venue_balance`, `/gold/test/start`):**
+  - **Two presses at once** (Qodo 1): accepting the broker's balance and giving a robot all of its demo's money now lock the account first (`_lock`, `SELECT … FOR UPDATE`). A second press waits, then finds nothing left to give.
+  - **Another account on its terminal** (Qodo 3): giving all the money trusts only a fresh report of the MT5 login the account was opened on (`broker_balance(now=)`, through `mt5_bridge.report_problem`, the same rule an order needs).
+  - **START right after "Accept balance"** (Qodo 6): START accepts again only when that would change the books (`Gap.changes`). Before, it rolled back with "the books already hold the broker's balance".
+- **Robot A's results in R** (Qodo 9; `gold/learning.entry_fills`, `edge.robot_a`, the learning card): a trade's R is its net over the filled ounces times the filled price's distance to its stop. A trade with no fill recorded keeps its plan's. The planned ounces and limit counted a partial fill, or a fill better than the limit, wrongly, and its edge's lower bound with them.
+- **Robot B's edge after costs** (Qodo 10; `adaptive_risk.EdgeStats.b`, `edge.of_rate`): its target-first rate keeps the reward-to-risk it was measured at (its model's 2 to 1, before the spread). AdaptiveRisk takes the lower bound's win rate back at that ratio. It judges the edge at each trade's own reward after its costs (Exness's spread: about 1.76 to 1), and sizes from that rate. Before, a lower bound just above 0 at 2 to 1 counted as proven while it was below 0 after costs. Robot B's edge is negative today, so its size does not change.
+- **The SIMULATED 100 USD Cent book (`gold/cent_book`):**
+  - Qodo 4: its state for a new trade is today's; yesterday's day halt is over.
+  - Qodo 5: a trade closes when its exit filled, not when its review was written.
+  - Qodo 7: the real rules beside each trade cap it at 1 % only for its first 100 trades.
+  - Qodo 8: they include the governor, and a trade the book's breaker refuses is one a real account would not take either.
+- **The robots' OFF reaches a dormant HFM run** (Qodo's last review of S139, P3): OFF ends every active run of the demo robots' rules, an HFM one too while HFM's code is dormant (`hfm_demo.gold_mandates(dormant_too=True)`). None is active on production.
+- **Tests:**
+  - `test_hfm_is_neither_offered_nor_acted_on_and_its_runs_never_decide` (OFF ends the dormant run);
+  - `test_two_presses_at_once_give_the_money_once_and_only_from_the_account_s_own_login` (`tests/trading/test_hfm_balance.py`);
+  - `test_robot_a_s_learning_run_starts_right_after_the_balance_is_accepted_and_its_r_is_of_its_fills` (`tests/trading/test_robots_on_exness.py`);
+  - `test_robot_b_s_rate_is_judged_at_each_trade_s_reward_after_its_costs` (`tests/unit/test_adaptive_risk.py`);
+  - three Cent book tests (`tests/unit/test_cent_book.py`).
+- **Unchanged:** signals, exits, both robots' sizes today (Robot A at its probe, Robot B at its probe with a negative edge), every real account.

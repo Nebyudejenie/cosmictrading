@@ -169,8 +169,11 @@ def _cash(x: Decimal) -> Decimal:
 EdgeOf = Callable[[DemoTrade], EdgeStats | None]
 
 
-def run(robot: Robot, trades: Iterable[DemoTrade], edge_of: EdgeOf) -> Book:
-    """Replay the demo's trades on a fresh 100 USD book, in the order they opened and closed."""
+def run(
+    robot: Robot, trades: Iterable[DemoTrade], edge_of: EdgeOf, now: datetime | None = None
+) -> Book:
+    """Replay the demo's trades on a fresh 100 USD book, in the order they opened and closed;
+    its state for a new trade as it stands ``now`` (S139b: a day's halt ends with its day)."""
     s = governor.start(Kind.REAL, START)
     worst = ZERO
     rows: list[Row] = []
@@ -204,6 +207,10 @@ def run(robot: Robot, trades: Iterable[DemoTrade], edge_of: EdgeOf) -> Book:
         close_until(t.opened_at)
         s = governor.on_day(s, t.opened_at.date())
         per = abs(t.entry - t.stop) + SPREAD
+        v = governor.verdict(s)
+        first = len(at) < FIRST
+        # S139b (Qodo's review of S137+S138): the real rules as the book stands, the governor
+        # and the first 100 trades' cap included, and only while that cap applies
         real = adaptive_risk.choose(
             kind=Kind.REAL,
             equity=s.equity,
@@ -215,17 +222,20 @@ def run(robot: Robot, trades: Iterable[DemoTrade], edge_of: EdgeOf) -> Book:
             minimum=MINIMUM,
             open_risk=held,
             edge=edge_of(t),
-            lower=FIRST_LIMITS,
+            governor=v.multiplier,
+            lower=FIRST_LIMITS if first else None,
             min_trades=robot.min_trades,
         )
+        real_takes = v.halted is None and not real.refused
         real_today = (
-            f"a real account would not take it today: {real.reason}"
+            f"a real account would not take it today: {v.halted}"
+            if v.halted is not None
+            else f"a real account would not take it today: {real.reason}"
             if real.refused
             else f"a real account would take it today: {real.quantity.normalize():f} oz "
             f"({real.reason})"
         )
-        v = governor.verdict(s)
-        rate = (FIRST_RATE if len(at) < FIRST else REAL.ceiling) * v.multiplier
+        rate = (FIRST_RATE if first else REAL.ceiling) * v.multiplier
         room = s.equity * REAL.heat - held
         ounces = adaptive_risk.steps(min(s.equity * rate, room), per, STEP)
         refused = v.halted
@@ -238,7 +248,7 @@ def run(robot: Robot, trades: Iterable[DemoTrade], edge_of: EdgeOf) -> Book:
                 f"{_pct(MINIMUM * per / s.equity)}, over its {_pct(rate)}"
             )
         if refused is not None:
-            rows.append(Row(t, per, ZERO, ZERO, ZERO, refused, not real.refused, real_today))
+            rows.append(Row(t, per, ZERO, ZERO, ZERO, refused, real_takes, real_today))
             continue
         risk = _cash(ounces * per)
         rows.append(
@@ -249,7 +259,7 @@ def run(robot: Robot, trades: Iterable[DemoTrade], edge_of: EdgeOf) -> Book:
                 risk,
                 (risk / s.equity * HUNDRED).quantize(Decimal("0.01")),
                 None,
-                not real.refused,
+                real_takes,
                 real_today,
             )
         )
@@ -258,6 +268,8 @@ def run(robot: Robot, trades: Iterable[DemoTrade], edge_of: EdgeOf) -> Book:
         if t.closed_at is not None and t.net is not None and t.ounces > 0:
             heapq.heappush(pending, (t.closed_at, n, t.net / t.ounces))
     close_until(None)
+    if now is not None:
+        s = governor.on_day(s, now.date())
     v = governor.verdict(s)
     return Book(
         robot,
@@ -281,6 +293,15 @@ async def demo_trades(conn: AsyncConnection, robot: Robot) -> list[DemoTrade]:
     first = (
         select(func.min(fills.c.filled_at)).where(fills.c.order_id == orders.c.id).scalar_subquery()
     )
+    # S139b (Qodo's review of S137+S138): closed when its exit filled, not when its review was
+    # written (a review written later kept its risk held and its result back)
+    exits = orders.alias("exits")
+    closed = (
+        select(func.max(fills.c.filled_at))
+        .select_from(fills.join(exits, exits.c.id == fills.c.order_id))
+        .where(exits.c.intent_id == trade_intents.c.id, exits.c.purpose != "ENTRY")
+        .scalar_subquery()
+    )
     rows = await conn.execute(
         select(
             trade_intents.c.id,
@@ -291,7 +312,7 @@ async def demo_trades(conn: AsyncConnection, robot: Robot) -> list[DemoTrade]:
             orders.c.avg_fill_price,
             first.label("opened_at"),
             post_trade_reviews.c.realized_pnl,
-            post_trade_reviews.c.created_at.label("closed_at"),
+            func.coalesce(closed, post_trade_reviews.c.created_at).label("closed_at"),
         )
         .select_from(trade_intents)
         .join(accounts, accounts.c.id == trade_intents.c.account_id)
@@ -343,7 +364,7 @@ async def books(conn: AsyncConnection, now: datetime) -> list[Book]:
         "gold_m1": lambda _t: b_edge,
         "gold_trend_buy": lambda _t: a_edge,
     }
-    return [run(r, await demo_trades(conn, r), edges[r.key]) for r in ROBOTS]
+    return [run(r, await demo_trades(conn, r), edges[r.key], now) for r in ROBOTS]
 
 
 def line(b: Book) -> str:

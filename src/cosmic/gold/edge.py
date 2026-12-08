@@ -6,7 +6,8 @@ the robots' own existing measurements, in R after costs:
 - **Robot B** (``robot_b``): its model's forward outcomes on its own setups (``predictions
   .accuracy``: the take-profit before the stop-loss, a candle at a time, since 2026-11-11). A
   trade at its shape makes ``p x b - (1 - p)`` R; the lower bound takes ``p``'s one-sided 95 %
-  Wilson bound.
+  Wilson bound. ``b`` is kept with it (S139b), so AdaptiveRisk judges that rate at each trade's
+  own reward after its costs.
 - **Robot A** (``robot_a``): its own closed Exness demo trades in R (S138, the owner's rule of
   2026-12-06: its tested record is not evidence for its size), counted only from
   ``ROBOT_A_MIN_TRADES``.
@@ -20,7 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import Text, select
+from sqlalchemy import Text, func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.db.schema_execution import post_trade_reviews, trade_intents, trading_mandates
@@ -43,9 +44,10 @@ def _q(x: Decimal) -> Decimal:
 
 
 def of_rate(n: int, p: Decimal, b: Decimal) -> EdgeStats:
-    """A target-first rate ``p`` on ``n`` decided trades at ``b`` to 1 (after costs)."""
+    """A target-first rate ``p`` on ``n`` decided trades at ``b`` to 1, the ratio kept with it
+    (S139b): AdaptiveRisk judges the rate at each trade's own reward after its costs."""
     lo, _ = learning.wilson(round(p * n), n, z=Z95)
-    return EdgeStats(n, _q(p * b - (1 - p)), _q(lo * b - (1 - lo)))
+    return EdgeStats(n, _q(p * b - (1 - p)), _q(lo * b - (1 - lo)), b)
 
 
 async def robot_b(
@@ -115,15 +117,17 @@ async def robot_a(conn: AsyncConnection, now: datetime) -> Measured:
     kept = _kept_a.get("robot_a")
     if kept is not None and timedelta(0) <= now - kept[0] < FRESH:
         return kept[1]
+    filled = learning.entry_fills()  # S139b: R of what was really at risk
     rows = await conn.execute(
         select(
             post_trade_reviews.c.realized_pnl,
-            trade_intents.c.quantity,
-            trade_intents.c.limit_price,
+            func.coalesce(filled.c.qty, trade_intents.c.quantity).label("quantity"),
+            func.coalesce(filled.c.price, trade_intents.c.limit_price).label("limit_price"),
             trade_intents.c.management_plan,
         )
         .select_from(post_trade_reviews)
         .join(trade_intents, trade_intents.c.id == post_trade_reviews.c.intent_id)
+        .outerjoin(filled, filled.c.intent_id == trade_intents.c.id)
         .join(accounts, accounts.c.id == trade_intents.c.account_id)
         .join(
             trading_mandates,

@@ -26,6 +26,7 @@ from cosmic.core import exness_only
 from cosmic.core.config import Settings
 from cosmic.db.engine import Database
 from cosmic.db.schema import notifications
+from cosmic.db.schema_execution import trading_mandates
 from cosmic.db.schema_trading import accounts
 from cosmic.gold import hfm_demo, robot_setup, trend_test
 from cosmic.market import jobs as market_jobs
@@ -297,7 +298,8 @@ async def test_hfm_is_neither_offered_nor_acted_on_and_its_runs_never_decide(
     settings: Settings, db: Database, tmp_path: Path
 ) -> None:
     """Qodo's S139 review, findings 1, 2, 3 and 5. With HFM dormant:
-    - an HFM run left active neither decides nor self-tests (its account is not served);
+    - an HFM run left active neither decides nor self-tests (its account is not served), and
+      the robots' OFF still ends it (its last review, S139b);
     - an HFM broker connection is neither watched nor signed in, and its alarm closes;
     - a hidden HFM connection cannot be acted on, nor shown as a robot's account;
     - a proposal on an HFM account, the daily robot and the HFM self-test are refused."""
@@ -360,6 +362,14 @@ async def test_hfm_is_neither_offered_nor_acted_on_and_its_runs_never_decide(
             },
         )
         assert r.status_code in (400, 422) and "Exness only" in r.text
+        # OFF still reaches the dormant run (Qodo's last S139 review): it only takes risk away
+        r = await client.post("/gold/hfm/off", data={"csrf_token": token})
+        assert r.status_code == 303
+    async with db.connect() as conn:
+        ended = await conn.scalar(
+            select(trading_mandates.c.status).where(trading_mandates.c.id == old)
+        )
+    assert ended == "REVOKED"
     # an earlier robot assignment to the hidden connection is not shown either
     real = connections.robot_account
 

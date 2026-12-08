@@ -5,13 +5,14 @@ held on margin on demo accounts, at most 50 × the account."""
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from cosmic.core.config import Settings
 from cosmic.core.errors import ConflictError
@@ -202,4 +203,58 @@ async def test_the_owner_gives_a_robot_all_of_its_demos_money_only_once_the_book
             restarted = await money_restarted_at(conn, account.id)
         assert D(audit["managed_after"]) == D(150_000) and audit["why"] == "test"
         assert restarted == h.env.clock.now()  # R08's best counts from here
+        assert (await h.env.svc.reconciler.reconcile(h.env.account_id, trigger="test")).passed
+
+
+async def test_two_presses_at_once_give_the_money_once_and_only_from_the_account_s_own_login(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """S139b (Qodo's review of S137+S138): giving a robot all of its demo's money locks the
+    account first, so two presses at once move it once; and it trusts only a fresh report of the
+    MT5 login the account was opened on, never another account's balance on its terminal."""
+    emu = MT5Emulator()  # 100,000 at the broker; the system manages 20,000 of it
+    h = await build(settings, db, emu)
+    actor = principal_for(h.env.owner, h.env.clock).actor
+    async with bridge_running(db, h.env.clock, emu, tmp_path):
+        await open_account(h)
+        await _no_hfm_fee(h)
+        emu.balance = D(150_000)
+        await next_report(emu)
+        assert not (await h.env.svc.reconciler.reconcile(h.env.account_id, trigger="test")).passed
+        async with db.transaction() as conn:
+            account = await get_account(conn, account_id=h.env.account_id)
+            await venue_balance.accept(conn, account, actor=actor, now=h.env.clock.now())
+        own = emu.number
+        emu.number = 87654321  # its terminal signed in to another account
+        await next_report(emu)
+        h.env.clock.advance(seconds=1)
+        async with db.transaction() as conn:
+            assert await venue_balance.broker_balance(conn, account) == D(150_000)  # as shown
+            assert await venue_balance.broker_balance(conn, account, h.env.clock.now()) is None
+            with pytest.raises(ConflictError, match="this account's own MT5 login"):
+                await venue_balance.manage_all(
+                    conn, account, actor=actor, now=h.env.clock.now(), why="test"
+                )
+        emu.number = own
+        await next_report(emu)
+
+        async def press(k: int) -> D:
+            async with db.transaction() as conn:
+                return await venue_balance.manage_all(
+                    conn,
+                    account,
+                    actor=actor,
+                    now=h.env.clock.now() + timedelta(microseconds=k),
+                    why=f"press {k}",
+                )
+
+        assert await asyncio.gather(press(1), press(2)) == [D(150_000), D(150_000)]
+        async with db.connect() as conn:
+            assert await venue_balance.amounts(conn, account) == (D(150_000), D(0))
+            moved = await conn.scalar(
+                select(func.count())
+                .select_from(audit_events)
+                .where(audit_events.c.action == "account.venue_balance_managed")
+            )
+        assert moved == 1
         assert (await h.env.svc.reconciler.reconcile(h.env.account_id, trigger="test")).passed

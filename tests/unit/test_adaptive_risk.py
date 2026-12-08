@@ -82,6 +82,23 @@ def test_robot_b_with_its_negative_edge_trades_the_probe_at_the_smallest_trade()
     assert "a demo allows it up to 3.00 %" in c.reason
 
 
+def test_robot_b_s_rate_is_judged_at_each_trade_s_reward_after_its_costs() -> None:
+    """S139b (Qodo's review of S137+S138): Robot B's edge is a target-first rate measured at its
+    model's 2 to 1, before Exness's spread. A lower bound just above 0 there is below 0 at a
+    trade's 1.76 to 1 after its costs: still unproven, so still the probe size. A rate that
+    clears the costs is sized from that rate, never from the trade's own ratio."""
+    thin = EdgeStats(600, D("0.10"), D("0.03"), D(2))  # its lower bound's rate: 34.3 %
+    c = robot_b("10000", thin)
+    assert c.branch is Branch.PROBE
+    assert "at this trade's 1.76 to 1 after costs, -0.053 R; probe size 0.50 %" in c.reason
+    strong = EdgeStats(600, D("0.50"), D("0.35"), D(2))  # its lower bound's rate: 45 %
+    c = robot_b("10000", strong)
+    assert c.branch in (Branch.EDGE, Branch.CEILING) and c.p_used == D("0.45")
+    assert c.kelly is not None and c.kelly == D("0.45") - D("0.55") / (
+        (D(4) / D("1.90") - D("0.24") / D("1.90")) / (1 + D("0.24") / D("1.90"))
+    )
+
+
 def test_an_unproven_edge_never_trades_a_real_account() -> None:
     for edge in (ROBOT_B_LOSS, None, EdgeStats(MIN_TRADES - 1, D("0.5"), D("0.3"))):
         c = robot_b("10000", edge, Kind.REAL)

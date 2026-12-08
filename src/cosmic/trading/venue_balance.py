@@ -16,6 +16,9 @@ reconciliation fails on the balance, and new exposure stays blocked. Accepting i
   (the route); a reconciliation follows at once.
 - when the money the system manages changes, R08's high-water mark counts from then (S100):
   the old money's best is not a loss of the new money (``context_builder.loss_history``).
+- S139b (Qodo's review of S137+S138): accepting and giving all the money lock the account first,
+  so two presses at once move the money once; giving all of it trusts only a fresh report of the
+  account's own MT5 login (``broker_balance(now=)``).
 """
 
 from __future__ import annotations
@@ -32,10 +35,10 @@ from cosmic.audit.service import Actor, record
 from cosmic.core.errors import ConflictError
 from cosmic.core.money import ZERO
 from cosmic.db.schema_execution import reconciliation_items, reconciliation_runs
-from cosmic.db.schema_trading import bridge_state
+from cosmic.db.schema_trading import accounts, bridge_state
 from cosmic.trading import ledger
 from cosmic.trading.accounts import Account
-from cosmic.trading.brokers.mt5_bridge import BY_ADAPTER, VENUE_EXNESS
+from cosmic.trading.brokers.mt5_bridge import BY_ADAPTER, VENUE_EXNESS, opened_on, report_problem
 
 STEP = "BALANCES"
 
@@ -63,6 +66,17 @@ class Gap:
     @property
     def outside_after(self) -> Decimal:
         return self.hfm - self.managed_after
+
+    @property
+    def changes(self) -> bool:
+        """Accepting it would change the books (S139b: once accepted, the next check has not yet
+        passed, and accepting again changes nothing)."""
+        return self.managed_after != self.managed or self.outside_after != self.outside
+
+
+async def _lock(conn: AsyncConnection, account: Account) -> None:
+    """One change of this account's money at a time (S139b: two presses at once)."""
+    await conn.execute(select(accounts.c.id).where(accounts.c.id == account.id).with_for_update())
 
 
 async def gap(conn: AsyncConnection, account: Account) -> Gap | None:
@@ -123,6 +137,7 @@ async def gap(conn: AsyncConnection, account: Account) -> Gap | None:
 async def accept(conn: AsyncConnection, account: Account, *, actor: Actor, now: datetime) -> Gap:
     """Book HFM's balance for this demo account (see the module's description). Refuses when
     there is nothing the owner may accept."""
+    await _lock(conn, account)
     found = await gap(conn, account)
     if found is None:
         raise ConflictError(
@@ -184,14 +199,31 @@ async def amounts(conn: AsyncConnection, account: Account) -> tuple[Decimal, Dec
     return books.get(("CASH", quote), ZERO), books.get(("UNMANAGED", quote), ZERO)
 
 
-async def broker_balance(conn: AsyncConnection, account: Account) -> Decimal | None:
-    """The balance the account's own terminal reports, in its currency; None when unknown."""
+async def broker_balance(
+    conn: AsyncConnection, account: Account, now: datetime | None = None
+) -> Decimal | None:
+    """The balance the account's own terminal reports, in its currency; None when unknown. With
+    ``now`` (S139b: before money is moved on it), only from a fresh report of the MT5 login the
+    account was opened on, as an order would need (``mt5_bridge.report_problem``)."""
     bridge = BY_ADAPTER.get(account.broker_adapter or "")
     if bridge is None:
         return None
-    snap = await conn.scalar(
-        select(bridge_state.c.snapshot).where(bridge_state.c.bridge == bridge.name)
-    )
+    row = (
+        await conn.execute(
+            select(bridge_state.c.snapshot, bridge_state.c.received_at).where(
+                bridge_state.c.bridge == bridge.name
+            )
+        )
+    ).first()
+    snap = row.snapshot if row is not None else None
+    if now is not None and (
+        row is None
+        or report_problem(
+            snap or {}, row.received_at, now, await opened_on(conn, account.broker_adapter or "")
+        )
+        is not None
+    ):
+        return None
     acct = (snap or {}).get("account") or {}
     if acct.get("currency") != account.base_currency or acct.get("balance") is None:
         return None
@@ -210,6 +242,7 @@ async def manage_all(
     bridge = BY_ADAPTER.get(account.broker_adapter or "")
     if bridge is None or account.kind != "SANDBOX" or account.status != "ACTIVE":
         raise ConflictError("only a robot's own demo account can be given all its money")
+    await _lock(conn, account)
     snap = await conn.scalar(
         select(bridge_state.c.snapshot).where(bridge_state.c.bridge == bridge.name)
     )
@@ -220,8 +253,13 @@ async def manage_all(
     if any(book == "POSITION" and amount != ZERO for (book, _), amount in books.items()):
         raise ConflictError("a trade is open in the books: wait until it closes")
     managed, outside = await amounts(conn, account)
-    broker = await broker_balance(conn, account)
-    if broker is None or broker != managed + outside:
+    broker = await broker_balance(conn, account, now)
+    if broker is None:
+        raise ConflictError(
+            "its terminal has not reported this account's own MT5 login just now: wait a minute "
+            "and press again"
+        )
+    if broker != managed + outside:
         raise ConflictError(
             "the books do not hold the broker's balance yet: accept the broker's balance first"
         )

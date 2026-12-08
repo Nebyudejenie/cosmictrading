@@ -379,15 +379,19 @@ async def start_robot_b(
     return granted
 
 
-async def gold_mandates(conn: AsyncConnection, now: datetime) -> list[mandates.Mandate]:
+async def gold_mandates(
+    conn: AsyncConnection, now: datetime, *, dormant_too: bool = False
+) -> list[mandates.Mandate]:
     """The active runs of the demo robots' rules. S139: a run on an HFM account only while HFM's
-    code is on (``exness_only.HFM``): dormant, it neither decides, self-tests, nor shows."""
+    code is on (``exness_only.HFM``): dormant, it neither decides, self-tests, nor shows.
+    ``dormant_too`` (S139b, Qodo's last S139 review): those runs too, for what only takes risk
+    away (OFF), so a dormant run can still be ended."""
     found = [
         m
         for m in await mandates.active_mandates(conn, now)
         if m.strategy_key in mandates.GOLD_HFM_RULES
     ]
-    if not found or exness_only.hfm():
+    if not found or dormant_too or exness_only.hfm():
         return found
     adapters = {
         r.id: r.broker_adapter

@@ -112,3 +112,35 @@ def test_no_trade_yet_is_100_usd() -> None:
     assert cent_book.line(b) == (
         "Robot A: 100.00 USD, no demo trade to replay yet (SIMULATED 100 USD Cent book)"
     )
+
+
+def test_yesterday_s_day_halt_is_over_on_the_next_server_day() -> None:
+    """S139b (Qodo's review of S137+S138): the book's state for a new trade is today's; a day's
+    halt from yesterday's last trade is not shown as still in force."""
+    losses = [_sell(i, "-15") for i in range(5)]  # the day's 6 % lost
+    assert "until the next server day" in cent_book.run(ROBOT_B, losses, lambda _t: UNPROVEN).now
+    today = cent_book.run(ROBOT_B, losses, lambda _t: UNPROVEN, T0 + timedelta(days=1))
+    assert "until the next server day" not in today.now
+    assert today.now.startswith("next trade: 1 % x")
+
+
+def test_after_its_first_100_trades_a_real_account_may_take_its_2_percent_ceiling() -> None:
+    """S139b: the real rules beside each trade use the first 100 trades' cap of 1 % only for
+    those trades."""
+    wins = [_sell(i, "0.10") for i in range(101)]
+    b = cent_book.run(ROBOT_B, wins, lambda _t: PROVEN)
+    assert "capped at the ceiling 1.00 %" in b.rows[99].real_today
+    assert b.rows[100].real_takes and "capped at the ceiling" not in b.rows[100].real_today
+
+
+def test_a_halted_book_never_says_a_real_account_would_take_the_trade() -> None:
+    """S139b: with a proven edge, a trade the day's breaker refuses is one a real account would
+    not take either, for the same reason."""
+    losses = [_sell(i, "-15") for i in range(6)]
+    b = cent_book.run(ROBOT_B, losses, lambda _t: PROVEN)
+    halted = [r for r in b.rows if r.refused]
+    assert halted
+    for r in halted:
+        assert not r.real_takes
+        assert r.real_today.startswith("a real account would not take it today: ")
+        assert "until the next server day" in r.real_today

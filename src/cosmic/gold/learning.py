@@ -24,6 +24,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -197,23 +198,46 @@ def result_in_r(net: Decimal, qty: object, entry: object, plan: object) -> Decim
     return (net / risk).quantize(Decimal("0.01"), ROUND_HALF_UP) if risk > 0 else None
 
 
+def entry_fills() -> Any:
+    """Each intent's entry as filled (S139b, Qodo's review of S137+S138): the ounces filled and
+    their average price, so a trade's R is of what was really at risk; a trade without a fill
+    recorded keeps its plan's."""
+    qty = func.sum(orders.c.filled_qty)
+    return (
+        select(
+            orders.c.intent_id,
+            qty.label("qty"),
+            (func.sum(orders.c.filled_qty * orders.c.avg_fill_price) / qty).label("price"),
+        )
+        .where(
+            orders.c.purpose == "ENTRY",
+            orders.c.filled_qty > 0,
+            orders.c.avg_fill_price.is_not(None),
+        )
+        .group_by(orders.c.intent_id)
+        .subquery("entry_fills")
+    )
+
+
 async def _closed(
     conn: AsyncConnection, m: mandates.Mandate
 ) -> list[tuple[object, Decimal, datetime, str | None, Decimal | None]]:
     """This robot's closed learning trades (each opened in learning mode says so on its
     intent): (review, net, when, trade code, its result in R)."""
+    filled = entry_fills()
     rows = await conn.execute(
         select(
             post_trade_reviews.c.id,
             post_trade_reviews.c.realized_pnl,
             post_trade_reviews.c.created_at,
             trade_intents.c.trade_code,
-            trade_intents.c.quantity,
-            trade_intents.c.limit_price,
+            func.coalesce(filled.c.qty, trade_intents.c.quantity).label("quantity"),
+            func.coalesce(filled.c.price, trade_intents.c.limit_price).label("limit_price"),
             trade_intents.c.management_plan,
         )
         .select_from(post_trade_reviews)
         .join(trade_intents, trade_intents.c.id == post_trade_reviews.c.intent_id)
+        .outerjoin(filled, filled.c.intent_id == trade_intents.c.id)
         .where(
             trade_intents.c.account_id == m.account_id,
             trade_intents.c.details["mandate_id"].astext == str(m.id),
