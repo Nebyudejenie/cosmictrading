@@ -3722,4 +3722,8 @@ The owner asked to trade their real account from the dashboard now. That stays l
     - the account-stop button refuses a run that changed after the page was read;
     - the card warns as soon as the 24-hour exit would wait (its own price check);
     - an unreadable policy leaves the card standing.
+- **Qodo's fourth review (PR #3, 2026-12-07):** 2 new findings, both High. Both fixed.
+  - **A robot's decision takes the authority state shared before it writes anything** (`controls.decision_locks`). Without this, Robot B reaching its profit goal could deadlock with the owner's emergency stop.
+  - **`expire_sweep` locks all its entries in one id-ordered pass.** Without this, it could deadlock with a robot's stop across an older expired proposal and a newer entry.
+  - Two race tests on two connections, each failing on the code before.
 - **Unchanged:** sizes, signals, exits, Robot B's own limits, the 100 USD run, every real account.

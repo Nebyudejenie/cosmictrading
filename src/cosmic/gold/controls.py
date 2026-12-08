@@ -26,7 +26,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import Actor
@@ -386,6 +386,24 @@ def day_room(m: mandates.Mandate, r: Results, risk: Decimal) -> str | None:
             f"limit of {m.daily_loss_limit:,.2f} (lost so far {lost:,.2f})"
         )
     return None
+
+
+async def decision_locks(conn: AsyncConnection, mandate_id: uuid.UUID) -> None:
+    """The locks a robot's decision for one run takes first, at the start of its own
+    transaction (S139a, Qodo's fourth review): the run's own lock (one decision of a run at a
+    time), then the authority state shared, before it writes anything.
+
+    Whatever the decision writes afterwards (a status and its audit record, a withdrawal, a
+    proposal) then keeps the one order every writer of an entry keeps: the authority state, the
+    entries, their approvals, the audit chain. The owner's emergency stop holds the authority
+    state alone before its own audit record, so it waits for a decision under way to finish and
+    never deadlocks with it (a deadlock would undo one of them: the emergency stop, or a
+    robot's stop for good)."""
+    await conn.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+        {"k": f"gold-hfm:{mandate_id}"},
+    )
+    await get_state(conn, lock="share")
 
 
 async def withdraw_entries(

@@ -58,4 +58,10 @@
     - `test_a_robot_s_stop_never_deadlocks_with_whatever_else_holds_its_entry` (send, revoke, expiry, emergency);
     - `test_an_approval_is_void_once_its_account_s_rules_changed_even_if_put_back`;
     - additions to `..._two_locks` and `test_a_new_learning_run_counts_its_account_s_best_from_its_own_start`.
+- **Qodo's fourth review (PR #3, 0ea4d0d):** 2 new findings, both High. Both fixed.
+  - **A robot's decision takes the authority state first.** Each robot decision transaction (`controls.decision_locks`: Robot A, Robot B, the daily robot, the self-test) takes its run's own lock and then the authority state, shared, before it writes anything. Robot B reaching a profit goal writes its status and audit record and then withdraws its entries. Before this fix it took the authority state only at the withdrawal, so an emergency stop pressed between the two could deadlock with it: the emergency stop holds the authority state and waits for the audit chain. Now the emergency stop waits for the decision to finish.
+  - **The expiry sweep locks every entry it may touch in one pass, in id order.** This covers both an entry with a stale approval and an entry that expired itself. Two passes are each ordered but not together, so a robot's stop could hold an older expired proposal while the sweep held a newer entry.
+  - **Tests** (`tests/trading/test_robots_on_exness.py`). Each races the real code on two connections and fails on 0ea4d0d:
+    - `test_robot_b_s_profit_goal_never_deadlocks_with_the_emergency_stop`;
+    - `test_the_expiry_sweep_never_deadlocks_with_a_robot_s_stop_across_its_entries`.
 

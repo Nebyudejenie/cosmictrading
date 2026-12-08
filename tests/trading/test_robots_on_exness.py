@@ -26,7 +26,7 @@ from typing import Any
 
 import pytest
 from bridge.cosmic_mt5_bridge import Bridge, Config, Journal, _fingerprint
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 
 from cosmic.audit.service import record as audit_record
 from cosmic.core.config import Settings
@@ -35,13 +35,14 @@ from cosmic.core.ids import uuid7
 from cosmic.db.engine import Database
 from cosmic.db.schema import incidents, notifications
 from cosmic.db.schema_execution import approvals, orders, trade_intents, trading_mandates
-from cosmic.db.schema_gold import gold_hfm_decisions, robot_starts
+from cosmic.db.schema_gold import gold_hfm_decisions, robot_controls, robot_starts
 from cosmic.db.schema_market import bars, instruments, sources
 from cosmic.db.schema_trading import accounts, bridge_state, equity_snapshots
 from cosmic.gold import board, controls, hfm_demo, learning, robot_setup, sim, trend_test
 from cosmic.market import hfm_candles
 from cosmic.notify.telegram import robots as telegram_robots
-from cosmic.trading import mandates, venue_balance
+from cosmic.trading import approvals as approval_flow
+from cosmic.trading import killswitch, mandates, venue_balance
 from cosmic.trading.accounts import get_account
 from cosmic.trading.approvals import expire_sweep
 from cosmic.trading.approvals import revoke as revoke_approval
@@ -61,12 +62,13 @@ from cosmic.trading.brokers.mt5_bridge import (
     symbols_of,
 )
 from cosmic.trading.context_builder import account_state, critical_categories, money_restarted_at
+from cosmic.trading.modes import Mode
 from cosmic.trading.policy import active_policy, change_policy
 from cosmic.trading.risk.checks import Status, loss_limits
 from cosmic.trading.services import TradingServices
 from cosmic.web.app import create_app
 from tests.helpers import client_for, csrf_from, full_login, principal_for
-from tests.mt5_emulator import MT5Emulator
+from tests.mt5_emulator import POSITION_TYPE_BUY, MT5Emulator
 from tests.trading.test_gold_m1 import _setup
 from tests.trading.test_gold_sim import World
 from tests.trading.test_gold_trend_test import RISING_HOURS, TURN_UP
@@ -1407,6 +1409,176 @@ async def test_a_robot_s_stop_never_deadlocks_with_whatever_else_holds_its_entry
         assert states == {"CONSUMED"} if other == "send" else states == {"REVOKED"}
         if other == "expiry":
             assert outcome is not None  # the sweep committed too, finding it withdrawn
+
+
+async def _in_turn(db: Database, pid: list[int], step: Any) -> Any:
+    """``step`` in its own transaction, its backend's pid noted for ``_waits_for_a_lock``."""
+    async with db.transaction() as conn:
+        pid.append(int(await conn.scalar(text("SELECT pg_backend_pid()"))))
+        await conn.execute(text("SET LOCAL lock_timeout = '10s'"))
+        return await step(conn)
+
+
+async def _next_minute(h: Hfm, w: World, emus: dict[str, MT5Emulator], bid: str, ask: str) -> None:
+    """A minute later, a new 1-minute setup; gold at Exness and the reference quote at bid/ask."""
+    await _later(h, emus, 59)
+    await _setup(w)
+    for emu in emus.values():
+        emu.move("XAUUSD", bid, ask)
+    await _later(h, emus, 1)
+    await paxg(h.env.db, h.env.clock, bid, ask)
+
+
+async def test_robot_b_s_profit_goal_never_deadlocks_with_the_emergency_stop(
+    settings: Settings, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S139a, Qodo's fourth review: Robot B reaches its profit goal, records its stop for good
+    (its status and its audit record) and is about to withdraw its waiting entries when the
+    owner presses the emergency stop. A robot's decision takes the authority state shared before
+    it writes anything, so the emergency stop waits for the decision under way: both commit,
+    never a deadlock (which would undo the emergency stop or the robot's stop)."""
+    h, emus, adapters, w = await _exness_world(settings, db)
+    t1 = emus[BRIDGE_EXNESS_1]
+    async with _terminals(h, emus, tmp_path):
+        m = await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
+        await _setup(w)
+        await _later(h, emus, 1)
+        assert await hfm_demo.decide(db, h.env.clock.now()) == [f"{m.id}:PROPOSED"]
+        for _ in range(4):
+            await h.env.svc.execution.run_cycle()
+        (pos,) = t1.positions.values()
+        assert pos.type == POSITION_TYPE_BUY
+        # gold 3.00 higher: its floating gain passes a daily goal of 0.01 counted with it
+        up = D(str(pos.price_open)) + 3
+        async with db.transaction() as conn:
+            await conn.execute(
+                update(robot_controls)
+                .where(robot_controls.c.mandate_id == m.id)
+                .values(daily_target=D("0.01"), measure=controls.WITH_FLOATING)
+            )
+        await _next_minute(h, w, emus, str(up), str(up + D("0.30")))
+        reached, go = asyncio.Event(), asyncio.Event()
+        withdraw = controls.withdraw_entries
+
+        async def at_the_barrier(conn: Any, *args: Any) -> int:
+            reached.set()  # its status and audit record are written; its withdrawal is next
+            await go.wait()
+            return await withdraw(conn, *args)
+
+        monkeypatch.setattr(controls, "withdraw_entries", at_the_barrier)
+        now = h.env.clock.now()
+        deciding = asyncio.create_task(hfm_demo.decide(db, now))
+        await asyncio.wait_for(reached.wait(), 30)
+        owner = principal_for(h.env.owner, h.env.clock)
+        pid: list[int] = []
+
+        async def emergency(conn: Any) -> Any:
+            return await killswitch.activate(
+                conn, actor=owner.actor, principal=owner, reason="the owner's stop", now=now
+            )
+
+        stopping = asyncio.create_task(_in_turn(db, pid, emergency))
+        async with db.connect() as watch:
+            assert await _waits_for_a_lock(watch, pid)  # for the decision under way
+        go.set()
+        assert await asyncio.wait_for(deciding, 30) == [f"{m.id}:EXIT"]
+        await asyncio.wait_for(stopping, 30)
+        async with db.connect() as conn:
+            authority = await get_state(conn)
+            ctl = await controls.get(conn, m.id)
+        assert authority.mode is Mode.EMERGENCY_STOP  # the emergency stop committed
+        assert ctl is not None and ctl.status == controls.TARGET_REACHED  # and the robot's stop
+        assert "the daily profit goal of 0.01 is reached" in (ctl.status_reason or "")
+
+
+async def test_the_expiry_sweep_never_deadlocks_with_a_robot_s_stop_across_its_entries(
+    settings: Settings, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S139a, Qodo's fourth review: the expiry sweep locks every entry it may touch in one pass,
+    in id order. Robot B's older proposal has no approval and has expired; its newer entry's
+    approval has expired. The sweep holds what it locked when a robot's stop for good comes for
+    both: both commit, the stop stays, and neither entry can still be sent."""
+    h, emus, adapters, w = await _exness_world(settings, db)
+    async with _terminals(h, emus, tmp_path):
+        m = await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
+        await _setup(w)
+        await _later(h, emus, 1)
+        assert await hfm_demo.decide(db, h.env.clock.now()) == [f"{m.id}:PROPOSED"]
+
+        async def newest() -> uuid.UUID:
+            async with db.connect() as conn:
+                found = await conn.scalar(
+                    select(trade_intents.c.id)
+                    .where(trade_intents.c.details["mandate_id"].astext == str(m.id))
+                    .order_by(trade_intents.c.id.desc())
+                    .limit(1)
+                )
+            assert found is not None
+            return found
+
+        older = await newest()
+        # the older one becomes a proposal without an approval, kept aside while the robot
+        # makes its newer entry
+        async with db.transaction() as conn:
+            await conn.execute(
+                update(approvals)
+                .where(approvals.c.intent_id == older)
+                .values(status="REVOKED", status_reason="a proposal without an approval")
+            )
+            await conn.execute(
+                update(trade_intents).where(trade_intents.c.id == older).values(status="BLOCKED")
+            )
+        await _next_minute(h, w, emus, "4100.10", "4100.40")
+        assert await hfm_demo.decide(db, h.env.clock.now()) == [f"{m.id}:PROPOSED"]
+        newer = await newest()
+        assert older < newer  # uuid7: the older entry has the lower id
+        async with db.transaction() as conn:
+            await conn.execute(
+                update(trade_intents).where(trade_intents.c.id == older).values(status="PROPOSED")
+            )
+        later = h.env.clock.now() + timedelta(minutes=20)  # both expired, and the approval
+        reached, go = asyncio.Event(), asyncio.Event()
+        set_status = approval_flow.set_intent_status
+
+        async def at_the_barrier(conn: Any, *args: Any, **kwargs: Any) -> Any:
+            reached.set()  # the newer entry's approval is expired; the sweep holds its locks
+            await go.wait()
+            return await set_status(conn, *args, **kwargs)
+
+        monkeypatch.setattr(approval_flow, "set_intent_status", at_the_barrier)
+
+        async def sweep(conn: Any) -> dict[str, int]:
+            return await expire_sweep(conn, now=later)
+
+        async def stop(conn: Any) -> None:
+            await trend_test.latch(conn, m, "a stop for good", later)
+
+        sweeping = asyncio.create_task(_in_turn(db, [], sweep))
+        await asyncio.wait_for(reached.wait(), 30)
+        pid: list[int] = []
+        stopping = asyncio.create_task(_in_turn(db, pid, stop))
+        async with db.connect() as watch:
+            assert await _waits_for_a_lock(watch, pid)  # for an entry the sweep holds
+        go.set()
+        assert await asyncio.wait_for(sweeping, 30) == {"approvals": 1, "intents": 2}
+        await asyncio.wait_for(stopping, 30)
+        async with db.connect() as conn:
+            ctl = await controls.get(conn, m.id)
+            status = {
+                r.id: r.status
+                for r in await conn.execute(
+                    select(trade_intents.c.id, trade_intents.c.status).where(
+                        trade_intents.c.id.in_([older, newer])
+                    )
+                )
+            }
+            active = await conn.scalar(
+                select(func.count())
+                .select_from(approvals)
+                .where(approvals.c.intent_id.in_([older, newer]), approvals.c.status == "ACTIVE")
+            )
+        assert ctl is not None and ctl.status == controls.LOSS_LIMIT  # the stop committed
+        assert status == {older: "EXPIRED", newer: "EXPIRED"} and active == 0  # never sent
 
 
 async def _hfm_run_of_robot_b(h: Hfm, tmp_path: Path, settings: Settings) -> uuid.UUID:

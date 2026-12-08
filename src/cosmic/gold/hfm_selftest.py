@@ -40,7 +40,7 @@ from cosmic.db.schema_execution import (
 )
 from cosmic.db.schema_gold import gold_hfm_selftests
 from cosmic.db.schema_trading import accounts, bridge_state
-from cosmic.gold import analysis, hfm_demo, sim
+from cosmic.gold import analysis, controls, hfm_demo, sim
 from cosmic.market import data as md
 from cosmic.notify.outbox import notify_owners
 from cosmic.trading import mandates
@@ -133,10 +133,7 @@ async def advance(db: Database, now: datetime) -> list[str]:
     out = await _follow_up_sells(db, now)
     for r in runs:
         async with db.transaction() as conn:
-            await conn.execute(  # the same lock as the mandate's own decisions
-                text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
-                {"k": f"gold-hfm:{r.mandate_id}"},
-            )
+            await controls.decision_locks(conn, r.mandate_id)  # as its decisions take them
             run = (
                 await conn.execute(
                     select(gold_hfm_selftests).where(gold_hfm_selftests.c.id == r.id)

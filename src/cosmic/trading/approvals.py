@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import Actor, record
@@ -318,17 +318,23 @@ async def _account_fields(conn: AsyncConnection, account_id: uuid.UUID) -> dict[
 async def expire_sweep(conn: AsyncConnection, *, now: datetime) -> dict[str, int]:
     """Expire stale approvals and intents. Expired approvals never execute.
 
-    Its locks keep the one order (S139a, Qodo's third review): the authority state shared, the
-    entries in id order, then their approvals, as a send and a robot's stop take them."""
+    Its locks keep the one order (S139a, Qodo's third and fourth reviews): the authority state
+    shared, then every entry it may touch (one with a stale approval, one expired itself) in a
+    single pass in id order, then their approvals, as a send and a robot's stop take them. Two
+    passes would each be in order but not together, and could deadlock with a robot's stop."""
     await get_state(conn, lock="share")
     stale = select(approvals.c.intent_id).where(
         approvals.c.status == "ACTIVE", approvals.c.expires_at <= now
+    )
+    old = (
+        trade_intents.c.status.in_(["PROPOSED", "REQUIRES_REAPPROVAL", "APPROVED"]),
+        trade_intents.c.intent_expires_at <= now,
     )
     held = [
         r.id
         for r in await conn.execute(
             select(trade_intents.c.id)
-            .where(trade_intents.c.id.in_(stale))
+            .where(or_(trade_intents.c.id.in_(stale), and_(*old)))
             .order_by(trade_intents.c.id)
             .with_for_update()
         )
@@ -354,20 +360,10 @@ async def expire_sweep(conn: AsyncConnection, *, now: datetime) -> dict[str, int
             now,
             expected=("APPROVED",),
         )
-    old = (
-        trade_intents.c.status.in_(["PROPOSED", "REQUIRES_REAPPROVAL", "APPROVED"]),
-        trade_intents.c.intent_expires_at <= now,
-    )
-    due = [
-        r.id
-        for r in await conn.execute(
-            select(trade_intents.c.id).where(*old).order_by(trade_intents.c.id).with_for_update()
-        )
-    ]
     expired_intents = list(
         await conn.execute(
             update(trade_intents)
-            .where(*old, trade_intents.c.id.in_(due))
+            .where(*old, trade_intents.c.id.in_(held))  # one expiring just now: the next sweep
             .values(status="EXPIRED", status_reason="intent expired", updated_at=now)
             .returning(trade_intents.c.id, trade_intents.c.trade_code, trade_intents.c.account_id)
         )

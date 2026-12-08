@@ -41,7 +41,7 @@ from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_DOWN, Decimal
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import Actor
@@ -154,10 +154,7 @@ async def decide(db: Database, now: datetime) -> list[str]:
         found = await test_mandates(conn, now)
     for m in found:
         async with db.transaction() as conn:
-            await conn.execute(
-                text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
-                {"k": f"gold-hfm:{m.id}"},
-            )
+            await controls.decision_locks(conn, m.id)
             out.append(await _decide_one(conn, m, now))
     return [x for x in out if x]
 

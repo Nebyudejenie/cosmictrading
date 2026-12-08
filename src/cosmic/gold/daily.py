@@ -25,7 +25,7 @@ from datetime import datetime, timedelta
 from decimal import ROUND_CEILING, Decimal
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.core.ids import uuid7
@@ -33,7 +33,7 @@ from cosmic.core.labels import DataLabel
 from cosmic.core.money import ZERO
 from cosmic.db.engine import Database
 from cosmic.db.schema_gold import gold_hfm_decisions
-from cosmic.gold import hfm_demo, hfm_selftest, sim
+from cosmic.gold import controls, hfm_demo, hfm_selftest, sim
 from cosmic.market import data as md
 from cosmic.market import hfm_candles
 from cosmic.market import indicators as ind
@@ -147,10 +147,7 @@ async def decide(db: Database, now: datetime) -> list[str]:
         found = await daily_mandates(conn, now)
     for m in found:
         async with db.transaction() as conn:
-            await conn.execute(
-                text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
-                {"k": f"gold-hfm:{m.id}"},
-            )
+            await controls.decision_locks(conn, m.id)
             out.append(await _decide_one(conn, m, now))
     return [x for x in out if x]
 
