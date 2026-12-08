@@ -3734,6 +3734,8 @@ The owner asked to trade their real account from the dashboard now. That stays l
 - **The change (ADR-053; `trading/mandates.usage`, `CAP_COUNTS_FILLS`):**
   - Robot B's cap counts an approved entry that filled, or that may still fill (an entry on its way counts until it is known not to fill).
   - A requoted, expired or refused entry never counts.
+  - An approved entry never handed on for sending stops counting once its time to leave (1 s) has passed: it is never sent. An entry whose answer was lost keeps its place until its outcome is known (Qodo's review).
   - Nothing else changes: the daily loss limit, the other limits, and every other rule's cap.
 - **Test:** `tests/trading/test_robot_b_cap.py`. Seven unfilled entries in one day (five requoted, one expired, one refused by the terminal) leave the count at 0. The eighth fills and counts 1.
+- **Qodo's review (PR #5):** 3 findings, none High, all fixed. The slot of an entry past its time to leave is freed at once. A test runs both sides of the cap on one day. The ADR no longer promises a maximum realised loss: a gap past the stop can exceed the daily limit before it stops new entries.
 - **Unchanged:** signals, sizes, exits, Robot A, every real account.

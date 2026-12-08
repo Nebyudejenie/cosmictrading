@@ -15,6 +15,8 @@
 
 1. **For Robot B's rule (`CAP_COUNTS_FILLS = {gold_m1}`), the cap counts an approved entry that filled, or that may still fill.**
    - An entry still on its way (`IN_FLIGHT`) counts until it is known not to fill, so five fills in a day are never passed.
+   - An approved entry that was never handed on for sending stops counting once its time to leave has passed (`mandates.too_late`: its decision plus `send_within_ms`, 1 s). The bridge refuses to send it after that time. This frees its place at once, without waiting for the execution's next cycle or the expiry sweep.
+   - An entry handed on whose answer was lost (`UNKNOWN_ORDER_STATE`) may have filled. It keeps its place past that time, until its outcome is known.
    - An entry requoted, expired, or refused by the broker or its terminal (`EXECUTION_FAILED`, with no fill on its entry order) never counts.
    - A part-filled entry counts.
 2. **Nothing else changes:**
@@ -25,5 +27,15 @@
 
 ## Consequences
 
-- Robot B can take as many setups in a day as the broker's refusals require until five fill. Its losses are still bounded by the daily loss limit (30 USD) and its per-trade size.
-- **Test:** `tests/trading/test_robot_b_cap.py`. Seven entries in one day go unfilled (five requoted, one expired, one refused by the terminal); the count stays 0. The eighth fills and is the first to count.
+- Robot B can take as many setups in a day as the broker's refusals require until five fill. The daily loss checks are unchanged.
+  - They admit an entry by its estimated loss at its stop. Once the day's realised loss reaches the limit (30 USD), they stop new entries.
+  - They do not guarantee a maximum realised loss. A trade can close beyond its stop when gold gaps, so a day can end more than 30 USD down before the stop takes effect.
+- **Tests** (`tests/trading/test_robot_b_cap.py`):
+  - Seven entries in one day go unfilled (five requoted, one expired, one refused by the terminal), and the count stays 0. The eighth fills and is the first to count.
+  - Qodo's review of S139c, both sides of the cap on one day:
+    1. Four fills.
+    2. A fifth approved entry holds its place.
+    3. Past its time to leave, still unsent, it frees the place with no expiry sweep run.
+    4. A replacement fill takes the place.
+    5. The next setup is refused for the cap, and no order leaves.
+  - An entry whose answer was lost keeps its place past its time.

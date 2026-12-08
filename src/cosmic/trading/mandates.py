@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import secrets
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
@@ -1214,6 +1214,18 @@ def day_start(now: datetime) -> datetime:
     return now.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
+def too_late(details: Mapping[str, Any] | None, now: datetime) -> bool:
+    """Whether an entry's time to leave for its broker has passed: its decision and the time it
+    had to leave within (S87, ``decided_at`` and ``send_within_ms`` in its details), as the
+    execution reads them. An entry without them has no such time."""
+    try:
+        decided = datetime.fromisoformat(str((details or {})["decided_at"]))
+        within = timedelta(milliseconds=int((details or {})["send_within_ms"]))
+    except (KeyError, TypeError, ValueError):
+        return False
+    return now > decided + within
+
+
 async def usage(
     conn: AsyncConnection, m: Mandate, now: datetime, *, exclude: uuid.UUID | None = None
 ) -> Usage:
@@ -1223,22 +1235,20 @@ async def usage(
 
     Its entries are those approved today; for a rule in ``CAP_COUNTS_FILLS`` (Robot B's, S139c)
     only those that filled or may still fill: one requoted, expired or refused at the broker
-    never uses up its daily cap.
+    never uses up its daily cap, nor one never handed on for sending whose time to leave has
+    passed (``too_late``: it is never sent). One handed on keeps its place until its outcome is
+    known, even past that time.
 
     An entry of this mandate that is proposed, approved or executing but not filled yet counts
     as open, with its value at its limit price: it may still fill, so the limits (and the total
     loss stop's worst case) must already include it. ``exclude`` leaves out the proposal being
     decided, which the checks add themselves."""
     start = day_start(now)
-    entries = (
-        select(func.count())
-        .select_from(approvals)
-        .join(trade_intents, trade_intents.c.id == approvals.c.intent_id)
-        .where(
-            approvals.c.mandate_id == m.id,
-            approvals.c.decided_at >= start,
-            trade_intents.c.effect.in_(["OPEN", "INCREASE"]),  # entries, buys or shorts (S66)
-        )
+    approved = approvals.join(trade_intents, trade_intents.c.id == approvals.c.intent_id)
+    today = (
+        approvals.c.mandate_id == m.id,
+        approvals.c.decided_at >= start,
+        trade_intents.c.effect.in_(["OPEN", "INCREASE"]),  # entries, buys or shorts (S66)
     )
     if m.strategy_key in CAP_COUNTS_FILLS:  # S139c: a fill, or one that may still fill
         has_fill = exists().where(
@@ -1246,8 +1256,27 @@ async def usage(
             orders.c.purpose == "ENTRY",
             orders.c.filled_qty > 0,
         )
-        entries = entries.where(or_(has_fill, trade_intents.c.status.in_(IN_FLIGHT)))
-    trades = await conn.scalar(entries)
+        handed_on = exists().where(
+            orders.c.intent_id == trade_intents.c.id, orders.c.purpose == "ENTRY"
+        )
+        on_its_way = trade_intents.c.status.in_(IN_FLIGHT)
+        trades = (
+            await conn.scalar(
+                select(func.count()).select_from(approved).where(*today, or_(has_fill, on_its_way))
+            )
+            or 0
+        )
+        # Qodo's review of S139c: approved, never handed on for sending, and past its time to
+        # leave: never sent (the bridge refuses it, S87), so its place is free now, not only
+        # once the next execution cycle has written so.
+        unsent = await conn.execute(
+            select(trade_intents.c.details)
+            .select_from(approved)
+            .where(*today, on_its_way, ~has_fill, ~handed_on)
+        )
+        trades -= sum(1 for r in unsent if too_late(r.details, now))
+    else:
+        trades = await conn.scalar(select(func.count()).select_from(approved).where(*today)) or 0
     held = (
         await conn.execute(
             select(

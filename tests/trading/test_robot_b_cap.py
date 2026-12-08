@@ -6,20 +6,23 @@ cap still counts its approved entries."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from cosmic.core.config import Settings
 from cosmic.db.engine import Database
 from cosmic.db.schema_execution import orders, trade_intents
 from cosmic.db.schema_gold import gold_hfm_decisions
+from cosmic.db.schema_trading import positions
 from cosmic.gold import hfm_demo, robot_setup
 from cosmic.trading import mandates
-from cosmic.trading.brokers.mt5_bridge import BRIDGE_EXNESS_1, BRIDGE_EXNESS_2
-from tests.mt5_emulator import MT5Emulator
+from cosmic.trading.brokers.base import BrokerAmbiguousError, SubmitRequest, SubmitResult
+from cosmic.trading.brokers.mt5_bridge import BRIDGE_EXNESS_1, BRIDGE_EXNESS_2, HfmBridgeAdapter
+from tests.mt5_emulator import POSITION_TYPE_BUY, MT5Emulator
 from tests.trading.test_gold_m1 import _setup
 from tests.trading.test_gold_sim import World
 from tests.trading.test_hfm import Hfm, paxg
@@ -138,3 +141,125 @@ async def test_unfilled_expired_and_requoted_entries_never_count_toward_robot_b_
 def test_only_robot_b_s_rule_counts_fills() -> None:
     """Every other rule's cap still counts its approved entries (the owner chose for Robot B)."""
     assert frozenset({mandates.GOLD_M1}) == mandates.CAP_COUNTS_FILLS
+
+
+async def _entry_orders(db: Database, m: mandates.Mandate) -> int:
+    async with db.connect() as conn:
+        return int(
+            await conn.scalar(
+                select(func.count())
+                .select_from(orders)
+                .join(trade_intents, trade_intents.c.id == orders.c.intent_id)
+                .where(
+                    orders.c.purpose == "ENTRY",
+                    trade_intents.c.details["mandate_id"].astext == str(m.id),
+                )
+            )
+            or 0
+        )
+
+
+async def _fill_and_take_profit(
+    h: Hfm, w: World, emus: dict[str, MT5Emulator], m: mandates.Mandate
+) -> None:
+    """One more trade of Robot B: filled at Exness, then closed there at its target (a win, so
+    no loss rule stops it), and the books caught up."""
+    t1 = emus[BRIDGE_EXNESS_1]
+    assert await _decide(h, w, emus) == [f"{m.id}:PROPOSED"]
+    await _send(h)
+    (pos,) = t1.positions.values()
+    tp = D(str(pos.tp))
+    if pos.type == POSITION_TYPE_BUY:
+        t1.move("XAUUSD", str(tp), str(tp + D("0.30")))
+    else:
+        t1.move("XAUUSD", str(tp - D("0.30")), str(tp))
+    assert not t1.positions  # Exness closed it at its target
+    for _ in range(20):
+        await _later(h, emus, 1)
+        await _send(h)
+        await h.env.svc.reconciler.reconcile(m.account_id, trigger="test")
+        async with h.env.db.connect() as conn:
+            held = await conn.scalar(
+                select(func.count())
+                .select_from(positions)
+                .where(positions.c.account_id == m.account_id, positions.c.quantity != 0)
+            )
+        if not held:
+            return
+    raise AssertionError("the books never saw the trade closed")
+
+
+async def test_robot_b_s_fifth_place_is_held_while_its_entry_may_fill_and_a_sixth_is_refused(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """Both sides of the cap of five, on one day (Qodo's review of S139c): an approved entry
+    that may still fill holds a place; one never handed on for sending and past its time to
+    leave frees it at once (no expiry sweep needed); a replacement fill takes it; then the next
+    setup is refused for the cap, and no order leaves."""
+    h, emus, adapters, w = await _exness_world(settings, db)
+    t1 = emus[BRIDGE_EXNESS_1]
+    async with _terminals(h, emus, tmp_path):
+        m = await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
+        for n in range(1, 5):
+            await _fill_and_take_profit(h, w, emus, m)
+            assert await _used(h, m) == n
+        # the fifth: approved, not yet handed on for sending; it may still fill
+        assert await _decide(h, w, emus) == [f"{m.id}:PROPOSED"]
+        assert await _used(h, m) == 5
+        # two seconds later, still not handed on: past its time to leave (1 s), never sent
+        h.env.clock.advance(seconds=2)
+        assert await _used(h, m) == 4
+        await _send(h)  # the execution finds it too late: nothing leaves
+        order, intent, why = await _last_entry(db, m)
+        assert (order, intent) == ("REJECTED", "EXECUTION_FAILED") and "too late" in (why or "")
+        assert not t1.positions and await _used(h, m) == 4
+        # a replacement fills and takes the fifth place
+        await _fill_and_take_profit(h, w, emus, m)
+        assert await _used(h, m) == 5
+        sent = await _entry_orders(db, m)
+        (said,) = await _decide(h, w, emus)
+        assert said.startswith(f"{m.id}:") and not said.endswith(":PROPOSED")
+        assert "today's 5 auto trades are used" in said
+        assert await _entry_orders(db, m) == sent and not t1.positions  # nothing left
+
+
+async def test_an_entry_whose_sending_is_uncertain_keeps_its_place_past_its_time(
+    settings: Settings, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Qodo's review of S139c: an entry handed on for sending whose answer was lost may have
+    filled; it keeps its place in the cap past its time to leave, until its outcome is known."""
+    h, emus, adapters, w = await _exness_world(settings, db)
+    async with _terminals(h, emus, tmp_path):
+        m = await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
+        assert await _decide(h, w, emus) == [f"{m.id}:PROPOSED"]
+
+        async def no_answer(
+            self: HfmBridgeAdapter, account: object, req: SubmitRequest
+        ) -> SubmitResult:
+            raise BrokerAmbiguousError("the bridge did not answer: outcome unknown")
+
+        monkeypatch.setattr(HfmBridgeAdapter, "submit_order", no_answer)
+        async with db.connect() as conn:
+            intent_id = await conn.scalar(
+                select(trade_intents.c.id).where(
+                    trade_intents.c.details["mandate_id"].astext == str(m.id),
+                    trade_intents.c.status == "APPROVED",
+                )
+            )
+        assert intent_id is not None
+        outcome = await h.env.svc.execution.execute_intent(intent_id)
+        assert outcome.code == "UNKNOWN"
+        order, intent, _ = await _last_entry(db, m)
+        assert (order, intent) == ("UNKNOWN_ORDER_STATE", "EXECUTING")
+        h.env.clock.advance(seconds=5)  # well past its time to leave
+        assert await _used(h, m) == 1  # it may have filled: its place is kept
+
+
+def test_an_entry_s_time_to_leave_is_read_as_the_execution_reads_it() -> None:
+    at = datetime(2026, 12, 8, 9, 0, tzinfo=UTC)
+    details = {"decided_at": at.isoformat(), "send_within_ms": 1000}
+    assert not mandates.too_late(details, at + timedelta(milliseconds=1000))
+    assert mandates.too_late(details, at + timedelta(milliseconds=1001))
+    assert not mandates.too_late({}, at + timedelta(days=1))  # no time set: never too late
+    assert not mandates.too_late(None, at)
+    assert not mandates.too_late({"decided_at": "soon", "send_within_ms": 1000}, at)
