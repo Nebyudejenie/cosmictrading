@@ -24,9 +24,11 @@ reconciliation fails on the balance, and new exposure stays blocked. Accepting i
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -38,7 +40,12 @@ from cosmic.db.schema_execution import reconciliation_items, reconciliation_runs
 from cosmic.db.schema_trading import accounts, bridge_state
 from cosmic.trading import ledger
 from cosmic.trading.accounts import Account
-from cosmic.trading.brokers.mt5_bridge import BY_ADAPTER, VENUE_EXNESS, opened_on, report_problem
+from cosmic.trading.brokers.mt5_bridge import (
+    BY_ADAPTER,
+    VENUE_EXNESS,
+    opening_login,
+    report_problem,
+)
 
 STEP = "BALANCES"
 
@@ -137,8 +144,27 @@ async def gap(conn: AsyncConnection, account: Account) -> Gap | None:
 async def accept(conn: AsyncConnection, account: Account, *, actor: Actor, now: datetime) -> Gap:
     """Book HFM's balance for this demo account (see the module's description). Refuses when
     there is nothing the owner may accept."""
+    found = await _accept(conn, account, actor=actor, now=now, if_needed=False)
+    assert found is not None  # refused otherwise
+    return found
+
+
+async def accept_if_needed(
+    conn: AsyncConnection, account: Account, *, actor: Actor, now: datetime
+) -> Gap | None:
+    """As ``accept`` for a learning run's START (S139b, Qodo's review of PR #4), decided under
+    the account's lock: an acceptance that committed just before, or while this waited for the
+    lock, is found done rather than refused. None when nothing is left to accept."""
+    return await _accept(conn, account, actor=actor, now=now, if_needed=True)
+
+
+async def _accept(
+    conn: AsyncConnection, account: Account, *, actor: Actor, now: datetime, if_needed: bool
+) -> Gap | None:
     await _lock(conn, account)
     found = await gap(conn, account)
+    if if_needed and (found is None or not found.changes):
+        return None
     if found is None:
         raise ConflictError(
             "there is no balance difference to accept: the account is not a demo account, "
@@ -204,7 +230,8 @@ async def broker_balance(
 ) -> Decimal | None:
     """The balance the account's own terminal reports, in its currency; None when unknown. With
     ``now`` (S139b: before money is moved on it), only from a fresh report of the MT5 login the
-    account was opened on, as an order would need (``mt5_bridge.report_problem``)."""
+    account was opened on (``opening_login``, never inferred), as an order would need
+    (``mt5_bridge.report_problem``); None when that login is not recorded."""
     bridge = BY_ADAPTER.get(account.broker_adapter or "")
     if bridge is None:
         return None
@@ -215,16 +242,16 @@ async def broker_balance(
             )
         )
     ).first()
-    snap = row.snapshot if row is not None else None
-    if now is not None and (
-        row is None
-        or report_problem(
-            snap or {}, row.received_at, now, await opened_on(conn, account.broker_adapter or "")
-        )
-        is not None
-    ):
-        return None
-    acct = (snap or {}).get("account") or {}
+    snap = (row.snapshot if row is not None else None) or {}
+    if now is not None:
+        login = await opening_login(conn, account.id)
+        if row is None or login is None or report_problem(snap, row.received_at, now, login):
+            return None
+    return _balance(snap, account)
+
+
+def _balance(snap: Mapping[str, Any], account: Account) -> Decimal | None:
+    acct = snap.get("account") or {}
     if acct.get("currency") != account.base_currency or acct.get("balance") is None:
         return None
     return Decimal(str(acct["balance"]))
@@ -243,29 +270,43 @@ async def manage_all(
     if bridge is None or account.kind != "SANDBOX" or account.status != "ACTIVE":
         raise ConflictError("only a robot's own demo account can be given all its money")
     await _lock(conn, account)
-    snap = await conn.scalar(
-        select(bridge_state.c.snapshot).where(bridge_state.c.bridge == bridge.name)
-    )
-    acct = (snap or {}).get("account") or {}
-    if acct.get("positions_total") or acct.get("orders_total") or (snap or {}).get("positions"):
-        raise ConflictError("a trade or an order is open at the broker: wait until it closes")
     books = await ledger.balances(conn, account.id)
     if any(book == "POSITION" and amount != ZERO for (book, _), amount in books.items()):
         raise ConflictError("a trade is open in the books: wait until it closes")
-    managed, outside = await amounts(conn, account)
-    broker = await broker_balance(conn, account, now)
-    if broker is None:
+    quote = account.base_currency
+    managed, outside = books.get(("CASH", quote), ZERO), books.get(("UNMANAGED", quote), ZERO)
+    login = await opening_login(conn, account.id)
+    if login is None:
+        raise ConflictError(
+            "the MT5 login this account was opened on is not recorded: its money is never moved"
+        )
+    # One report, read after the books, answers everything (S139b, Qodo's review of PR #4): its
+    # login and freshness, nothing open there, and its balance. Two reads could disagree.
+    row = (
+        await conn.execute(
+            select(bridge_state.c.snapshot, bridge_state.c.received_at).where(
+                bridge_state.c.bridge == bridge.name
+            )
+        )
+    ).first()
+    snap = (row.snapshot if row is not None else None) or {}
+    if row is None or report_problem(snap, row.received_at, now, login) is not None:
         raise ConflictError(
             "its terminal has not reported this account's own MT5 login just now: wait a minute "
             "and press again"
         )
+    acct = snap.get("account") or {}
+    if acct.get("positions_total") or acct.get("orders_total") or snap.get("positions"):
+        raise ConflictError("a trade or an order is open at the broker: wait until it closes")
+    broker = _balance(snap, account)
+    if broker is None:
+        raise ConflictError("its terminal has not reported this account's balance in its currency")
     if broker != managed + outside:
         raise ConflictError(
             "the books do not hold the broker's balance yet: accept the broker's balance first"
         )
     if outside <= ZERO:
         return managed
-    quote = account.base_currency
     await ledger.post(
         conn,
         account_id=account.id,

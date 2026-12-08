@@ -530,6 +530,7 @@ async def gold_hfm_off(request: Request) -> Response:
     async with st.db.transaction() as conn:
         # every run, a dormant HFM one too (S139b): taking risk away reaches them all
         for m in await hfm_demo.gold_mandates(conn, now, dormant_too=True):
+            adapter = (await get_account(conn, account_id=m.account_id)).broker_adapter
             await mandates.end(
                 conn,
                 mandate_id=m.id,
@@ -537,6 +538,9 @@ async def gold_hfm_off(request: Request) -> Response:
                 by=principal.actor,
                 reason="automation switched off by the owner",
                 now=now,
+                # a dormant broker's run ends unseen (Qodo's review of PR #4): audited, but no
+                # message names the broker kept out of sight
+                quiet=not hfm_demo.served(adapter),
             )
     return RedirectResponse("/gold/sim", status_code=303)
 
@@ -888,9 +892,8 @@ async def gold_test_start(request: Request) -> Response:
         money = trend_test.AMOUNT
         broker = await venue_balance.broker_balance(conn, account)
         if broker is not None and broker >= trend_test.LEARNING_FROM:
-            found_gap = await venue_balance.gap(conn, account)
-            if found_gap is not None and found_gap.changes:  # S139b: accepted just before
-                await venue_balance.accept(conn, account, actor=principal.actor, now=now)
+            # S139b: accepted just before, or by a press that commits while this waits: no-op
+            await venue_balance.accept_if_needed(conn, account, actor=principal.actor, now=now)
             money = await venue_balance.manage_all(
                 conn,
                 account,

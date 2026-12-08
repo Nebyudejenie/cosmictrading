@@ -10,10 +10,12 @@ import uuid
 from datetime import datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
+from typing import Any
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
+from cosmic.audit.service import Actor
 from cosmic.core.config import Settings
 from cosmic.core.errors import ConflictError
 from cosmic.core.ids import uuid7
@@ -22,12 +24,16 @@ from cosmic.db.schema import audit_events, jobs
 from cosmic.db.schema_trading import equity_snapshots
 from cosmic.trading import ledger, venue_balance
 from cosmic.trading.accounts import get_account
+from cosmic.trading.brokers.binance_check import Step
+from cosmic.trading.brokers.hfm_check import CONTRACT_VERSION
+from cosmic.trading.brokers.mt5_bridge import ADAPTER, account_fingerprint, opened_on
 from cosmic.trading.context_builder import account_state, loss_history, money_restarted_at
 from cosmic.trading.policy import RiskPolicyParams, active_policy
 from cosmic.trading.risk.checks import Status, loss_limits
+from cosmic.trading.sandbox import record_contract_run
 from cosmic.web.app import create_app
 from tests.helpers import client_for, csrf_from, full_login, principal_for
-from tests.mt5_emulator import MT5Emulator
+from tests.mt5_emulator import ORDER_STATE_PLACED, ORDER_TYPE_BUY_LIMIT, MT5Emulator
 from tests.trading.test_gold_hfm_demo import _no_hfm_fee
 from tests.trading.test_hfm import bridge_running, build, next_report, open_account
 
@@ -258,3 +264,182 @@ async def test_two_presses_at_once_give_the_money_once_and_only_from_the_account
             )
         assert moved == 1
         assert (await h.env.svc.reconciler.reconcile(h.env.account_id, trigger="test")).passed
+
+
+async def _accepted(h: Any, emu: MT5Emulator, actor: Actor) -> Any:
+    """Its demo at 150,000 USD at the broker, the books holding it (accepted): the system
+    manages 20,000 of it, the rest the owner's; ready to be given all of it."""
+    await open_account(h)
+    await _no_hfm_fee(h)
+    emu.balance = D(150_000)
+    await next_report(emu)
+    assert not (await h.env.svc.reconciler.reconcile(h.env.account_id, trigger="test")).passed
+    async with h.env.db.transaction() as conn:
+        account = await get_account(conn, account_id=h.env.account_id)
+        await venue_balance.accept(conn, account, actor=actor, now=h.env.clock.now())
+    h.env.clock.advance(seconds=1)
+    return account
+
+
+async def test_only_the_login_an_account_was_opened_on_ever_moves_its_money(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """Qodo's review of PR #4 (High): two logins passed the broker contract on one terminal; the
+    account was opened on the older. Only that login, as the record of the account's opening
+    holds it, can give the robot its money, even when the other reports the same balance.
+    Before, the login was inferred from the newest contract run, and the other one was
+    trusted."""
+    emu = MT5Emulator()
+    h = await build(settings, db, emu)
+    actor = principal_for(h.env.owner, h.env.clock).actor
+    async with bridge_running(db, h.env.clock, emu, tmp_path):
+        account = await _accepted(h, emu, actor)
+        own, other = emu.number, 87654321
+        # the other login passes the contract too, after the first and before the account's
+        # opening counts as settled (the 5 minutes the inference allowed)
+        async with db.transaction() as conn:
+            await record_contract_run(
+                conn,
+                steps=[Step("its own contract, passed", True)],
+                key_fingerprint=account_fingerprint(other, emu.server),
+                code_version=CONTRACT_VERSION,
+                started_at=account.created_at + timedelta(minutes=1),
+                finished_at=account.created_at + timedelta(minutes=1),
+                actor=Actor.system("test"),
+                adapter=ADAPTER,
+            )
+            assert await opened_on(conn, ADAPTER) == account_fingerprint(own, emu.server)
+        emu.number = other  # its terminal signed in to the other login: the same balance
+        await next_report(emu)
+        h.env.clock.advance(seconds=1)
+        async with db.transaction() as conn:
+            assert await venue_balance.broker_balance(conn, account) == D(150_000)  # as shown
+            assert await venue_balance.broker_balance(conn, account, h.env.clock.now()) is None
+            with pytest.raises(ConflictError, match="this account's own MT5 login"):
+                await venue_balance.manage_all(
+                    conn, account, actor=actor, now=h.env.clock.now(), why="test"
+                )
+        emu.number = own
+        await next_report(emu)
+        h.env.clock.advance(seconds=1)
+        async with db.transaction() as conn:
+            assert await venue_balance.manage_all(
+                conn, account, actor=actor, now=h.env.clock.now(), why="test"
+            ) == D(150_000)
+
+
+async def test_an_order_reported_while_the_books_are_read_stops_the_money_moving(
+    settings: Settings, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Qodo's review of PR #4: one report, read after the books, answers everything. A report of
+    the account's own login with a pending order and an unchanged balance arrives while the
+    books are read: no money moves."""
+    emu = MT5Emulator()
+    h = await build(settings, db, emu)
+    actor = principal_for(h.env.owner, h.env.clock).actor
+    async with bridge_running(db, h.env.clock, emu, tmp_path):
+        account = await _accepted(h, emu, actor)
+        balances = ledger.balances
+        arrived = False
+
+        async def an_order_arrives(conn: Any, account_id: uuid.UUID) -> Any:
+            nonlocal arrived
+            found = await balances(conn, account_id)
+            if not arrived:
+                arrived = True
+                emu.orders[990001] = {
+                    "ticket": 990001,
+                    "time_setup_msc": emu.now_ms,
+                    "time_done_msc": 0,
+                    "type": ORDER_TYPE_BUY_LIMIT,  # resting at the broker
+                    "state": ORDER_STATE_PLACED,
+                    "magic": 0,
+                    "position_id": 0,
+                    "volume_initial": 0.01,
+                    "volume_current": 0.01,
+                    "price_open": 4000.0,
+                    "sl": 0.0,
+                    "tp": 0.0,
+                    "symbol": "XAUUSD",
+                    "comment": "",
+                }
+                await next_report(emu)
+            return found
+
+        monkeypatch.setattr(ledger, "balances", an_order_arrives)
+        async with db.transaction() as conn:
+            with pytest.raises(ConflictError, match="an order is open at the broker"):
+                await venue_balance.manage_all(
+                    conn, account, actor=actor, now=h.env.clock.now(), why="test"
+                )
+        monkeypatch.undo()
+        async with db.connect() as conn:
+            assert await venue_balance.amounts(conn, account) == (D(20_000), D(130_000))
+
+
+async def test_start_finds_the_balance_accepted_by_a_press_that_committed_while_it_waited(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """Qodo's review of PR #4: a learning run's START accepts the broker's balance only if that
+    is still needed, decided under the account's lock. The owner's own acceptance holds the
+    lock as START begins, then commits: START goes on, and the books hold one acceptance and
+    one transfer."""
+    emu = MT5Emulator()
+    h = await build(settings, db, emu)
+    actor = principal_for(h.env.owner, h.env.clock).actor
+    async with bridge_running(db, h.env.clock, emu, tmp_path):
+        await open_account(h)
+        await _no_hfm_fee(h)
+        emu.balance = D(150_000)
+        await next_report(emu)
+        assert not (await h.env.svc.reconciler.reconcile(h.env.account_id, trigger="test")).passed
+        async with db.connect() as conn:
+            account = await get_account(conn, account_id=h.env.account_id)
+        now = h.env.clock.now() + timedelta(seconds=1)
+        waiting = asyncio.Event()
+
+        pid: list[int] = []
+
+        async def start() -> D:
+            async with db.transaction() as conn:
+                pid.append(int(await conn.scalar(text("SELECT pg_backend_pid()"))))
+                waiting.set()
+                await venue_balance.accept_if_needed(conn, account, actor=actor, now=now)
+                return await venue_balance.manage_all(
+                    conn, account, actor=actor, now=now, why="START"
+                )
+
+        async with db.transaction() as first:
+            await venue_balance.accept(first, account, actor=actor, now=now)
+            pressed = asyncio.create_task(start())
+            await asyncio.wait_for(waiting.wait(), 10)
+            async with db.connect() as watch:  # START waits for the account's lock
+                for _ in range(200):
+                    if await watch.scalar(
+                        text(
+                            "SELECT count(*) FROM pg_stat_activity "
+                            "WHERE pid = :p AND wait_event_type = 'Lock'"
+                        ),
+                        {"p": pid[0]},
+                    ):
+                        break
+                    await asyncio.sleep(0.05)
+                else:
+                    raise AssertionError("START never waited for the account's lock")
+            assert not pressed.done()
+        assert await asyncio.wait_for(pressed, 30) == D(150_000)
+        async with db.connect() as conn:
+            done = {
+                r.action: r.n
+                for r in await conn.execute(
+                    select(audit_events.c.action, func.count().label("n"))
+                    .where(
+                        audit_events.c.action.in_(
+                            ["account.venue_balance_accepted", "account.venue_balance_managed"]
+                        )
+                    )
+                    .group_by(audit_events.c.action)
+                )
+            }
+            assert await venue_balance.amounts(conn, account) == (D(150_000), D(0))
+        assert done == {"account.venue_balance_accepted": 1, "account.venue_balance_managed": 1}

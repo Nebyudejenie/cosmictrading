@@ -35,6 +35,7 @@ from cosmic.core.ids import uuid7
 from cosmic.core.logs import get_logger
 from cosmic.core.money import ZERO, canonical_str
 from cosmic.db.engine import Database
+from cosmic.db.schema import audit_events
 from cosmic.db.schema_execution import orders as orders_t
 from cosmic.db.schema_execution import trade_intents
 from cosmic.db.schema_trading import (
@@ -330,19 +331,48 @@ OTHER_ACCOUNT = "the bridge reports a different account than the one opened here
 NOT_CONTRACT = "hfm-mt5-trade-%"
 
 
+async def opening_login(conn: AsyncConnection, account_id: object) -> str | None:
+    """The fingerprint of the MT5 login an account was opened on, as the audit record of its
+    opening holds it (``account.created``, written in the same transaction as the account): the
+    account's own binding, never inferred (S139b, Qodo's review of PR #4). None when no single
+    such record holds one."""
+    rows = (
+        await conn.execute(
+            select(audit_events.c.payload)
+            .where(
+                audit_events.c.action == "account.created",
+                audit_events.c.entity_type == "account",
+                audit_events.c.entity_id == str(account_id),
+            )
+            .limit(2)
+        )
+    ).all()
+    if len(rows) != 1:
+        return None
+    found = (rows[0].payload or {}).get("key_fingerprint")
+    return str(found) if found else None
+
+
 async def opened_on(conn: AsyncConnection, adapter: str = ADAPTER) -> str | None:
     """The fingerprint of the MT5 account the open HFM account of ``adapter`` was opened on: the
+    login its opening recorded (``opening_login``); for an account opened without one, the
     passed broker contract that let it open. None while no such account is open, or when that is
     unrecorded."""
-    created = await conn.scalar(
-        select(accounts.c.created_at).where(
-            accounts.c.broker_adapter == adapter,
-            accounts.c.kind == "SANDBOX",
-            accounts.c.status == "ACTIVE",
+    row = (
+        await conn.execute(
+            select(accounts.c.id, accounts.c.created_at).where(
+                accounts.c.broker_adapter == adapter,
+                accounts.c.kind == "SANDBOX",
+                accounts.c.status == "ACTIVE",
+            )
         )
-    )
-    if created is None:
+    ).first()
+    if row is None:
         return None
+    own = await opening_login(conn, row.id)
+    if own is not None:
+        return own
+    created = row.created_at
     fp: str | None = await conn.scalar(
         select(broker_contract_runs.c.key_fingerprint)
         .where(

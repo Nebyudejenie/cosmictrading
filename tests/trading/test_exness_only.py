@@ -25,7 +25,7 @@ from cosmic.audit.service import Actor
 from cosmic.core import exness_only
 from cosmic.core.config import Settings
 from cosmic.db.engine import Database
-from cosmic.db.schema import notifications
+from cosmic.db.schema import audit_events, notifications
 from cosmic.db.schema_execution import trading_mandates
 from cosmic.db.schema_trading import accounts
 from cosmic.gold import hfm_demo, robot_setup, trend_test
@@ -363,13 +363,23 @@ async def test_hfm_is_neither_offered_nor_acted_on_and_its_runs_never_decide(
         )
         assert r.status_code in (400, 422) and "Exness only" in r.text
         # OFF still reaches the dormant run (Qodo's last S139 review): it only takes risk away
+        async with db.connect() as conn:
+            told = set(await conn.scalars(select(notifications.c.id)))
         r = await client.post("/gold/hfm/off", data={"csrf_token": token})
         assert r.status_code == 303
     async with db.connect() as conn:
         ended = await conn.scalar(
             select(trading_mandates.c.status).where(trading_mandates.c.id == old)
         )
-    assert ended == "REVOKED"
+        new = list(await conn.execute(select(notifications).where(notifications.c.id.not_in(told))))
+        audited = await conn.scalar(
+            select(audit_events.c.payload).where(
+                audit_events.c.action == "mandate.revoked", audit_events.c.entity_id == str(old)
+            )
+        )
+    assert ended == "REVOKED" and audited is not None  # ended, and audited
+    # told to no one (Qodo's review of PR #4): no message names the broker kept out of sight
+    assert not [n for n in new if n.kind == "mandate_changed"], new
     # an earlier robot assignment to the hidden connection is not shown either
     real = connections.robot_account
 

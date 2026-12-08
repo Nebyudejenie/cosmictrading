@@ -5,11 +5,14 @@ are unchanged."""
 
 from __future__ import annotations
 
+from decimal import Decimal as D
+
 import pytest
 
 from cosmic.notify.telegram.handlers import HELP
-from cosmic.notify.telegram.robots import num, refused_reason
+from cosmic.notify.telegram.robots import _edge_words, num, refused_reason
 from cosmic.notify.telegram.runner import COMMANDS, notification_text
+from cosmic.trading.adaptive_risk import EdgeStats, lcb_after_costs
 
 pytestmark = pytest.mark.exness_market  # the robots on their own Exness demos, as shipped
 
@@ -130,3 +133,16 @@ def test_the_command_menu_and_the_help_lead_with_the_robots() -> None:
     assert all(c.islower() and c.isalpha() and 3 <= len(d) <= 256 for c, d in COMMANDS)
     assert HELP.startswith("Your robots and your money, on demand:\n/robots")
     assert "/why" in HELP and "/stop <reason>" in HELP
+
+
+def test_robot_b_s_card_calls_its_edge_proven_only_after_its_trades_costs() -> None:
+    """Qodo's review of PR #4: Robot B's target-first rate is proven at its model's 2 to 1 but
+    not after a trade's costs (about 1.76 to 1 on Exness): its card says it trades the probe,
+    as its sizing does, until an entry of its own was sized as proven."""
+    rate = EdgeStats(200, D("0.20"), D("0.05"), b=D(2))
+    assert lcb_after_costs(rate, D("1.76")) < 0 < rate.lcb95
+    said = _edge_words(rate)
+    assert "not proven yet, so it trades its probe size" in said and ": proven" not in said
+    assert "at its model's 2 to 1 before costs" in said
+    assert ": proven, so it bets a quarter" in _edge_words(rate, sized={"kelly": "0.04"})
+    assert ": not proven" not in _edge_words(EdgeStats(200, D("0.3"), D("0.1")))  # in R: as before

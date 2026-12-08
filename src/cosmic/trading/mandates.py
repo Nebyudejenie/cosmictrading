@@ -946,10 +946,12 @@ async def end(
     reason: str,
     now: datetime,
     replaced: bool = False,
+    quiet: bool = False,
 ) -> bool:
     """End an active mandate (REVOKED, EXPIRED or STOPPED). False if it had already ended.
     ``replaced``: new settings take its place at once; the owner hears one "settings changed"
-    from the new one, not "OFF" and then "ON" (the owner, 2026-11-04)."""
+    from the new one, not "OFF" and then "ON" (the owner, 2026-11-04). ``quiet``: audited, told
+    to no one (S139b: a dormant broker's run, whose broker stays out of sight)."""
     ended = await conn.execute(
         update(trading_mandates)
         .where(trading_mandates.c.id == mandate_id, trading_mandates.c.status == "ACTIVE")
@@ -976,7 +978,7 @@ async def end(
             reason=f"the real-money auto-trader stopped ({status.lower()}: {reason})",
             now=now,
         )
-    if replaced:
+    if replaced or quiet:
         return True
     await notify_owners(
         conn,

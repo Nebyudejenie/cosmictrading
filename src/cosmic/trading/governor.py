@@ -64,6 +64,7 @@ class State:
     wins: int = 0  # wins since that step was reached
     day: date | None = None
     day_start: Decimal = ZERO
+    day_halted: bool = False  # the day breaker tripped today: held until the next server day
     suspended: bool = False
 
     @property
@@ -76,8 +77,12 @@ def start(kind: Kind, equity: Decimal) -> State:
 
 
 def on_day(s: State, day: date) -> State:
-    """A new server day starts from the equity it opens with."""
-    return s if s.day == day else replace(s, day=day, day_start=s.equity)
+    """A new server day starts from the equity it opens with, and clears the day breaker."""
+    return s if s.day == day else replace(s, day=day, day_start=s.equity, day_halted=False)
+
+
+def _day_loss(s: State) -> Decimal:
+    return (s.day_start - s.equity) / s.day_start if s.day_start > 0 else ZERO
 
 
 def closed(s: State, net: Decimal) -> State:
@@ -98,6 +103,10 @@ def closed(s: State, net: Decimal) -> State:
     out = replace(s, equity=equity, peak=peak, losses=losses, held=held, wins=wins)
     if out.drawdown >= SUSPEND[s.kind]:
         out = replace(out, suspended=True)
+    if _day_loss(out) >= DAY_LOSS:
+        # S139b (Qodo's review of PR #4): once tripped it holds for the day; a later winning exit
+        # of a trade already open never lifts it
+        out = replace(out, day_halted=True)
     return out
 
 
@@ -117,11 +126,15 @@ def verdict(s: State) -> Verdict:
             f"{_pct(SUSPEND[s.kind])}); the owner restarts it",
             "suspended",
         )
-    if s.day_start > 0 and (s.day_start - s.equity) / s.day_start >= DAY_LOSS:
+    if s.day_halted or _day_loss(s) >= DAY_LOSS:
+        now = (
+            f"today's loss is {_pct(_day_loss(s))} of the day's start"
+            if _day_loss(s) >= DAY_LOSS
+            else f"today's loss reached the breaker (now {_pct(_day_loss(s))} of the day's start)"
+        )
         return Verdict(
             ZERO,
-            f"today's loss is {_pct((s.day_start - s.equity) / s.day_start)} of the day's start "
-            f"(the breaker is {_pct(DAY_LOSS)}): no new entry until the next server day",
+            f"{now} (the breaker is {_pct(DAY_LOSS)}): no new entry until the next server day",
             "day breaker",
         )
     streak = s.held

@@ -144,3 +144,31 @@ def test_a_halted_book_never_says_a_real_account_would_take_the_trade() -> None:
         assert not r.real_takes
         assert r.real_today.startswith("a real account would not take it today: ")
         assert "until the next server day" in r.real_today
+
+
+def test_the_real_rules_first_100_are_the_trades_a_real_account_would_have_taken() -> None:
+    """Qodo's review of PR #4: a hundred trades the book replayed but the real rules refused
+    (an unproven edge) leave the next one the real rules would take at the first 100's cap of
+    1 %, not at the 2 % ceiling."""
+    trades = [_sell(i, "0.10") for i in range(101)]
+    b = cent_book.run(ROBOT_B, trades, lambda t: PROVEN if t.code == "T100" else UNPROVEN)
+    assert not any(r.real_takes for r in b.rows[:100]) and len(b.rows) == 101
+    assert b.rows[100].real_takes
+    assert "capped at the ceiling 1.00 %" in b.rows[100].real_today
+
+
+def test_a_later_winning_exit_never_lifts_the_day_s_breaker() -> None:
+    """Qodo's review of PR #4: two trades open; the first closes at a loss past the day's 6 %,
+    the second then wins and brings the day back under it. The breaker holds for the rest of
+    the day, for the book and for the real rules beside it, and ends with the day."""
+    a = _sell(0, "-15", opened=T0, held=timedelta(minutes=10))  # -7.35 USD: past 6 %
+    b = _sell(1, "5", opened=T0 + timedelta(minutes=1), held=timedelta(minutes=20))  # +2.45
+    c = _sell(2, "0.10", opened=T0 + timedelta(minutes=30))
+    book = cent_book.run(ROBOT_B, [a, b, c], lambda _t: PROVEN)
+    first, second, third = book.rows
+    assert first.risk > 0 and second.risk > 0  # both taken
+    assert D(94) < book.balance < D(96)  # the day ended under 6 % lost
+    assert third.refused is not None and "until the next server day" in third.refused
+    assert not third.real_takes and "until the next server day" in third.real_today
+    tomorrow = cent_book.run(ROBOT_B, [a, b, c], lambda _t: PROVEN, T0 + timedelta(days=1))
+    assert "until the next server day" not in tomorrow.now

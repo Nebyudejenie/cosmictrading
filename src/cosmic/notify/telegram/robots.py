@@ -234,16 +234,40 @@ def _edge_words(
     needed: int = 30,
     probe: str = "its broker's smallest trade",
     what: str = "setups",
+    sized: dict[str, Any] | None = None,
 ) -> str:
     """Its edge in plain words (S137): proven, or the probe size until it is. ``needed``: the
-    measured trades its edge needs to count (Robot A's: 100, the owner's rule of 2026-12-06)."""
+    measured trades its edge needs to count (Robot A's: 100, the owner's rule of 2026-12-06).
+    A rate measured at its model's reward to risk (``e.b``, Robot B's) is proven only after each
+    trade's own costs (``adaptive_risk.lcb_after_costs``, S139b: Qodo's review of PR #4): it is
+    called proven only when ``sized``, its latest entry's own size, was a proven one."""
     if e is None:
         return f"No measured edge yet: it trades its probe size ({probe})"
     said = f"Edge {e.mean_r:+.2f} R a trade (at worst {e.lcb95:+.2f} R, {e.n:,} {what} measured)"
     if e.n >= needed and e.lcb95 > 0:
-        return f"{said}: proven, so it bets a quarter of what the edge allows"
+        if not getattr(e, "b", None) or (sized or {}).get("kelly") is not None:
+            return f"{said}: proven, so it bets a quarter of what the edge allows"
+        return (
+            f"{said} at its model's {e.b.normalize():f} to 1 before costs: after its trades' "
+            f"costs not proven yet, so it trades its probe size ({probe})"
+        )
     short = f", fewer than the {needed} it needs" if e.n < needed else ""
     return f"{said}: not proven{short}, so it trades its probe size ({probe})"
+
+
+async def _last_size(conn: AsyncConnection, m: mandates.Mandate) -> dict[str, Any] | None:
+    """The robot's own size for its latest entry, as recorded with it (S137)."""
+    details = await conn.scalar(
+        select(trade_intents.c.details)
+        .where(
+            trade_intents.c.details["mandate_id"].astext == str(m.id),
+            trade_intents.c.effect.in_(["OPEN", "INCREASE"]),
+        )
+        .order_by(desc(trade_intents.c.created_at))
+        .limit(1)
+    )
+    chosen = (details or {}).get("adaptive_risk")
+    return chosen if isinstance(chosen, dict) else None
 
 
 async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -> str:
@@ -273,7 +297,7 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
     ):  # S137: it sizes itself from its measured edge, inside its mandate's amount
         base = await hfm_demo.balance_base(conn, account, now)
         cap = hfm_demo.trade_budget(m, base) if hfm_demo.of_balance(m) else m.max_loss_per_trade
-        measured = _edge_words(await edge.robot_b(conn, now))
+        measured = _edge_words(await edge.robot_b(conn, now), sized=await _last_size(conn, m))
         lines.append(f"Its size: its own, from its measured edge. {measured}")
         lines.append(f"Never more than {usd(cap)} USD a trade")
     elif (

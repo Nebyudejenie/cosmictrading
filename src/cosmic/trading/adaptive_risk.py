@@ -144,6 +144,16 @@ def steps(budget: Decimal, per_unit: Decimal, step: Decimal) -> Decimal:
     return (budget / per_unit / step).to_integral_value(ROUND_DOWN) * step
 
 
+def lcb_after_costs(edge: EdgeStats, b_net: Decimal) -> Decimal:
+    """An edge's lower bound at a trade's own reward to risk after its costs (S139b): a rate
+    measured at its own ratio (``edge.b``) is taken back at that ratio and judged at ``b_net``;
+    an edge measured in R is its own lower bound."""
+    if not edge.b:
+        return edge.lcb95
+    p = (ONE + edge.lcb95) / (ONE + edge.b)
+    return p * b_net - (ONE - p)
+
+
 def choose(
     *,
     kind: Kind,
@@ -202,9 +212,7 @@ def choose(
     # a rate measured at its own reward to risk: its lower bound's win rate, and the edge that
     # gives at this trade's reward after its costs (S139b)
     p_rate = (ONE + edge.lcb95) / (ONE + edge.b) if edge is not None and edge.b else None
-    lcb = edge.lcb95 if edge is not None else ZERO
-    if p_rate is not None:
-        lcb = p_rate * b_net - (ONE - p_rate)
+    lcb = lcb_after_costs(edge, b_net) if edge is not None else ZERO
     proven = edge is not None and edge.n >= needed and lcb > 0
     stats = (
         f"edge LCB {_r(edge.lcb95)} (n={edge.n}, mean {_r(edge.mean_r)})"

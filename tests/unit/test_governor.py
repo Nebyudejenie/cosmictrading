@@ -89,3 +89,15 @@ def test_never_above_1_and_a_loss_never_raises_it(cents: list[int]) -> None:
         assert D(0) <= after <= 1
         if c < 0:
             assert after <= before
+
+
+def test_the_day_breaker_holds_for_the_day_once_tripped() -> None:
+    """Qodo's review of PR #4: a winning exit of a trade already open never lifts it."""
+    s = governor.on_day(governor.start(Kind.REAL, Decimal(100)), date(2026, 12, 8))
+    s = governor.closed(s, Decimal(-7))  # 7 % of the day's start
+    assert governor.verdict(s).halted is not None
+    s = governor.closed(s, Decimal(3))  # back to 4 %
+    v = governor.verdict(s)
+    assert v.multiplier == 0 and v.halted is not None
+    assert "reached the breaker (now 4 % of the day's start)" in v.halted
+    assert governor.verdict(governor.on_day(s, date(2026, 12, 9))).halted is None

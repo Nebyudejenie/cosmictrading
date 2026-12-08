@@ -203,6 +203,7 @@ def run(
                 s.equity,
             )
 
+    real_taken = 0  # the trades the real rules beside the book would have taken
     for n, t in enumerate(sorted(trades, key=lambda x: x.opened_at)):
         close_until(t.opened_at)
         s = governor.on_day(s, t.opened_at.date())
@@ -223,10 +224,13 @@ def run(
             open_risk=held,
             edge=edge_of(t),
             governor=v.multiplier,
-            lower=FIRST_LIMITS if first else None,
+            # its own first 100 (Qodo's review of PR #4): the trades a real account would have
+            # taken, not those the book's maximum-risk replay admitted
+            lower=FIRST_LIMITS if real_taken < FIRST else None,
             min_trades=robot.min_trades,
         )
         real_takes = v.halted is None and not real.refused
+        real_taken += real_takes
         real_today = (
             f"a real account would not take it today: {v.halted}"
             if v.halted is not None

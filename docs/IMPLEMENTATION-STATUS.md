@@ -3761,4 +3761,18 @@ The owner asked to trade their real account from the dashboard now. That stays l
   - `test_robot_a_s_learning_run_starts_right_after_the_balance_is_accepted_and_its_r_is_of_its_fills` (`tests/trading/test_robots_on_exness.py`);
   - `test_robot_b_s_rate_is_judged_at_each_trade_s_reward_after_its_costs` (`tests/unit/test_adaptive_risk.py`);
   - three Cent book tests (`tests/unit/test_cent_book.py`).
+- **Qodo's review of PR #4 (2026-12-08):** 7 findings, 1 of them High. All fixed.
+  - **High: a demo's money moves only on the MT5 login it was opened on.** That login comes from the audit record of its opening (`mt5_bridge.opening_login`). Before, it was inferred from the newest passed contract run on its terminal (`opened_on`), so another login could be trusted. An account without that record never has its money moved. `opened_on` reads the same record first. A read-only check on production (2026-12-08) found each of the three Exness demo accounts with exactly one such record, matching its terminal's report.
+  - **One report answers everything.** Giving a robot all its demo's money reads the books, then one report: login, freshness, nothing open, and balance.
+  - **START is not refused by an acceptance just before it.** It accepts the balance only if still needed, decided under the account's lock (`accept_if_needed`).
+  - **The SIMULATED Cent book:**
+    - the real rules' first-100 cap counts the trades a real account would have taken;
+    - the governor's day breaker holds for the day once tripped (`day_halted`); a later winning exit never lifts it.
+  - **Robot B's Telegram card** calls its edge proven only after its trades' costs, as its sizing judges it (`adaptive_risk.lcb_after_costs`).
+  - **OFF ends a dormant HFM run quietly:** audited, with no message naming the broker kept out of sight (`mandates.end(quiet=)`).
+  - **Tests:**
+    - three in `tests/trading/test_hfm_balance.py` (the opening login, an order arriving while the books are read, START racing an acceptance);
+    - two in `tests/unit/test_cent_book.py`;
+    - one each in `test_governor.py` and `test_telegram_robots.py`;
+    - the dormant OFF test in `test_exness_only.py`.
 - **Unchanged:** signals, exits, both robots' sizes today (Robot A at its probe, Robot B at its probe with a negative edge), every real account.
