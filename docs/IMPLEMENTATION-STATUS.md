@@ -3775,4 +3775,7 @@ The owner asked to trade their real account from the dashboard now. That stays l
     - two in `tests/unit/test_cent_book.py`;
     - one each in `test_governor.py` and `test_telegram_robots.py`;
     - the dormant OFF test in `test_exness_only.py`.
+- **Qodo's second review of PR #4 (2026-12-08):** 1 new finding, High. Fixed.
+  - **START judges its terminal's report when it reads it,** after any wait for the account's lock, not when START began (`manage_all(clock=)`). Before, a report that expired while START waited could still move the money.
+  - Test: `test_start_that_waited_past_its_terminal_s_report_moves_no_money` (`tests/trading/test_hfm_balance.py`): the terminal falls silent while START waits 20 s for the lock; START refuses and no money moves. It fails on the code before.
 - **Unchanged:** signals, exits, both robots' sizes today (Robot A at its probe, Robot B at its probe with a negative edge), every real account.

@@ -899,6 +899,7 @@ async def gold_test_start(request: Request) -> Response:
                 account,
                 actor=principal.actor,
                 now=now,
+                clock=st.clock,  # its report judged when read, after any wait for the lock
                 why="Robot A's learning run, the owner's decision of 2026-12-06",
             )
             # the worker checks the account against its broker again at once

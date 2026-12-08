@@ -34,6 +34,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import Actor, record
+from cosmic.core.clock import Clock
 from cosmic.core.errors import ConflictError
 from cosmic.core.money import ZERO
 from cosmic.db.schema_execution import reconciliation_items, reconciliation_runs
@@ -258,14 +259,24 @@ def _balance(snap: Mapping[str, Any], account: Account) -> Decimal | None:
 
 
 async def manage_all(
-    conn: AsyncConnection, account: Account, *, actor: Actor, now: datetime, why: str
+    conn: AsyncConnection,
+    account: Account,
+    *,
+    actor: Actor,
+    now: datetime,
+    clock: Clock,
+    why: str,
 ) -> Decimal:
     """The owner gives the system all of their demo's money (S138: Robot A's learning run on its
     demo at 10,000 USD, the owner's decision of 2026-12-06): the money kept apart as theirs
     (UNMANAGED) joins the money the system manages (CASH). Only on a robot's demo account, only
     while nothing is open there or in the books, and only when the books hold the broker's
     balance (accept it first). R08's best counts from here, as after an acceptance. Audited; the
-    owner's code is the route's. Returns the money the system then manages."""
+    owner's code is the route's. Returns the money the system then manages.
+
+    ``now`` dates the transfer and its record; ``clock`` is read again once the report is read,
+    after any wait for the account's lock, to judge that report's freshness (Qodo's second
+    review of PR #4: a report fresh when START began may have expired while it waited)."""
     bridge = BY_ADAPTER.get(account.broker_adapter or "")
     if bridge is None or account.kind != "SANDBOX" or account.status != "ACTIVE":
         raise ConflictError("only a robot's own demo account can be given all its money")
@@ -290,7 +301,7 @@ async def manage_all(
         )
     ).first()
     snap = (row.snapshot if row is not None else None) or {}
-    if row is None or report_problem(snap, row.received_at, now, login) is not None:
+    if row is None or report_problem(snap, row.received_at, clock.now(), login) is not None:
         raise ConflictError(
             "its terminal has not reported this account's own MT5 login just now: wait a minute "
             "and press again"

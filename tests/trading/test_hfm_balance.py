@@ -184,7 +184,7 @@ async def test_the_owner_gives_a_robot_all_of_its_demos_money_only_once_the_book
             assert await venue_balance.broker_balance(conn, account) == D(150_000)
             with pytest.raises(ConflictError, match="accept the broker's balance first"):
                 await venue_balance.manage_all(
-                    conn, account, actor=actor, now=h.env.clock.now(), why="test"
+                    conn, account, actor=actor, now=h.env.clock.now(), clock=h.env.clock, why="test"
                 )
         async with db.transaction() as conn:
             accepted = await venue_balance.accept(conn, account, actor=actor, now=h.env.clock.now())
@@ -192,13 +192,13 @@ async def test_the_owner_gives_a_robot_all_of_its_demos_money_only_once_the_book
         h.env.clock.advance(seconds=1)
         async with db.transaction() as conn:
             managed = await venue_balance.manage_all(
-                conn, account, actor=actor, now=h.env.clock.now(), why="test"
+                conn, account, actor=actor, now=h.env.clock.now(), clock=h.env.clock, why="test"
             )
             assert managed == D(150_000)
             assert await venue_balance.amounts(conn, account) == (D(150_000), D(0))
             # nothing more to give: the same answer, nothing booked
             again = await venue_balance.manage_all(
-                conn, account, actor=actor, now=h.env.clock.now(), why="test"
+                conn, account, actor=actor, now=h.env.clock.now(), clock=h.env.clock, why="test"
             )
             assert again == D(150_000)
             audit = await conn.scalar(
@@ -239,7 +239,7 @@ async def test_two_presses_at_once_give_the_money_once_and_only_from_the_account
             assert await venue_balance.broker_balance(conn, account, h.env.clock.now()) is None
             with pytest.raises(ConflictError, match="this account's own MT5 login"):
                 await venue_balance.manage_all(
-                    conn, account, actor=actor, now=h.env.clock.now(), why="test"
+                    conn, account, actor=actor, now=h.env.clock.now(), clock=h.env.clock, why="test"
                 )
         emu.number = own
         await next_report(emu)
@@ -251,6 +251,7 @@ async def test_two_presses_at_once_give_the_money_once_and_only_from_the_account
                     account,
                     actor=actor,
                     now=h.env.clock.now() + timedelta(microseconds=k),
+                    clock=h.env.clock,
                     why=f"press {k}",
                 )
 
@@ -317,14 +318,14 @@ async def test_only_the_login_an_account_was_opened_on_ever_moves_its_money(
             assert await venue_balance.broker_balance(conn, account, h.env.clock.now()) is None
             with pytest.raises(ConflictError, match="this account's own MT5 login"):
                 await venue_balance.manage_all(
-                    conn, account, actor=actor, now=h.env.clock.now(), why="test"
+                    conn, account, actor=actor, now=h.env.clock.now(), clock=h.env.clock, why="test"
                 )
         emu.number = own
         await next_report(emu)
         h.env.clock.advance(seconds=1)
         async with db.transaction() as conn:
             assert await venue_balance.manage_all(
-                conn, account, actor=actor, now=h.env.clock.now(), why="test"
+                conn, account, actor=actor, now=h.env.clock.now(), clock=h.env.clock, why="test"
             ) == D(150_000)
 
 
@@ -370,7 +371,7 @@ async def test_an_order_reported_while_the_books_are_read_stops_the_money_moving
         async with db.transaction() as conn:
             with pytest.raises(ConflictError, match="an order is open at the broker"):
                 await venue_balance.manage_all(
-                    conn, account, actor=actor, now=h.env.clock.now(), why="test"
+                    conn, account, actor=actor, now=h.env.clock.now(), clock=h.env.clock, why="test"
                 )
         monkeypatch.undo()
         async with db.connect() as conn:
@@ -406,7 +407,7 @@ async def test_start_finds_the_balance_accepted_by_a_press_that_committed_while_
                 waiting.set()
                 await venue_balance.accept_if_needed(conn, account, actor=actor, now=now)
                 return await venue_balance.manage_all(
-                    conn, account, actor=actor, now=now, why="START"
+                    conn, account, actor=actor, now=now, clock=h.env.clock, why="START"
                 )
 
         async with db.transaction() as first:
@@ -443,3 +444,67 @@ async def test_start_finds_the_balance_accepted_by_a_press_that_committed_while_
             }
             assert await venue_balance.amounts(conn, account) == (D(150_000), D(0))
         assert done == {"account.venue_balance_accepted": 1, "account.venue_balance_managed": 1}
+
+
+async def test_start_that_waited_past_its_terminal_s_report_moves_no_money(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """Qodo's second review of PR #4 (High): START judges its terminal's report when it reads
+    it, after waiting for the account's lock, not when it began. The owner's acceptance holds
+    the lock as START begins; the terminal falls silent and its last report grows older than
+    its 15 seconds while START waits. START then refuses, and no money moves. Before, START
+    judged the report by the time it began, and moved the money on the expired report."""
+    emu = MT5Emulator()
+    h = await build(settings, db, emu)
+    actor = principal_for(h.env.owner, h.env.clock).actor
+    async with bridge_running(db, h.env.clock, emu, tmp_path):
+        await open_account(h)
+        await _no_hfm_fee(h)
+        emu.balance = D(150_000)
+        await next_report(emu)
+        assert not (await h.env.svc.reconciler.reconcile(h.env.account_id, trigger="test")).passed
+    # its terminal is silent from here: its last report was read just now
+    async with db.connect() as conn:
+        account = await get_account(conn, account_id=h.env.account_id)
+    now = h.env.clock.now()  # START begins with a fresh report
+    waiting = asyncio.Event()
+    pid: list[int] = []
+
+    async def start() -> D:
+        async with db.transaction() as conn:
+            pid.append(int(await conn.scalar(text("SELECT pg_backend_pid()"))))
+            waiting.set()
+            await venue_balance.accept_if_needed(conn, account, actor=actor, now=now)
+            return await venue_balance.manage_all(
+                conn, account, actor=actor, now=now, clock=h.env.clock, why="START"
+            )
+
+    async with db.transaction() as first:
+        await venue_balance.accept(first, account, actor=actor, now=now)
+        pressed = asyncio.create_task(start())
+        await asyncio.wait_for(waiting.wait(), 10)
+        async with db.connect() as watch:  # START waits for the account's lock
+            for _ in range(200):
+                if await watch.scalar(
+                    text(
+                        "SELECT count(*) FROM pg_stat_activity "
+                        "WHERE pid = :p AND wait_event_type = 'Lock'"
+                    ),
+                    {"p": pid[0]},
+                ):
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                raise AssertionError("START never waited for the account's lock")
+        assert not pressed.done()
+        h.env.clock.advance(seconds=20)  # longer than a report stays fresh (15 s)
+    with pytest.raises(ConflictError, match="this account's own MT5 login just now"):
+        await asyncio.wait_for(pressed, 30)
+    async with db.connect() as conn:
+        assert await venue_balance.amounts(conn, account) == (D(20_000), D(130_000))
+        moved = await conn.scalar(
+            select(func.count())
+            .select_from(audit_events)
+            .where(audit_events.c.action == "account.venue_balance_managed")
+        )
+    assert moved == 0
