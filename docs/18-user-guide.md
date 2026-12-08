@@ -33,6 +33,7 @@ The rest is under **More**; the Binance pages are marked paused.
 **The robots, on My Gold Auto-Trader:**
 1. **START** (with your code): the robot sets itself up on its own Exness demo (its safety check, then its account) and starts by itself.
 2. **Learning mode on the demo:** it takes every signal by itself, within its loss limits; three losses in a row stop it for the rest of the day.
+   Robot B takes at most 5 trades a day. Only filled trades count: an entry Exness requotes, lets expire or refuses never uses one up (your choice of 7 Dec 2026).
 3. **Its size:** each robot sizes its own trades from its measured edge. While an edge is unproven that is a small probe: Robot B's smallest trade, and Robot A's 0.5 % of its money until 100 of its own demo trades show an edge.
 4. **PAUSE** (no code needed): no new trades; open ones keep the stop-loss and take-profit Exness holds.
 5. On Telegram, `/robots` and `/why` say how each robot is doing, and why it did or did not trade.

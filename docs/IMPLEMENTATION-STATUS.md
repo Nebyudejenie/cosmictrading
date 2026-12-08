@@ -3727,3 +3727,13 @@ The owner asked to trade their real account from the dashboard now. That stays l
   - **`expire_sweep` locks all its entries in one id-ordered pass.** Without this, it could deadlock with a robot's stop across an older expired proposal and a newer entry.
   - Two race tests on two connections, each failing on the code before.
 - **Unchanged:** sizes, signals, exits, Robot B's own limits, the 100 USD run, every real account.
+
+## S139c — Robot B's daily cap counts its filled trades (2026-12-07)
+
+- **The request:** the owner's choice (b) of 2026-12-07: "count only filled trades. The daily loss limit stays as it is." On 2026-12-07 one real trade used all five of Robot B's approvals (the others requoted or expired at Exness), and it was blocked from 09:03 UTC.
+- **The change (ADR-053; `trading/mandates.usage`, `CAP_COUNTS_FILLS`):**
+  - Robot B's cap counts an approved entry that filled, or that may still fill (an entry on its way counts until it is known not to fill).
+  - A requoted, expired or refused entry never counts.
+  - Nothing else changes: the daily loss limit, the other limits, and every other rule's cap.
+- **Test:** `tests/trading/test_robot_b_cap.py`. Seven unfilled entries in one day (five requoted, one expired, one refused by the terminal) leave the count at 0. The eighth fills and counts 1.
+- **Unchanged:** signals, sizes, exits, Robot A, every real account.

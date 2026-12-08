@@ -194,6 +194,12 @@ IN_FLIGHT = ("PROPOSED", "APPROVED", "EXECUTING", "REQUIRES_REAPPROVAL")  # entr
 HALVE_AFTER = Decimal(5)  # trades' worth below its best result: half size from then on
 RESTORE_BELOW = Decimal("2.5")  # back to full size once the drop is smaller than this
 MONEY_TRADES_PER_DAY = 5
+# The rules whose daily cap counts only the entries that filled (S139c, the owner's choice (b) of
+# 2026-12-07): Robot B's. One real trade had used all five of its approvals that day, the others
+# requoted or expired at Exness, and it was blocked from 09:03 UTC. An entry still on its way
+# counts until it is known not to fill, so the cap is never passed. Every other rule counts its
+# approved entries, as before.
+CAP_COUNTS_FILLS = frozenset({GOLD_M1})
 MONEY_OPEN_POSITIONS = 2
 # A CFD is held on margin, not paid in full (S60, the owner's choice of 2026-11-04): the
 # auto-trader may hold up to this many times its money in a CFD (HFM asks 1/1,000 of the value as
@@ -1215,12 +1221,16 @@ async def usage(
     them, so a manual trade counts too) and the account's realised result; and the
     auto-trader's own realised result under this mandate since it started.
 
+    Its entries are those approved today; for a rule in ``CAP_COUNTS_FILLS`` (Robot B's, S139c)
+    only those that filled or may still fill: one requoted, expired or refused at the broker
+    never uses up its daily cap.
+
     An entry of this mandate that is proposed, approved or executing but not filled yet counts
     as open, with its value at its limit price: it may still fill, so the limits (and the total
     loss stop's worst case) must already include it. ``exclude`` leaves out the proposal being
     decided, which the checks add themselves."""
     start = day_start(now)
-    trades = await conn.scalar(
+    entries = (
         select(func.count())
         .select_from(approvals)
         .join(trade_intents, trade_intents.c.id == approvals.c.intent_id)
@@ -1230,6 +1240,14 @@ async def usage(
             trade_intents.c.effect.in_(["OPEN", "INCREASE"]),  # entries, buys or shorts (S66)
         )
     )
+    if m.strategy_key in CAP_COUNTS_FILLS:  # S139c: a fill, or one that may still fill
+        has_fill = exists().where(
+            orders.c.intent_id == trade_intents.c.id,
+            orders.c.purpose == "ENTRY",
+            orders.c.filled_qty > 0,
+        )
+        entries = entries.where(or_(has_fill, trade_intents.c.status.in_(IN_FLIGHT)))
+    trades = await conn.scalar(entries)
     held = (
         await conn.execute(
             select(
