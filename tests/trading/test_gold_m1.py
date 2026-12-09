@@ -826,6 +826,44 @@ async def test_predictions_are_stored_once_a_candle_and_scored_without_a_trade(
                 await conn.execute(update(gold_predictions).values(p_buy=D("0.9")))
 
 
+async def test_outcomes_are_scored_though_the_robot_made_each_candle_s_prediction_first(
+    settings: Settings, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S140: Robot B's decision runs before the forward test in the same loop and stores the
+    candle's prediction itself; the forward test then found it there and returned, so while the
+    robot ran no outcome was scored (production, 2026-12-09: none after 05:40 UTC)."""
+    emu = MT5Emulator()
+    h = await build(settings, db, emu)
+    w = World(db, h.env.clock, h.env.owner.user_id)
+    async with bridge_running(db, h.env.clock, emu, tmp_path):
+        await open_account(h)
+        await _weekday(h)
+        await _setup(w)
+        now = h.env.clock.now()
+        async with db.transaction() as conn:  # the robot's decision: the prediction first
+            await predictions.ensure(conn, now)
+        await predictions.tick(db, now)
+        h.env.clock.advance(minutes=3)
+        emu.now_ms += 180_000
+        await next_report(emu)
+        await w.candles("1m", [*_turn(), 4105.0, 4105.0, 4105.0][3:], 0.3)
+        now = h.env.clock.now()
+        async with db.transaction() as conn:  # the robot again, at the newest candle
+            await predictions.ensure(conn, now)
+            # a prediction older than the candles read is never judged on later ones
+            with monkeypatch.context() as mp:
+                mp.setattr(predictions, "SCORE_CANDLES", 1)
+                assert await predictions.score(conn, now) == 0
+        await predictions.tick(db, now)
+        await predictions.tick(db, now)  # once a candle
+        async with db.connect() as conn:
+            got = [
+                (o.side, o.outcome, o.minutes)
+                for o in await conn.execute(select(gold_prediction_outcomes))
+            ]
+        assert sorted(got) == [("BUY", "TP", 1), ("SELL", "SL", 1)]
+
+
 async def test_an_approval_in_advance_is_one_at_a_time_lapses_and_is_sealed(
     settings: Settings, db: Database, tmp_path: Path
 ) -> None:

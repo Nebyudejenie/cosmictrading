@@ -3,8 +3,8 @@
 HFM's code stays, dormant behind one switch (``exness_only.HFM``, off), so its history stays readable
 and its tests keep running with it on. With it off, as production ships, nothing the owner sees
 says HFM: every page they can reach from the dashboard, every Telegram command's answer, every
-message the robots sent and the daily, weekly and monthly reports, with both robots on their
-Exness demos and the HFM demo disabled, as production has them."""
+message the robots sent and the daily, weekly and monthly reports, the morning report (S140) among
+them, with both robots on their Exness demos and the HFM demo disabled, as production has them."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from cosmic.notify.alerts import Alert
 from cosmic.notify.telegram.handlers import Update
 from cosmic.notify.telegram.runner import notification_text
 from cosmic.ops.incidents import Category, is_open, raise_incident
-from cosmic.reporting import daily, periodic
+from cosmic.reporting import daily, morning, periodic
 from cosmic.trading import connections
 from cosmic.trading import jobs as trading_jobs
 from cosmic.trading.brokers.mt5_bridge import (
@@ -192,6 +192,15 @@ async def everything_seen(
         now = h.env.clock.now()
         async with db.connect() as conn:
             found["the daily report"] = said(await daily.daily_report(conn, now))
+            # S140, the owner's "HFM can never come back in what I read": the morning report
+            # built on its own (the daily report would show a note in its place if it failed),
+            # read whole; both robots' parts built, none replaced by its "not available" note.
+            # (An open trade's line, "its stop and target with Exness (protection check OK)", is
+            # read in tests/trading/test_morning_report.py.)
+            read = "\n".join(await morning.morning_lines(conn, now))
+            found["the morning report"] = said(read)
+            assert "🤖 Robot A · Exness demo" in read and "🤖 Robot B · Exness demo" in read, read
+            assert "Entries: 1 tried" in read and "not available this time" not in read, read
             for p in (periodic.last_week(now), periodic.last_month(now)):
                 found[f"the report {p.label}"] = said(await periodic.period_report(conn, p, now))
             for n in await conn.execute(

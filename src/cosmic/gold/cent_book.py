@@ -114,6 +114,7 @@ class Book:
     worst_drawdown: Decimal  # the deepest fall from its best, a fraction
     rows: tuple[Row, ...]
     now: str  # the governor's state for a new trade, in words
+    halted: str | None = None  # why the governor takes no new trade now (S140: said each morning)
 
     @property
     def taken(self) -> list[Row]:
@@ -285,6 +286,7 @@ def run(
         v.halted
         or f"next trade: {_pct(FIRST_RATE if len(at) < FIRST else REAL.ceiling)} x "
         f"{v.multiplier.normalize():f} ({v.why})",
+        v.halted,
     )
 
 

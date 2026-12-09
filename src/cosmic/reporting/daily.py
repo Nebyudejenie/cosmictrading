@@ -221,42 +221,49 @@ log = get_logger(__name__)
 async def briefing_lines(conn: AsyncConnection, now: datetime) -> list[str]:
     """The morning briefing: the auto-trader, the rule competition and gold, in a few lines.
     A part that cannot be built is left out with a note; it never stops the report."""
+    lines = ["Auto-trader and research:"]
+    try:
+        async with conn.begin_nested():  # S140: a failed query rolls back to here, not the report
+            lines += await _briefing(conn, now)
+    except Exception:  # the briefing is extra: the report goes out without it
+        log.exception("briefing_failed")
+        lines.append("- (briefing not available this time)")
+    return lines
+
+
+async def _briefing(conn: AsyncConnection, now: datetime) -> list[str]:
     from cosmic.reporting import autotrader, gold
     from cosmic.research.library import compete_store
     from cosmic.trading import measured
     from cosmic.trading.policy import active_policy
 
-    lines = ["Auto-trader and research:"]
-    try:
-        run = await compete_store.latest_run(conn)
-        for board in await autotrader.boards(conn, now):  # each auto-trader apart
-            lines += [f"- {line}" for line in autotrader.telegram_lines(board, now)[:3]]
-            rule = board.mandate.strategy_key if board.mandate else "turtle_20_10"
-            lines.append(f"- {compete_store.verdict_line(run, rule, board.timeframe)}")
-        leader = run.forward_leaders(1) if run is not None else []
-        if leader:
-            e = leader[0]
-            tf = "hourly" if e["timeframe"] == "1h" else "daily"
-            lines.append(
-                f"- Forward race leader: {e['name']} ({tf}): {e['forward']['trades']} trades, "
-                f"{e['forward']['total_r']:+.1f} R since {run.forward_from:%d %b}"  # type: ignore[union-attr]
-            )
-        g = await gold.build(conn, now)
-        lines += [f"- {line}" for line in gold.telegram_lines(g)[:3]]
-        _, policy = await active_policy(conn)
-        for fee in (await measured.measured_fees(conn)).values():
-            hint = measured.advice(fee, policy.fee_bps_for(fee.venue))
-            if hint:
-                lines.append(f"- {hint}")
-        recent = await measured.fill_slips(conn, since=now - measured.RECENT)
-        for q in measured.fill_quality(recent):
-            hint = measured.slippage_advice(q)
-            if hint:
-                tag = f"[SIMULATED · {q.environment}] " if q.simulated else ""
-                lines.append(f"- {tag}{hint}")
-    except Exception as exc:  # the briefing is extra: the report goes out without it
-        log.warning("briefing_failed", error=str(exc)[:200])
-        lines.append("- (briefing not available this time)")
+    lines: list[str] = []
+    run = await compete_store.latest_run(conn)
+    for board in await autotrader.boards(conn, now):  # each auto-trader apart
+        lines += [f"- {line}" for line in autotrader.telegram_lines(board, now)[:3]]
+        rule = board.mandate.strategy_key if board.mandate else "turtle_20_10"
+        lines.append(f"- {compete_store.verdict_line(run, rule, board.timeframe)}")
+    leader = run.forward_leaders(1) if run is not None else []
+    if leader:
+        e = leader[0]
+        tf = "hourly" if e["timeframe"] == "1h" else "daily"
+        lines.append(
+            f"- Forward race leader: {e['name']} ({tf}): {e['forward']['trades']} trades, "
+            f"{e['forward']['total_r']:+.1f} R since {run.forward_from:%d %b}"  # type: ignore[union-attr]
+        )
+    g = await gold.build(conn, now)
+    lines += [f"- {line}" for line in gold.telegram_lines(g)[:3]]
+    _, policy = await active_policy(conn)
+    for fee in (await measured.measured_fees(conn)).values():
+        hint = measured.advice(fee, policy.fee_bps_for(fee.venue))
+        if hint:
+            lines.append(f"- {hint}")
+    recent = await measured.fill_slips(conn, since=now - measured.RECENT)
+    for q in measured.fill_quality(recent):
+        hint = measured.slippage_advice(q)
+        if hint:
+            tag = f"[SIMULATED · {q.environment}] " if q.simulated else ""
+            lines.append(f"- {tag}{hint}")
     return lines
 
 
@@ -286,9 +293,12 @@ async def morning(conn: AsyncConnection, now: datetime) -> list[str]:
     from cosmic.reporting.morning import morning_lines
 
     try:
-        return await morning_lines(conn, now)
-    except Exception as exc:  # the rest of the report still goes out
-        log.warning("morning_failed", error=str(exc)[:200])
+        # S140 (Qodo): under a savepoint, so that a failed statement rolls back to here and the
+        # report's other queries still run on this connection
+        async with conn.begin_nested():
+            return await morning_lines(conn, now)
+    except Exception:  # the rest of the report still goes out
+        log.exception("morning_failed")
         return ["Your robots: not available this time (ask /robots)"]
 
 

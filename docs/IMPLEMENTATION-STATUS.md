@@ -3801,3 +3801,28 @@ The owner asked to trade their real account from the dashboard now. That stays l
   - `tests/trading/test_morning_report.py`: Robot B's trade at Exness hits its stop. The report opens with it: −1.0 R from its fill, its balance, 1 tried and 1 filled, then the Cent book; a silent terminal 1 shows as BLOCKED; a failing section leaves a note and the rest goes out.
   - `test_robot_a_buys_one_ounce_in_the_uptrend_and_closes_after_24_hours` (`tests/trading/test_gold_trend_test.py`) reads Robot A from the new section.
 - **Unchanged:** every robot's decisions, sizes and limits, every account, and the time the report is sent. Read-only.
+- **Qodo's review of PR #6 (11 findings: 10 Medium, 1 Low; no High), all fixed:**
+  - **A failed query no longer stops the whole report.** The robots' section, each robot, the Cent book and the briefing each run under their own savepoint. Before, a failed statement left the report's transaction aborted, so the note was written but every later query failed and no report went out. A failure is logged with its traceback (`log.exception`).
+  - **One robot or the Cent book failing hides nothing else.** Each part has its own failure boundary and note.
+  - **An open trade's protection is checked, not assumed.** A trade is "with Exness (protection check OK)" only when the position's protection state is ACTIVE and no stop-loss or take-profit incident is open. Otherwise a WARNING line opens the robot's lines.
+  - **Open trades come from fills.** They are found through any mandate of the robot's rule on its account, ended ones included, by what each entry still holds (not what a new exit could take). An exit not yet filled is said ("an exit of 1 oz on its way").
+  - **Closes are dated by the exit's fill.** A trade is reported once, in the first report after both its exit filled and its review was written; it is dated by the fill.
+  - **Setups stopped before an order are counted** ("Setups not tried": a trade already open, the speed rule, …), in stable buckets from the robot's recorded decisions, never twice with an entry.
+  - **"RUNNING, stopped for today: …"** when the learning-mode day stop holds.
+  - **The entries' 15-second freshness rule** (`sim.FRESH`), not the panel's 60 seconds, decides BLOCKED. The balance says "last reported … ago" when its report is old. No usable price is said too.
+  - **Risk refusals are named by check.** That covers proposal-time ("R08 …") and execution-time ("Blocked: R08 … | R06 …") refusals, one entry once under its first check.
+  - **The Cent book's current governor halt is said** ("HALTED (SIMULATED): …"; `cent_book.Book.halted`).
+  - **Required lines come first, and reasons are bounded.** Each robot's required lines (status, warnings, balance, totals, open, entries) and the Cent book come before each closed trade, one per line (up to 12 a robot, no longer only 5), so a long list shortens only itself. Reasons are bounded to 70 characters.
+- **The forward test scored nothing while Robot B ran (found 2026-12-09, fixed here; `gold/predictions.tick`):**
+  - **The cause:** Robot B's decision runs before the forward test in the same loop and stores the candle's prediction itself. The forward test then found it and returned before scoring.
+  - **The damage:** production had no outcome scored after 05:40 UTC on 2026-12-09 (89 minutes pending at 07:09). Outcomes were scored only at moments when the robot did not reach its setup check.
+  - **The fix:**
+    - outcomes are now scored once at each new candle, whoever stored its prediction;
+    - the scoring window is 24 hours (was 6) over the last 1,600 candles, so the missed outcomes are caught up after the release;
+    - a prediction older than the candles read is skipped, never judged on later candles.
+  - **Test:** `test_outcomes_are_scored_though_the_robot_made_each_candle_s_prediction_first` (`tests/trading/test_gold_m1.py`). It fails on the code before.
+- **Exness only in the morning report (the owner, 2026-12-09: "it must say 'with Exness (protection check OK)' … so HFM can never come back in what I read"):**
+  - Production's robots are on Exness, so the report says "with Exness (protection check OK)". "With HFM" appeared only in the HFM test world, where HFM's dormant code is switched on.
+  - The report never prints a broker name hidden while HFM is dormant: `morning.broker_word` says "the broker" in its place, through `exness_only.hidden`.
+  - `test_nothing_the_owner_sees_says_hfm` now builds the morning report on its own and counts HFM in it: 0. It also checks that both robots' parts are built and none is replaced by a failure note.
+  - The open trade's exact line, in production's Exness world, is checked in `tests/trading/test_morning_report.py`.

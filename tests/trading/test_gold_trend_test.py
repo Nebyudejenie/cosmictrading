@@ -163,7 +163,7 @@ async def test_robot_a_buys_one_ounce_in_the_uptrend_and_closes_after_24_hours(
         assert lines[1] == "🤖 Robot A · HFM demo · RUNNING"
         assert lines[2].startswith("  Balance ") and " USD at HFM" in lines[2]
         assert "  Closed: no trade" in lines and "  Entries: 1 tried, 1 filled" in lines
-        assert "  Open: BUY 1 oz, its stop and target held by HFM" in lines
+        assert "  Open: BUY 1 oz, its stop and target with HFM (protection check OK)" in lines
         assert not any(x.startswith("🤖 Robot B") for x in lines)  # HFM's market: Robot A only
         assert sim_lines == []  # its simulation stopped when it started on its demo
         # 24 hours later it is still open: the robot closes it at HFM's price.

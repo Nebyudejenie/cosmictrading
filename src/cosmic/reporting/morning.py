@@ -5,15 +5,25 @@ It opens the 05:00 UTC daily report, so Telegram's length limit never cuts it (t
 cut at 3,900 characters every day, and the robots' lines came near its end). For each robot on
 its own demo:
 
-- whether it runs, or why not;
-- its balance as its broker reports it, and its result since START;
+- whether it runs, is stopped for today (learning mode's day stop), or why not;
+- what blocks it now: a terminal not reporting within the 15 seconds its entries need, no usable
+  price, a stop or target its broker does not hold;
+- its balance as its broker reports it (said "last reported" when that report is old), and its
+  result since START;
 - the trades it closed in the last 24 hours, each in R (its net over what it would lose at its
-  stop, from the entry as it really filled: ``learning.entry_fills``) and in USD; wins and losses;
-- its record since START, and what is open;
+  stop, from the entry as it really filled: ``learning.entry_fills``) and in USD, at the time
+  its exit filled; wins and losses;
+- its record since START, and every trade still open from its fills (a mandate that ended or an
+  exit still on its way does not hide it), each with its protection as checked;
 - what kept its entries of the last 24 hours from the market, in plain words and counted (its
-  daily cap, a risk check, the broker's answer), and a terminal that is not reporting.
+  daily cap, a risk check, the broker's answer), and the setups it saw but stopped before an
+  order (a trade already open, too slow, ...).
 
-Then the SIMULATED 100 USD Cent book. Read-only; the demos' money is virtual, and said so."""
+Then the SIMULATED 100 USD Cent book, its current halt included. Then each closed trade, one per
+line: last, so that a long list can only shorten itself, never the lines above (S140, Qodo's
+review of PR #6). Each robot and the book are built apart, each under its own savepoint: one that
+fails is replaced by a note, and the others and the rest of the report still go out. Read-only;
+the demos' money is virtual, and said so."""
 
 from __future__ import annotations
 
@@ -24,35 +34,56 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import Text, func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from cosmic.core import exness_only
+from cosmic.core.logs import get_logger
 from cosmic.core.money import ZERO
-from cosmic.db.schema_execution import orders, post_trade_reviews, trade_intents
+from cosmic.db.schema_execution import (
+    fills,
+    orders,
+    post_trade_reviews,
+    trade_intents,
+    trading_mandates,
+)
+from cosmic.db.schema_gold import gold_hfm_decisions
+from cosmic.db.schema_trading import positions
 from cosmic.gold import cent_book, controls, hfm_demo, learning, robot_setup, sim
 from cosmic.gold.home import of as home_of
 from cosmic.market import data as md
-from cosmic.notify.telegram.robots import (
-    CHECKS,
-    REPORT_FRESH,
-    broker_report,
-    ounces,
-    plain_reason,
-    usd,
-)
+from cosmic.notify.telegram.robots import CHECKS, broker_report, ounces, plain_reason, usd
+from cosmic.ops.incidents import is_open
 from cosmic.trading import mandates
 from cosmic.trading.accounts import get_account
+from cosmic.trading.proposals import entry_available, entry_held
+
+log = get_logger(__name__)
 
 DAY = timedelta(hours=24)
-TRADES_SHOWN = 5  # the most recent closed trades listed one by one
+TRADES_SHOWN = 12  # closed trades listed one by one, a robot (its cap allows 5 a day)
 REASONS_SHOWN = 4  # the commonest reasons an entry was not traded
+REASON_WIDTH = 70  # one reason, in characters: a long one never crowds out the lines after it
+STATUS_WIDTH = 160
 FILLED = frozenset({"FILLED", "PARTIALLY_FILLED"})
 HEADING = "Your robots, last 24 h (demos: real orders, virtual money):"
+CENT = "Your 100 USD real account, SIMULATED (the demos' trades on a 100 USD Cent book):"
+DETAILS = "Their closed trades, one by one:"
+# a risk refusal: at proposal "R08 …"; at execution "Blocked: R08 … | R03 …"
+RISK = re.compile(r"(?:Blocked:\s*)?(R\d\d)\b")
+STOPPED_TODAY = "WAIT — stopped for today: "
+
+
+def short(text: str, width: int) -> str:
+    """``text`` on one line within ``width`` characters, cut with an ellipsis."""
+    text = " ".join(text.split())
+    return text if len(text) <= width else text[: width - 1].rstrip() + "…"
 
 
 @dataclass(frozen=True)
 class Closed:
-    """One closed trade of a robot: when, its side, its net after costs and its result in R."""
+    """One closed trade of a robot: when its exit filled, its side, its net after costs and its
+    result in R."""
 
     at: datetime
     side: str
@@ -61,13 +92,28 @@ class Closed:
 
 
 async def closed_trades(conn: AsyncConnection, account_id: object, since: datetime) -> list[Closed]:
-    """The robots' trades on this account closed since ``since`` (a robot's trade names its
-    mandate; the owner's own trades at the broker are not intents, and are never counted)."""
+    """The robots' trades on this account that became known since ``since`` (a robot's trade
+    names its mandate; the owner's own trades at the broker are not intents, and are never
+    counted).
+
+    A trade is reported once: in the first report after both its exit filled and its review was
+    written, and dated by its exit's fill (S140, Qodo: not by the review, which reconciliation
+    can write later). One closed just before a report but reviewed after it comes in the next
+    report, with its real close time."""
     filled = learning.entry_fills()
+    exits = orders.alias("exits")
+    closed_at = (
+        select(func.max(fills.c.filled_at))
+        .select_from(fills.join(exits, exits.c.id == fills.c.order_id))
+        .where(exits.c.intent_id == trade_intents.c.id, exits.c.purpose != "ENTRY")
+        .scalar_subquery()
+    )
+    at = func.coalesce(closed_at, post_trade_reviews.c.created_at)
+    known = func.greatest(closed_at, post_trade_reviews.c.created_at)  # NULLs ignored
     rows = await conn.execute(
         select(
             post_trade_reviews.c.realized_pnl,
-            post_trade_reviews.c.created_at,
+            at.label("at"),
             trade_intents.c.side,
             func.coalesce(filled.c.qty, trade_intents.c.quantity).label("quantity"),
             func.coalesce(filled.c.price, trade_intents.c.limit_price).label("price"),
@@ -79,17 +125,17 @@ async def closed_trades(conn: AsyncConnection, account_id: object, since: dateti
         .where(
             trade_intents.c.account_id == account_id,
             trade_intents.c.details.has_key("mandate_id"),
-            post_trade_reviews.c.created_at >= since,
+            known >= since,
             post_trade_reviews.c.realized_pnl.is_not(None),
         )
-        .order_by(post_trade_reviews.c.created_at)
+        .order_by(at)
     )
     out = []
     for r in rows:
         net = Decimal(str(r.realized_pnl))
         out.append(
             Closed(
-                r.created_at,
+                r.at,
                 r.side,
                 net,
                 learning.result_in_r(net, r.quantity, r.price, r.management_plan),
@@ -100,15 +146,18 @@ async def closed_trades(conn: AsyncConnection, account_id: object, since: dateti
 
 def why_not(status: str, reason: str | None, order_status: str | None) -> str | None:
     """Why one entry never reached the market or was not filled there, in the owner's words;
-    None when it filled or may still fill."""
+    None when it filled or may still fill. A risk refusal is named by its check, at proposal
+    ("R08 …") and at execution ("Blocked: R08 … | R03 …") alike: one entry counts once, under
+    its first failing check, whatever the measured values."""
     if order_status in FILLED or status == "EXECUTED" or status in mandates.IN_FLIGHT:
         return None
     text = (reason or "").strip()
     cap = re.search(r"today's (\d+) auto trades are used", text)
     if cap:  # Robot B's cap counts its filled trades (S139c); another rule's, its approvals
         return f"its {cap.group(1)}-a-day cap was full"
-    code = text[:3]
-    if re.fullmatch(r"R\d\d", code):
+    risk = RISK.match(text)
+    if risk:
+        code = risk.group(1)
         return f"{CHECKS.get(code, 'a risk check')} ({code})"
     if "EXPIRED" in text or order_status == "EXPIRED":
         return "it expired at the broker unfilled"
@@ -142,11 +191,103 @@ async def entries(
             filled += 1
         words = why_not(status, reason, order_status)
         if words is not None:
-            why[words] += 1
+            why[short(words, REASON_WIDTH)] += 1
     return tried, filled, why
 
 
+def setup_reason(text: str) -> str:
+    """A setup's last recorded reason as a stable bucket: its first clause, numbers as N."""
+    head = re.sub(r"^(?:WAIT|NO TRADE)\s*[—-]\s*", "", " ".join(text.split()))
+    head = re.split(r"[:;]", head, maxsplit=1)[0].strip()
+    head = re.sub(r"\d+(?:[.,]\d+)*", "N", head)
+    return short(head or "no reason recorded", REASON_WIDTH)
+
+
+async def setups_stopped(
+    conn: AsyncConnection, mandate_ids: list[uuid.UUID], since: datetime
+) -> Counter[str]:
+    """The setups (a BUY or SELL decision) a robot saw since ``since`` and stopped before any
+    order existed (S140, Qodo: a setup blocked by a trade already open or the speed rule left
+    "Entries: none"), by reason. One with an entry is counted by ``entries``, never twice."""
+    why = Counter[str]()
+    if not mandate_ids:
+        return why
+    rows = await conn.execute(
+        select(gold_hfm_decisions.c.reasons).where(
+            gold_hfm_decisions.c.mandate_id.in_(mandate_ids),
+            gold_hfm_decisions.c.decision.in_(("BUY", "SELL")),
+            gold_hfm_decisions.c.intent_id.is_(None),
+            gold_hfm_decisions.c.at >= since,
+        )
+    )
+    for (reasons,) in rows:
+        why[setup_reason(reasons[-1] if reasons else "")] += 1
+    return why
+
+
+@dataclass(frozen=True)
+class Held:
+    """One entry still holding gold, from its fills."""
+
+    intent_id: uuid.UUID
+    side: str
+    instrument_id: uuid.UUID
+    quantity: Decimal  # still held
+    leaving: Decimal  # of it, in an exit order not yet filled
+
+
+async def held(conn: AsyncConnection, account_id: uuid.UUID, rule: str) -> list[Held]:
+    """This robot's entries on its own account that still hold gold, whatever its mandate's
+    state now (S140, Qodo: the robot's own view, ``_held_entries``, counts only its active
+    mandate and only what a new exit may still take, so a mandate that ended or a full exit
+    on its way hid an open trade)."""
+    rows = await conn.execute(
+        select(trade_intents.c.id, trade_intents.c.side, trade_intents.c.instrument_id)
+        .join(
+            trading_mandates,
+            trading_mandates.c.id.cast(Text) == trade_intents.c.details["mandate_id"].astext,
+        )
+        .where(
+            trade_intents.c.account_id == account_id,
+            trading_mandates.c.strategy_key == rule,
+            trade_intents.c.effect.in_(("OPEN", "INCREASE")),
+            trade_intents.c.status.in_(("EXECUTING", "EXECUTED")),
+        )
+        .order_by(trade_intents.c.created_at)
+    )
+    out = []
+    for r in rows:
+        qty = await entry_held(conn, r.id)
+        if qty > 0:
+            free = await entry_available(conn, r.id)
+            out.append(Held(r.id, r.side, r.instrument_id, qty, max(qty - free, ZERO)))
+    return out
+
+
+async def protection(
+    conn: AsyncConnection, account_id: uuid.UUID, h: Held, broker: str
+) -> tuple[str, bool]:
+    """An open trade's protection as the execution's protection step last checked it, and
+    whether that is a warning: an open incident for its stop-loss or its take-profit (the step
+    reads the broker's own position record) first; otherwise the position's protection state.
+    Never "with the broker" without that check (S140, Qodo)."""
+    for prefix in hfm_demo.UNPROTECTED:
+        if await is_open(conn, f"{prefix}{h.intent_id}"):
+            what = "stop-loss" if "degraded" in prefix else "take-profit"
+            return f"{broker} does NOT hold its {what}", True
+    state = await conn.scalar(
+        select(positions.c.protection_state).where(
+            positions.c.account_id == account_id,
+            positions.c.instrument_id == h.instrument_id,
+        )
+    )
+    if state == "ACTIVE":
+        return f"its stop and target with {broker} (protection check OK)", False
+    return f"its stop and target not confirmed (protection {state or 'unknown'})", True
+
+
 def _closed_lines(closed: list[Closed]) -> list[str]:
+    """The closed trades' summary line."""
     if not closed:
         return ["  Closed: no trade"]
     won = sum(1 for c in closed if c.net > 0)
@@ -159,63 +300,124 @@ def _closed_lines(closed: list[Closed]) -> list[str]:
         if known
         else ""
     )
-    out = [
+    return [
         f"  Closed {len(closed)} trade(s): {won} won, {lost} lost{in_r} · net "
         f"{usd(sum((c.net for c in closed), ZERO), sign=True)} USD"
     ]
+
+
+def _trade_lines(closed: list[Closed], since: datetime) -> list[str]:
+    """Each closed trade, one per line: the most recent ``TRADES_SHOWN``."""
+    out = []
     if len(closed) > TRADES_SHOWN:
-        out.append(f"   … {len(closed) - TRADES_SHOWN} earlier, then:")
+        out.append(f"   … {len(closed) - TRADES_SHOWN} earlier (on the portal), then:")
     for c in closed[-TRADES_SHOWN:]:
         r = f"{c.r:+.2f} R" if c.r is not None else "R unknown"
-        out.append(f"   • {c.at:%H:%M} {c.side} {r} ({usd(c.net, sign=True)} USD)")
+        when = f"{c.at:%H:%M}" if c.at >= since else f"{c.at:%d %b %H:%M}"
+        out.append(f"   • {when} {c.side} {r} ({usd(c.net, sign=True)} USD)")
     return out
 
 
+def _counted(why: Counter[str]) -> str:
+    """ "3× this; 1× that; 2 for other reasons": the commonest ``REASONS_SHOWN``."""
+    shown = why.most_common(REASONS_SHOWN)
+    text = "; ".join(f"{n}× {w}" for w, n in shown)
+    rest = sum(why.values()) - sum(n for _, n in shown)
+    return text + (f"; {rest} for other reasons" if rest else "")
+
+
 def _age(at: datetime, now: datetime) -> str:
-    minutes = int((now - at).total_seconds() // 60)
+    seconds = int((now - at).total_seconds())
+    if seconds < 120:
+        return f"{seconds} s"
+    minutes = seconds // 60
     return f"{minutes} min" if minutes < 120 else f"{minutes // 60} h"
 
 
-async def robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -> list[str]:
-    """One robot's morning lines."""
-    head = f"🤖 {spec.name} · {spec.broker} demo"
+def broker_word(spec: robot_setup.Spec) -> str:
+    """The robot's broker as the owner reads it (Exness): never a name kept out of their sight
+    while HFM's code is dormant, "the broker" in its place (S140, the owner's "HFM can never come
+    back in what I read")."""
+    return "the broker" if exness_only.hidden(spec.broker) else spec.broker
+
+
+async def robot(
+    conn: AsyncConnection, now: datetime, spec: robot_setup.Spec
+) -> tuple[list[str], list[str]]:
+    """One robot's morning lines: those always shown, and its closed trades one by one (which
+    come after both robots and the Cent book)."""
+    broker = broker_word(spec)
+    head = f"🤖 {spec.name} · {broker} demo" if broker == spec.broker else f"🤖 {spec.name} · demo"
+    since = now - DAY
     account_id = await robot_setup.own_account(conn, spec)
     if account_id is None:
         setup = await robot_setup.status(conn, now, spec)
-        return [f"{head} · {setup.stage}: {setup.text[:200]}"]
+        return [f"{head} · {setup.stage}: {short(setup.text, 200)}"], []
     account = await get_account(conn, account_id=account_id)
     running = await robot_setup.running(conn, now, spec)
     m = running[0] if running else None
     ctl = await controls.get(conn, m.id) if m is not None else None
+    home = home_of(account)
+    inst = await md.instrument_by_key(conn, home.gold)
+    warnings: list[str] = []
+    balance, equity, at = await broker_report(conn, account.broker_adapter)
+    fresh = at is not None and now - at <= sim.FRESH
+    if not fresh:  # its entries need a report under 15 seconds old (``sim.feed``)
+        silent = "has never reported" if at is None else f"has not reported for {_age(at, now)}"
+        warnings.append(
+            f"  BLOCKED: {spec.terminal} {silent}: it opens nothing until its terminal reports"
+        )
+    price, feed = await sim.feed(conn, now, bridge=home.prices, symbol=home.symbol)
+    if price is None and fresh:
+        words = sim.FEED_WORDS.get(feed, feed)
+        warnings.append(f"  BLOCKED: no usable price now ({words}): it opens nothing until then")
+    res = None
+    if m is not None and ctl is not None and price is not None:
+        own = await hfm_demo._held_entries(conn, account, inst.id, {str(m.id)})
+        res = await controls.results(conn, m, ctl, now, own, price.bid, price.ask)
     if m is None:
         setup = await robot_setup.status(conn, now, spec)
-        lines = [f"{head} · NOT RUNNING ({setup.stage}): it takes no trade until its START"]
+        state = f"NOT RUNNING ({setup.stage}): it takes no trade until its START"
     elif ctl is not None and ctl.status != controls.RUNNING:
         said = f" ({ctl.status_reason})" if ctl.status_reason else ""
-        lines = [f"{head} · {ctl.status.replace('_', ' ')}{said}"]
+        state = ctl.status.replace("_", " ") + said
     else:
-        lines = [f"{head} · RUNNING"]
-    balance, equity, at = await broker_report(conn, account.broker_adapter)
-    held: list[tuple[uuid.UUID, Decimal]] = []
-    res = None
-    if m is not None:
-        home = home_of(account)
-        inst = await md.instrument_by_key(conn, home.gold)
-        held = await hfm_demo._held_entries(conn, account, inst.id, {str(m.id)})
-        price = await sim.price_now(conn, now, bridge=home.prices, symbol=home.symbol)
-        if ctl is not None and price is not None:
-            res = await controls.results(conn, m, ctl, now, held, price.bid, price.ask)
-    money = (
-        f"  Balance {usd(balance)} USD at {spec.broker}"
-        if balance is not None
-        else f"  Balance: {spec.broker} has not reported it"
-    )
-    if equity is not None and balance is not None and str(equity) != str(balance):
-        money += f" · equity {usd(equity)}"
+        stopped = (
+            controls.day_stop(m, ctl, res)
+            if ctl is not None and res is not None and learning.on(account)
+            else None
+        )
+        state = (
+            "RUNNING, stopped for today: " + stopped.removeprefix(STOPPED_TODAY)
+            if stopped is not None
+            else "RUNNING"
+        )
+    lines = [f"{head} · {short(state, STATUS_WIDTH)}"]
+    open_lines = []
+    for h in await held(conn, account.id, spec.rule):
+        words, bad = await protection(conn, account.id, h, broker)
+        if bad:
+            warnings.append(f"  WARNING: its open {h.side} of {ounces(h.quantity)}: {words}")
+        leaving = f"; an exit of {ounces(h.leaving)} on its way" if h.leaving > 0 else ""
+        open_lines.append(
+            f"  Open: {h.side} {ounces(h.quantity)}, "
+            + ("see the warning above" if bad else words)
+            + leaving
+        )
+    lines += warnings
+    if balance is None:
+        money = f"  Balance: {broker} has not reported it"
+    else:
+        money = f"  Balance {usd(balance)} USD at {broker}"
+        if equity is not None and str(equity) != str(balance):
+            money += f" · equity {usd(equity)}"
+        if not fresh and at is not None:
+            money += f" (last reported {_age(at, now)} ago)"
     if res is not None:
         money += f" · since START {usd(res.total, sign=True)} USD"
     lines.append(money)
-    lines += _closed_lines(await closed_trades(conn, account.id, now - DAY))
+    closed = await closed_trades(conn, account.id, since)
+    lines += _closed_lines(closed)
     if m is not None and learning.on(account):
         card = await learning.card(conn, m)
         if card is not None and card.trades:
@@ -223,35 +425,62 @@ async def robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) ->
                 f"  Record since START: {card.trades} trade(s) · won {card.won} · lost "
                 f"{card.lost} · net {usd(card.net, sign=True)} USD{card.in_r}"
             )
-    for intent_id, qty in held:
-        side = await conn.scalar(
-            select(trade_intents.c.side).where(trade_intents.c.id == intent_id)
-        )
-        lines.append(f"  Open: {side} {ounces(qty)}, its stop and target held by {spec.broker}")
-    tried, filled, why = await entries(conn, account.id, now - DAY)
+    lines += open_lines
+    tried, filled, why = await entries(conn, account.id, since)
     if tried:
         text = f"  Entries: {tried} tried, {filled} filled"
-        if why:
-            shown = why.most_common(REASONS_SHOWN)
-            text += "; not traded: " + "; ".join(f"{n}× {words}" for words, n in shown)
-            rest = sum(why.values()) - sum(n for _, n in shown)
-            if rest:
-                text += f"; {rest} for other reasons"
-        lines.append(text)
+        lines.append(text + (f"; not traded: {_counted(why)}" if why else ""))
     else:
         lines.append("  Entries: none in the last 24 h")
-    if at is None or now - at > REPORT_FRESH:
-        silent = "has never reported" if at is None else f"has not reported for {_age(at, now)}"
-        lines.append(f"  BLOCKED: {spec.terminal} {silent}: its orders wait for it")
-    return lines
+    mandate_ids = list(
+        await conn.scalars(
+            select(trading_mandates.c.id).where(
+                trading_mandates.c.account_id == account.id,
+                trading_mandates.c.strategy_key == spec.rule,
+            )
+        )
+    )
+    stopped_setups = await setups_stopped(conn, mandate_ids, since)
+    if stopped_setups:
+        n = sum(stopped_setups.values())
+        lines.append(f"  Setups not tried: {n} · {_counted(stopped_setups)}")
+    return lines, _trade_lines(closed, since)
+
+
+def book_lines(books: list[cent_book.Book]) -> list[str]:
+    """Each SIMULATED book's line, and its governor's halt now, if one holds (S140, Qodo: a
+    halt with no refusal yet was not said)."""
+    out = []
+    for b in books:
+        out.append(f"  • {cent_book.line(b)}")
+        if b.halted:
+            out.append(f"    HALTED (SIMULATED): {short(b.halted, STATUS_WIDTH)}")
+    return out
 
 
 async def morning_lines(conn: AsyncConnection, now: datetime) -> list[str]:
-    """The morning section: each robot apart, then the SIMULATED Cent book."""
+    """The morning section: each robot apart, then the SIMULATED Cent book, then each robot's
+    closed trades one by one. Each part under its own savepoint: one that fails is a note, and
+    the others still go out (S140, Qodo)."""
     out = [HEADING]
+    details: list[str] = []
     for spec in robot_setup.robots():
-        out += await robot(conn, now, spec)
-    books = await cent_book.books(conn, now)
-    out.append("Your 100 USD real account, SIMULATED (the demos' trades on a 100 USD Cent book):")
-    out += [f"  • {line}" for line in cent_book.summary(books)]
+        try:
+            async with conn.begin_nested():
+                lines, trades = await robot(conn, now, spec)
+        except Exception:
+            log.exception("morning_robot_failed", robot=spec.name)
+            lines, trades = [f"🤖 {spec.name}: not available this time (ask /robots)"], []
+        out += lines
+        if trades:
+            details += [f"  {spec.name}:", *trades]
+    try:
+        async with conn.begin_nested():
+            books = await cent_book.books(conn, now)
+        out += [CENT, *book_lines(books)]
+    except Exception:
+        log.exception("morning_cent_book_failed")
+        out.append(CENT.removesuffix(":") + ": not available this time (see the portal)")
+    if details:
+        out += [DETAILS, *details]
     return out

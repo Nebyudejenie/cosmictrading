@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import bisect
 import uuid
+import weakref
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -41,8 +42,11 @@ from cosmic.trading.brokers.hfm_trade_check import session_closed
 
 CANDLES = {"1m": 240, "5m": 200, "15m": 200}  # complete candles the estimate reads
 HORIZON = 240  # minutes: a direction not decided by then is "neither"
-SCORE_WINDOW = timedelta(hours=6)
-SCORE_CANDLES = 420
+# S140: a day, so that outcomes missed while the robot made each candle's prediction first
+# (2026-12-09, none scored after 05:40 UTC) are caught up; the candles read reach further back
+# than the window on a trading day (a prediction older than them is never scored from them)
+SCORE_WINDOW = timedelta(hours=24)
+SCORE_CANDLES = 1600
 TICKET_LIFE = timedelta(minutes=60)
 TP, SL, NONE = "TP", "SL", "NONE"
 USED, REFUSED, CANCELLED, EXPIRED = "USED", "REFUSED", "CANCELLED", "EXPIRED"
@@ -170,6 +174,8 @@ async def score(conn: AsyncConnection, now: datetime, model: Model | None = None
     times = [c.open_time for c in candles]
     written = 0
     for p in pending:
+        if not times or p.bar < times[0]:
+            continue  # its next candles are not among those read: it would be judged on others
         after = candles[bisect.bisect_right(times, p.bar) :]
         for side in (BUY, SELL):
             if (p.id, side) in done:
@@ -192,24 +198,37 @@ async def score(conn: AsyncConnection, now: datetime, model: Model | None = None
     return written
 
 
+# per database and model version: the newest candle at which the outcomes were scored
+_SCORED: weakref.WeakKeyDictionary[Database, dict[str, datetime]] = weakref.WeakKeyDictionary()
+
+
 async def tick(db: Database, now: datetime, model: Model | None = None) -> None:
-    """Once per new 1-minute candle: this candle's prediction, and the outcomes now known."""
+    """Once per new 1-minute candle: this candle's prediction, and the outcomes now known.
+
+    S140: the outcomes are scored at each new candle even when its prediction is already there.
+    Robot B's decision runs first in the same loop and stores the candle's prediction itself
+    (``ensure``), so while it ran no outcome was ever scored (2026-12-09: none after 05:40 UTC
+    until the robot stopped for the day)."""
     model = model or probability.MODEL
     async with db.connect() as conn:
         last = await hfm_candles.candles(conn, "1m", 1)
         if not last:
             return
+        bar = last[-1].open_time
         seen = await conn.scalar(
             select(gold_predictions.c.id).where(
-                gold_predictions.c.bar == last[-1].open_time,
+                gold_predictions.c.bar == bar,
                 gold_predictions.c.model == model.version,
             )
         )
-    if seen is not None:
+    scored = _SCORED.setdefault(db, {})
+    if seen is not None and scored.get(model.version) == bar:
         return
     async with db.transaction() as conn:
-        await ensure(conn, now, model)
+        if seen is None:
+            await ensure(conn, now, model)
         await score(conn, now, model)
+    scored[model.version] = bar
 
 
 @dataclass(frozen=True)
