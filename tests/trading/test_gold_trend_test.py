@@ -24,6 +24,7 @@ from cosmic.db.schema_gold import gold_hfm_decisions
 from cosmic.gold import controls, learning, sim, trend_sim, trend_test
 from cosmic.gold import jobs as gold_jobs
 from cosmic.reporting import daily as daily_report
+from cosmic.reporting import morning
 from cosmic.trading import mandates
 from cosmic.trading.brokers.mt5_bridge import BRIDGE, BRIDGE_2
 from cosmic.trading.policy import active_policy
@@ -154,14 +155,17 @@ async def test_robot_a_buys_one_ounce_in_the_uptrend_and_closes_after_24_hours(
         assert not emu1.positions  # the other robots' terminal is never touched
         await _cycles(h)
         assert await h.reconcile() == ()
-        # The daily report says it (S110): HFM's own balance, the signal, what is open.
+        # The daily report says it (S110), first since S140: HFM's own balance, what it tried
+        # and what is open.
         async with db.connect() as conn:
-            lines = await daily_report.robot_lines(conn, h.env.clock.now())
-        assert lines[0].startswith("Robot A (demo 2) [DEMO · real orders, virtual money]")
-        assert "USD at HFM" in lines[0]
-        assert lines[1].startswith("  last 24 h: 1 signal(s), 1 sent to HFM")
-        assert lines[1].endswith("open: 1 trade, its stop and target held by HFM")
-        assert not any(x.startswith("Robot B") for x in lines)  # Robot B made no decision
+            lines = await morning.morning_lines(conn, h.env.clock.now())
+            sim_lines = await daily_report.robot_lines(conn, h.env.clock.now())
+        assert lines[1] == "🤖 Robot A · HFM demo · RUNNING"
+        assert lines[2].startswith("  Balance ") and " USD at HFM" in lines[2]
+        assert "  Closed: no trade" in lines and "  Entries: 1 tried, 1 filled" in lines
+        assert "  Open: BUY 1 oz, its stop and target held by HFM" in lines
+        assert not any(x.startswith("🤖 Robot B") for x in lines)  # HFM's market: Robot A only
+        assert sim_lines == []  # its simulation stopped when it started on its demo
         # 24 hours later it is still open: the robot closes it at HFM's price.
         _later(h, (emu1, emu2), hours=24)
         await w.candles("1h", RISING_HOURS, 3.0)

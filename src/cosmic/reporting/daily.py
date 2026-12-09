@@ -18,22 +18,16 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.core.logs import get_logger
 from cosmic.db.schema import incidents, jobs, notifications
-from cosmic.db.schema_execution import post_trade_reviews, trade_intents, trading_mandates
+from cosmic.db.schema_execution import post_trade_reviews, trade_intents
 from cosmic.db.schema_gold import (
-    gold_hfm_decisions,
-    gold_predictions,
     gold_sim_accounts,
     gold_sim_decisions,
 )
 from cosmic.db.schema_trading import accounts, bridge_state
-from cosmic.gold import controls, hfm_demo, hfm_selftest, sim, trend_sim, trend_test
-from cosmic.gold.home import of as home_of
-from cosmic.market import data as md
-from cosmic.market import hfm_candles
+from cosmic.gold import sim, trend_sim, trend_test
 from cosmic.reporting.command_center import attention_items, connections, strategy_status
 from cosmic.reporting.hfm_home import today_split
-from cosmic.trading import ledger, mandates, queries
-from cosmic.trading.accounts import get_account
+from cosmic.trading import ledger, queries
 from cosmic.trading.brokers import mt5_bridge
 from cosmic.trading.modes import environment_short
 
@@ -266,11 +260,44 @@ async def briefing_lines(conn: AsyncConnection, now: datetime) -> list[str]:
     return lines
 
 
+LIMIT = 3900  # Telegram's limit is 4096 characters
+CUT = "… (the rest on the portal)"
+
+
+def fit(lines: list[str], limit: int = LIMIT) -> str:
+    """The report within ``limit`` characters, cut only between lines and said so (S140: it was
+    cut mid-line, at 3,900 characters, every day)."""
+    text = "\n".join(lines)
+    if len(text) <= limit:
+        return text
+    out: list[str] = []
+    size = len(CUT)
+    for line in lines:
+        if size + len(line) + 1 > limit:
+            break
+        out.append(line)
+        size += len(line) + 1
+    return "\n".join([*out, CUT])
+
+
+async def morning(conn: AsyncConnection, now: datetime) -> list[str]:
+    """The robots first (S140, ``reporting.morning``); if that section cannot be built, a note,
+    and the report still goes out."""
+    from cosmic.reporting.morning import morning_lines
+
+    try:
+        return await morning_lines(conn, now)
+    except Exception as exc:  # the rest of the report still goes out
+        log.warning("morning_failed", error=str(exc)[:200])
+        return ["Your robots: not available this time (ask /robots)"]
+
+
 async def daily_report(conn: AsyncConnection, now: datetime) -> str:
     opened = await conn.scalar(
         select(func.count()).select_from(incidents).where(incidents.c.opened_at >= now - DAY)
     )
     lines = [f"COSMICTRADING daily report · {now:%Y-%m-%d %H:%M} UTC"]
+    lines += await morning(conn, now)
     lines += await health_lines(conn, now)
     lines.append(f"Incidents opened in the last 24 h: {opened or 0}")
     lines.append("Accounts (each in its own currency; never added together):")
@@ -279,18 +306,15 @@ async def daily_report(conn: AsyncConnection, now: datetime) -> str:
     lines += await robot_lines(conn, now)
     lines.append(strategy_line(await strategy_status(conn)))
     lines += await briefing_lines(conn, now)
-    return "\n".join(lines)[:3900]  # Telegram's limit is 4096 characters
+    return fit(lines)
 
 
 async def robot_lines(conn: AsyncConnection, now: datetime) -> list[str]:
-    """The two gold robots' last 24 hours (S108; the owner's section 14: the day's trades, the
-    win rate, why the target was not reached). Robot A on its own HFM demo (S110), or in its
-    simulation while that runs; Robot B on the demo: its decisions, its best probability against
-    the owner's bands, its practice orders."""
+    """Robot A in its simulation while that runs (S108; the owner's section 14: the day's
+    trades, the win rate, why the target was not reached). The robots on their own demos open
+    the report since S140 (``reporting.morning``)."""
     out: list[str] = []
     on_demo = await trend_test.test_mandates(conn, now)
-    for m in on_demo:
-        out += await _robot_a_demo(conn, m, now)
     row = (
         await conn.execute(
             select(gold_sim_accounts)
@@ -346,74 +370,7 @@ async def robot_lines(conn: AsyncConnection, now: datetime) -> list[str]:
                 f"  its record: {w.trades} trade(s), {w.win_rate * 100:.0f} % won, net "
                 f"{signed(w.net)} USD; {record.mode}"
             )
-    decisions = list(
-        await conn.execute(
-            select(gold_hfm_decisions.c.action, func.count())
-            .join(trading_mandates, trading_mandates.c.id == gold_hfm_decisions.c.mandate_id)
-            .where(
-                gold_hfm_decisions.c.at >= now - DAY,
-                trading_mandates.c.strategy_key == mandates.GOLD_M1,  # Robot B's own
-            )
-            .group_by(gold_hfm_decisions.c.action)
-        )
-    )
-    if decisions:
-        best = await conn.scalar(
-            select(
-                func.max(func.greatest(gold_predictions.c.p_buy, gold_predictions.c.p_sell))
-            ).where(gold_predictions.c.at >= now - DAY)
-        )
-        sent = sum(n for a, n in decisions if a == "PROPOSED")
-        where = "demo" if hfm_candles.FEED.broker == "HFM" else "Exness demo 1"
-        out.append(
-            f"Robot B (1-minute, {where}): {sum(n for _, n in decisions)} decisions; its best "
-            + (f"chance {Decimal(best) * 100:.1f} %" if best is not None else "chance unknown")
-            + " (learning mode on the demo: every setup by itself)"
-            + (f"; {sent} order(s) sent" if sent else "; no order sent")
-        )
     return out
-
-
-async def _robot_a_demo(conn: AsyncConnection, m: mandates.Mandate, now: datetime) -> list[str]:
-    """Robot A on its own HFM demo (S110): HFM's own balance and equity for that account, its
-    signals of the last 24 hours and what it sent, its net results, and what is open."""
-    account = await get_account(conn, account_id=m.account_id)
-    home = home_of(account)  # S125: its own Exness demo on terminal 2
-    report = await hfm_selftest._report(conn, account.id)
-    acct = report.get("account") or {}
-    inst = await md.instrument_by_key(conn, home.gold)
-    held = await hfm_demo._held_entries(conn, account, inst.id, {str(m.id)})
-    price = await sim.price_now(conn, now, bridge=home.prices, symbol=home.symbol)
-    ctl = await controls.get(conn, m.id)
-    res = (
-        await controls.results(conn, m, ctl, now, held, price.bid, price.ask)
-        if ctl is not None and price is not None
-        else None
-    )
-    decided = list(
-        await conn.execute(
-            select(gold_hfm_decisions.c.action).where(
-                gold_hfm_decisions.c.mandate_id == m.id,
-                gold_hfm_decisions.c.at >= now - DAY,
-                gold_hfm_decisions.c.decision.in_(("BUY", "SELL")),
-            )
-        )
-    )
-    sent = sum(1 for d in decided if d.action == "PROPOSED")
-
-    def usd(key: str) -> str:
-        value = acct.get(key)
-        return money(Decimal(str(value))) if value is not None else "unknown"
-
-    status = ctl.status.replace("_", " ") if ctl is not None else "RUNNING"
-    b = home.broker
-    return [
-        f"Robot A ({home.word}) [DEMO · real orders, virtual money] {status}: balance "
-        f"{usd('balance')}, equity {usd('equity')} USD at {b}",
-        f"  last 24 h: {len(decided)} signal(s), {sent} sent to {b}"
-        + (f"; net today {signed(res.today)}, since START {signed(res.total)}" if res else "")
-        + (f"; open: 1 trade, its stop and target held by {b}" if held else "; nothing open"),
-    ]
 
 
 async def sent_today(conn: AsyncConnection, now: datetime) -> bool:

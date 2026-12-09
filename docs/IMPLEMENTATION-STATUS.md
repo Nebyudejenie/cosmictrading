@@ -3779,3 +3779,25 @@ The owner asked to trade their real account from the dashboard now. That stays l
   - **START judges its terminal's report when it reads it,** after any wait for the account's lock, not when START began (`manage_all(clock=)`). Before, a report that expired while START waited could still move the money.
   - Test: `test_start_that_waited_past_its_terminal_s_report_moves_no_money` (`tests/trading/test_hfm_balance.py`): the terminal falls silent while START waits 20 s for the lock; START refuses and no money moves. It fails on the code before.
 - **Unchanged:** signals, exits, both robots' sizes today (Robot A at its probe, Robot B at its probe with a negative edge), every real account.
+
+## S140 — The morning report: the robots first (2026-12-07)
+
+- **The request:** the owner's request of 2026-12-06: every morning, each robot's trades, wins and losses in R, its balance, the SIMULATED 100 USD Cent book and anything blocked, in the system's own 05:00 UTC Telegram report.
+- **What production showed:** the daily report was cut at 3,900 characters, mid-line, every day (2026-12-06 and 2026-12-07), and the robots' lines came near its end.
+- **The change (`reporting/morning`, `reporting/daily`):**
+  - The robots open the report, each apart:
+    - whether it runs, or why not;
+    - its balance as Exness reports it, and its result since START;
+    - the trades it closed in the last 24 hours, each in R and in USD. R is the net over what it would lose at its stop, from the entry as it filled (`learning.entry_fills`); a trade whose stop is unknown is never given an R;
+    - wins and losses, its record since START, and what is open;
+    - its entries of the last 24 hours, and why the others were not traded, counted, in plain words: its daily cap, a risk check by name, the broker's answer, the 1-second rule;
+    - a terminal that is not reporting, as BLOCKED.
+  - The SIMULATED 100 USD Cent book follows. The health lines, accounts and briefing come after it.
+  - The report is cut only between lines, and then says so ("… (the rest on the portal)").
+  - If the robots' section cannot be built, a note says so, and the report still goes out.
+  - The old robot lines keep only Robot A's simulation, while that runs.
+- **Tests:**
+  - `tests/unit/test_morning_report.py`: every reason production recorded, in words; R per trade; the cut between lines.
+  - `tests/trading/test_morning_report.py`: Robot B's trade at Exness hits its stop. The report opens with it: −1.0 R from its fill, its balance, 1 tried and 1 filled, then the Cent book; a silent terminal 1 shows as BLOCKED; a failing section leaves a note and the rest goes out.
+  - `test_robot_a_buys_one_ounce_in_the_uptrend_and_closes_after_24_hours` (`tests/trading/test_gold_trend_test.py`) reads Robot A from the new section.
+- **Unchanged:** every robot's decisions, sizes and limits, every account, and the time the report is sent. Read-only.

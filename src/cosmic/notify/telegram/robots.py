@@ -190,13 +190,14 @@ def robot_text(kind: str, payload: dict[str, Any]) -> str | None:
 # ---- /robots ---------------------------------------------------------------------------------
 
 
-async def _balance(
-    conn: AsyncConnection, adapter: str | None, now: datetime
-) -> tuple[Any, Any, bool]:
-    """Its balance and equity as its broker reports them, and whether that report is fresh."""
+async def broker_report(
+    conn: AsyncConnection, adapter: str | None
+) -> tuple[Any, Any, datetime | None]:
+    """Its balance and equity as its broker reports them, and when that report came (None:
+    never)."""
     bridge = BY_ADAPTER.get(adapter or "")
     if bridge is None:
-        return None, None, False
+        return None, None, None
     row = (
         await conn.execute(
             select(bridge_state.c.received_at, bridge_state.c.snapshot).where(
@@ -205,9 +206,17 @@ async def _balance(
         )
     ).first()
     if row is None:
-        return None, None, False
+        return None, None, None
     acct = (row.snapshot or {}).get("account") or {}
-    return acct.get("balance"), acct.get("equity"), now - row.received_at <= REPORT_FRESH
+    return acct.get("balance"), acct.get("equity"), row.received_at
+
+
+async def _balance(
+    conn: AsyncConnection, adapter: str | None, now: datetime
+) -> tuple[Any, Any, bool]:
+    """Its balance and equity as its broker reports them, and whether that report is fresh."""
+    balance, equity, at = await broker_report(conn, adapter)
+    return balance, equity, at is not None and now - at <= REPORT_FRESH
 
 
 async def _last(conn: AsyncConnection, mandate_id: Any, setups: bool, n: int = 1) -> list[Any]:

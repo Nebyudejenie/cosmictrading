@@ -92,6 +92,7 @@ Then, top to bottom:
 **Alerts** (top of the menu) lists everything the system wants you to know, unread first; the command center shows how many are unread. Each alert answers six questions: *what happened*, *what is verified*, *what is uncertain*, *the risk now*, *what was already done*, and *what you should do*. Mark an alert as read once you have dealt with it. Alerts appear here whether or not Telegram is set up.
 
 **Every morning** (about 08:00 in Addis Ababa) Telegram brings a short daily report:
+- first, your robots: for each, whether it runs, its balance at Exness, the trades it closed in the last 24 hours with each one's result in R and in USD, wins and losses, its record since START, what is open, and what kept its entries from the market (its daily cap, a risk check, the broker's answer, a terminal that is not reporting); then your 100 USD real account, SIMULATED;
 - the mode and the system's health;
 - each account on its own line (PAPER, TESTNET or DEMO), in its own currency, never added together;
 - trades closed in the last day;
