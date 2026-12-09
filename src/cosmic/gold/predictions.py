@@ -138,18 +138,24 @@ def _open_minutes(after: datetime, before: datetime) -> int:
 
 
 def _window(
-    bar: datetime, after: list[hfm_candles.Candle]
+    bar: datetime, after: list[hfm_candles.Candle], confirmed: bool = False
 ) -> tuple[list[hfm_candles.Candle], bool]:
     """The candles that may judge the prediction made at ``bar``, and whether they are all of its
-    four hours (S140, Qodo's second review of PR #6):
+    four hours (S140, Qodo's second and third reviews of PR #6):
 
     - only candles that opened within four hours of its candle: one that opened later never
       decides it, however few candles came between (a gap in the feed);
-    - only up to the first gap in the feed (more than ``GAP_ALLOWED`` minutes of open market
-      without a candle): a level may have been reached in it, so nothing after it can say which
-      came first, and "neither" cannot be said either;
-    - complete when the feed has passed the four hours' end with no such gap."""
+    - ``confirmed``: the broker's own history of those four hours was read after they ended
+      (``hfm_candles.broker_read``). Its candles are all there are: a minute without one is a
+      closed market (a holiday too), so they are complete as they stand;
+    - otherwise only up to the first gap in the feed (more than ``GAP_ALLOWED`` minutes of open
+      market without a candle): a level may have been reached in it, so nothing after it can say
+      which came first, and "neither" cannot be said either, until the broker's own history is
+      read (each hour, ``gold.candle_history``);
+    - otherwise complete when the feed has passed the four hours' end with no such gap."""
     deadline = bar + timedelta(minutes=HORIZON)
+    if confirmed:
+        return [c for c in after if c.open_time <= deadline], True
     out: list[hfm_candles.Candle] = []
     prev = bar
     for c in after:
@@ -163,7 +169,7 @@ def _window(
 
 
 def _outcome(
-    side: str, p: Any, model: Model, after: list[hfm_candles.Candle]
+    side: str, p: Any, model: Model, after: list[hfm_candles.Candle], confirmed: bool = False
 ) -> tuple[str, datetime, int] | None:
     """What the bid candles after the prediction did to ``side`` within four hours of its candle:
     (outcome, when, minutes since its candle), or None while undecided or when the feed cannot
@@ -173,7 +179,7 @@ def _outcome(
         stop, target = p.ask - model.stop, p.ask + model.target
     else:  # a short closes at the ask: the bid levels are a spread lower
         stop, target = p.bid + model.stop - spread, p.bid - model.target - spread
-    window, complete = _window(p.bar, after)
+    window, complete = _window(p.bar, after, confirmed)
     for c in window:
         hit_stop = c.low <= stop if side == BUY else c.high >= stop
         hit_target = c.high >= target if side == BUY else c.low <= target
@@ -188,7 +194,11 @@ def _outcome(
 
 
 async def score(conn: AsyncConnection, now: datetime, model: Model | None = None) -> int:
-    """Record the outcomes that HFM's candles have decided since; returns how many."""
+    """Record the outcomes that the broker's candles have decided since; returns how many.
+
+    Every prediction of the window still without both outcomes is read, never only the oldest
+    few hundred (S140, Qodo's third review of PR #6: ones a gap in the feed held back filled the
+    batch, and newer ones were never scored); the window holds at most a day's candles."""
     model = model or probability.MODEL
     scored = (
         select(func.count())
@@ -206,11 +216,11 @@ async def score(conn: AsyncConnection, now: datetime, model: Model | None = None
                 scored < 2,
             )
             .order_by(gold_predictions.c.bar)
-            .limit(400)
         )
     )
     if not pending:
         return 0
+    read = await hfm_candles.broker_read(conn, now)
     done = {
         (r.prediction_id, r.side)
         for r in await conn.execute(
@@ -226,10 +236,12 @@ async def score(conn: AsyncConnection, now: datetime, model: Model | None = None
         if not times or p.bar < times[0]:
             continue  # its next candles are not among those read: it would be judged on others
         after = candles[bisect.bisect_right(times, p.bar) :]
+        ended = p.bar + timedelta(minutes=HORIZON) + MINUTE
+        confirmed = read is not None and read[0] >= ended and read[1] <= p.bar
         for side in (BUY, SELL):
             if (p.id, side) in done:
                 continue
-            found = _outcome(side, p, model, after)
+            found = _outcome(side, p, model, after, confirmed)
             if found is None:
                 continue
             await conn.execute(

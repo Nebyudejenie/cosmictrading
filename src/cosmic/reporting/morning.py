@@ -80,6 +80,7 @@ DETAILS = "Their closed trades, one by one:"
 # a risk refusal: at proposal "R08 …"; at execution "Blocked: R08 … | R03 …"
 RISK = re.compile(r"(?:Blocked:\s*)?(R\d\d)\b")
 STOPPED_TODAY = "WAIT — stopped for today: "
+UNVERIFIED = "the login its account was opened on is not on record"
 
 
 def short(text: str, width: int) -> str:
@@ -276,16 +277,20 @@ async def held(conn: AsyncConnection, account_id: uuid.UUID, rule: str) -> list[
 class Terminal:
     """The last report of a robot's terminal, as its morning lines may use it."""
 
-    snap: Mapping[str, Any] | None  # None: never reported, or not of the robot's account
+    snap: Mapping[str, Any] | None  # None: never reported, or not known to be the robot's
     at: datetime | None  # when it came (None: never)
-    problem: str | None  # why it is not of the robot's account: its figures are never shown
+    problem: str | None  # why it is not the robot's account: its figures are never shown
+    unverified: bool = False  # the robot's own login is not on record: nothing can be checked
 
 
 async def terminal(conn: AsyncConnection, account: Account) -> Terminal:
     """The last report of the robot's terminal, and why it is not of the robot's own account
     (another login, not a demo, another currency) whatever its age: the trading path's own rule
     (``mt5_bridge.account_problem``). A report of another account is never shown as the robot's,
-    nor used to confirm anything of it (S140, Qodo's second review of PR #6)."""
+    nor used to confirm anything of it (S140, Qodo's second review of PR #6). Nor is one whose
+    login cannot be checked, the login the account was opened on not being on record
+    (``mt5_bridge.opened_on``): its figures are not shown, though orders are not refused for it
+    (Qodo's third review; the order path is unchanged)."""
     bridge = mt5_bridge.BY_ADAPTER.get(account.broker_adapter or "")
     if bridge is None:
         return Terminal(None, None, None)
@@ -299,12 +304,20 @@ async def terminal(conn: AsyncConnection, account: Account) -> Terminal:
     if row is None:
         return Terminal(None, None, None)
     snap = row.snapshot or {}
-    problem = mt5_bridge.account_problem(snap, await mt5_bridge.opened_on(conn, bridge.adapter))
+    expected = await mt5_bridge.opened_on(conn, bridge.adapter)
+    if expected is None:
+        return Terminal(None, row.received_at, UNVERIFIED, unverified=True)
+    problem = mt5_bridge.account_problem(snap, expected)
     return Terminal(None if problem else snap, row.received_at, problem)
 
 
 async def protection(
-    conn: AsyncConnection, h: Held, broker: str, snap: Mapping[str, Any] | None, symbol: str
+    conn: AsyncConnection,
+    h: Held,
+    broker: str,
+    snap: Mapping[str, Any] | None,
+    symbol: str,
+    unusable: str = "its terminal has no fresh report of it now",
 ) -> tuple[str, bool]:
     """An open trade's protection, and whether that is a warning: an open incident of the
     execution's protection step for its stop-loss or its take-profit first; otherwise the
@@ -328,8 +341,8 @@ async def protection(
     what = "its stop and target" if target is not None else "its stop"
     if row is None:
         return f"{what} not confirmed: its entry order is not on record", True
-    if snap is None:
-        return f"{what} not confirmed: its terminal has no fresh report of it now", True
+    if snap is None:  # ``unusable``: why its terminal's report cannot show it now
+        return f"{what} not confirmed: {unusable}", True
     # the stop the protection step last placed; before it, the one approved with the trade
     stop = await conn.scalar(
         select(orders.c.stop_price)
@@ -433,11 +446,23 @@ async def robot(
     figures = (term.snap or {}).get("account") or {}
     balance, equity, at = figures.get("balance"), figures.get("equity"), term.at
     fresh = term.snap is not None and at is not None and now - at <= sim.FRESH
-    if term.problem is not None:  # never its figures, never "ready" (S140, Qodo)
+    # MT5 off its broker, or its Algo Trading off: orders refused (``mt5_bridge.trading_off``)
+    off = mt5_bridge.trading_off(term.snap) if term.snap is not None and fresh else None
+    linked = term.snap is not None and bool((term.snap.get("terminal") or {}).get("connected"))
+    if term.unverified:  # nothing of it is shown or checked; orders are not refused for it
+        warnings.append(
+            f"  WARNING: {spec.terminal}'s login cannot be verified ({UNVERIFIED}): its "
+            "figures are not shown, and its trades' protection is not checked"
+        )
+    elif term.problem is not None:  # never its figures, never "ready" (S140, Qodo)
         warnings.append(
             f"  BLOCKED: {spec.terminal} reports another account than this robot's "
             f"({short(term.problem, REASON_WIDTH)}): it opens nothing, and its figures are not "
             "shown"
+        )
+    elif off is not None:  # reporting, but MT5 refuses orders (S140, Qodo's third review)
+        warnings.append(
+            f"  BLOCKED: {spec.terminal}: {short(off, REASON_WIDTH)}: it opens nothing until then"
         )
     elif not fresh:  # its entries need a report under 15 seconds old (``sim.feed``)
         silent = "has never reported" if at is None else f"has not reported for {_age(at, now)}"
@@ -445,7 +470,7 @@ async def robot(
             f"  BLOCKED: {spec.terminal} {silent}: it opens nothing until its terminal reports"
         )
     price, feed = await sim.feed(conn, now, bridge=home.prices, symbol=home.symbol)
-    if price is None and fresh:
+    if price is None and fresh and off is None:
         words = sim.FEED_WORDS.get(feed, feed)
         warnings.append(f"  BLOCKED: no usable price now ({words}): it opens nothing until then")
     if m is not None:  # an emergency stop or protection only: no new trade (S140, Qodo)
@@ -483,8 +508,18 @@ async def robot(
         )
     lines = [f"{head} · {short(state, STATUS_WIDTH)}"]
     open_lines = []
+    unusable = (
+        f"its terminal's login cannot be verified ({UNVERIFIED})"
+        if term.unverified
+        else "its terminal reports another account"
+        if term.problem is not None
+        else "its terminal has no fresh report of it now"
+        if not fresh
+        else "its terminal has lost its link to the broker"
+    )
+    usable = term.snap if fresh and linked else None  # a cached position is no confirmation
     for h in await held(conn, account.id, spec.rule):
-        words, bad = await protection(conn, h, broker, term.snap if fresh else None, home.symbol)
+        words, bad = await protection(conn, h, broker, usable, home.symbol, unusable)
         if bad:
             warnings.append(f"  WARNING: its open {h.side} of {ounces(h.quantity)}: {words}")
         leaving = f"; an exit of {ounces(h.leaving)} on its way" if h.leaving > 0 else ""
@@ -494,7 +529,9 @@ async def robot(
             + leaving
         )
     lines += warnings
-    if term.problem is not None:
+    if term.unverified:
+        money = f"  Balance: not shown ({spec.terminal}'s login cannot be verified)"
+    elif term.problem is not None:
         money = f"  Balance: not shown ({spec.terminal} reports another account)"
     elif balance is None:
         money = f"  Balance: {broker} has not reported it"
@@ -504,6 +541,8 @@ async def robot(
             money += f" · equity {usd(equity)}"
         if not fresh and at is not None:
             money += f" (last reported {_age(at, now)} ago)"
+        elif not linked:  # its terminal is off its broker: the last it knew
+            money += " (last known: its terminal has lost its link to the broker)"
     if res is not None:
         money += f" · since START {usd(res.total, sign=True)} USD"
     lines.append(money)

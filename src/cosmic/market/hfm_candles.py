@@ -31,7 +31,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from cosmic.db.schema_market import bars, instruments, quotes, sources
+from cosmic.db.schema_market import bars, fetch_runs, instruments, quotes, sources
 
 
 @dataclass(frozen=True)
@@ -409,6 +409,38 @@ async def store_rates(
         )
         n += 1
     return n
+
+
+BROKER_READ_WINDOW = timedelta(days=4)  # a read of 1,500 minutes reaches past a weekend
+
+
+async def broker_read(
+    conn: AsyncConnection, now: datetime, tf: str = "1m"
+) -> tuple[datetime, datetime] | None:
+    """When the broker's own candles of ``tf`` were last stored (``store_rates``: they were asked
+    then, and only those already closed were kept), and the oldest of that read. Between the
+    two, the stored candles are the broker's own history: a minute without one is a minute the
+    broker has none (its market closed, a holiday's early close), never a gap in the live feed
+    (S140, Qodo's third review of PR #6). None when none was stored in ``BROKER_READ_WINDOW``."""
+    inst = select(instruments.c.id).where(instruments.c.canonical_key == FEED.instrument)
+    src = select(sources.c.id).where(sources.c.key == FEED.source)
+    joined = bars.join(fetch_runs, fetch_runs.c.id == bars.c.fetch_run_id)
+    broker = (
+        (bars.c.instrument_id == inst.scalar_subquery())
+        & (bars.c.source_id == src.scalar_subquery())
+        & (bars.c.timeframe == tf)
+        & (bars.c.open_time >= now - BROKER_READ_WINDOW)
+        & (fetch_runs.c.kind == "hfm_candles_broker")
+    )
+    at = await conn.scalar(select(func.max(bars.c.updated_at)).select_from(joined).where(broker))
+    if at is None:
+        return None
+    first = await conn.scalar(
+        select(func.min(bars.c.open_time))
+        .select_from(joined)
+        .where(broker, bars.c.updated_at == at)
+    )
+    return at, first
 
 
 async def candles(

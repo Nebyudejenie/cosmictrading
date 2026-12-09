@@ -30,6 +30,7 @@ from sqlalchemy.exc import DBAPIError
 
 from cosmic.core.config import Settings
 from cosmic.core.errors import ConflictError
+from cosmic.core.ids import uuid7
 from cosmic.db.engine import Database
 from cosmic.db.schema import audit_events, incidents, notifications
 from cosmic.db.schema_execution import approvals, order_events, orders, trade_intents
@@ -40,11 +41,14 @@ from cosmic.db.schema_gold import (
     gold_predictions,
     robot_tickets,
 )
+from cosmic.db.schema_market import instruments, sources
 from cosmic.db.schema_trading import bridge_fast, bridge_state
 from cosmic.gold import controls, hfm_demo, learning, predictions, probability, sim
 from cosmic.gold import jobs as gold_jobs
 from cosmic.market import data as md
+from cosmic.market import hfm_candles
 from cosmic.market.hfm_candles import Candle
+from cosmic.sources.ingest import ensure_registry
 from cosmic.trading import mandates
 from cosmic.web.app import create_app
 from tests.helpers import client_for, csrf_from, full_login
@@ -804,6 +808,22 @@ def test_an_outcome_is_never_decided_by_a_candle_after_its_four_hours_or_across_
     assert predictions._outcome("BUY", p, m, gap) is None
     hit_after = _bars(*[quiet] * 30) + [_moved(c, 30) for c in _bars(*[quiet] * 30, target)[30:]]
     assert predictions._outcome("BUY", p, m, hit_after) is None  # the target after the gap
+    # the broker's own history, read after the four hours, has no candle there either: its market
+    # was closed (a holiday's early close), not the feed: judged as it stands (Qodo's third review)
+    early_close = _bars(*[quiet] * 30)
+    assert predictions._outcome("BUY", p, m, early_close) is None
+    assert predictions._outcome("BUY", p, m, early_close, confirmed=True) == (
+        "NONE",
+        T + timedelta(minutes=241),
+        240,
+    )
+    assert predictions._outcome("BUY", p, m, hit_after, confirmed=True) == (
+        "TP",
+        T + timedelta(minutes=62),
+        61,
+    )
+    assert predictions._outcome("BUY", p, m, hour + late, confirmed=True) is not None
+    assert predictions._outcome("BUY", p, m, hour + late, confirmed=True)[0] == "NONE"  # 8 h on
     # a level reached before the gap still decides it, at its own time
     hit_first = _bars(quiet, target) + late
     assert predictions._outcome("BUY", p, m, hit_first) == ("TP", T + timedelta(minutes=3), 2)
@@ -822,6 +842,102 @@ def test_an_outcome_is_never_decided_by_a_candle_after_its_four_hours_or_across_
     reopened = before[-1].open_time + timedelta(minutes=61)  # 18:00 in New York
     after_break = [at(reopened + timedelta(minutes=k)) for k in range(200)]
     assert predictions._outcome("BUY", q, m, before + after_break)[0] == "NONE"
+
+
+async def test_predictions_a_gap_holds_back_never_keep_newer_ones_from_being_scored(
+    db: Database,
+) -> None:
+    """S140, Qodo's third review of PR #6: two gaps of 30 minutes in the feed hold back 468
+    predictions (their four hours cannot be judged); only the oldest 400 were read, so a newer
+    prediction whose target was hit was never scored. Once the broker's own history of those
+    hours is read, they are judged on it: its gaps are its market's, not the feed's."""
+    start = datetime(2026, 10, 14, 2, 0, tzinfo=UTC)  # a Wednesday: gold trades all along
+    now = start + timedelta(hours=12)
+    quiet, hit = (D("4100.80"), D("4099.60")), (D("4104.40"), D("4100.00"))
+    feed = [*range(0, 240), *range(270, 510), *range(540, 719)]
+    held = [*range(6, 240), *range(276, 510)]  # each four hours hold 6 or more missing minutes
+    model = probability.MODEL
+    async with db.transaction() as conn:
+        await ensure_registry(conn, now)
+        inst = await conn.scalar(
+            select(instruments.c.id).where(
+                instruments.c.canonical_key == hfm_candles.FEED.instrument
+            )
+        )
+        src = await conn.scalar(
+            select(sources.c.id).where(sources.c.key == hfm_candles.FEED.source)
+        )
+        run = uuid7()
+        await conn.execute(
+            text(
+                "INSERT INTO fetch_runs (id, source_id, kind, started_at, finished_at, status) "
+                "VALUES (:r, :s, 'test_live', :n, :n, 'SUCCESS')"
+            ),
+            {"r": run, "s": src, "n": now},
+        )
+        for k in feed:
+            hi, lo = hit if k == 700 else quiet
+            await conn.execute(
+                text(
+                    "INSERT INTO bars (instrument_id, source_id, timeframe, open_time, open, high, "
+                    "low, close, volume, is_complete, fetch_run_id, ingested_at, updated_at) "
+                    "VALUES (:i, :s, '1m', :t, :l, :h, :l, :h, 1, true, :r, :n, :n)"
+                ),
+                {
+                    "i": inst,
+                    "s": src,
+                    "t": start + timedelta(minutes=k),
+                    "h": hi,
+                    "l": lo,
+                    "r": run,
+                    "n": now,
+                },
+            )
+        ids = {}
+        for k in [*held, 690]:
+            ids[k] = uuid7()
+            await conn.execute(
+                gold_predictions.insert().values(
+                    id=ids[k],
+                    bar=start + timedelta(minutes=k),
+                    model=model.version,
+                    at=start + timedelta(minutes=k + 1),
+                    bid=D("4100.00"),
+                    ask=D("4100.30"),
+                    p_buy=D("0.3"),
+                    p_sell=D("0.2"),
+                    setup="WAIT",
+                    features={},
+                )
+            )
+
+    async def outcomes() -> dict[tuple[Any, str], str]:
+        async with db.connect() as conn:
+            return {
+                (o.prediction_id, o.side): o.outcome
+                for o in await conn.execute(select(gold_prediction_outcomes))
+            }
+
+    async with db.transaction() as conn:
+        await predictions.score(conn, now)
+    got = await outcomes()
+    assert got == {(ids[690], "BUY"): "TP", (ids[690], "SELL"): "SL"}  # nothing else
+    # the broker's own history of those hours, read now: its gaps are its own (a closed market)
+    rows = []
+    for k in feed:
+        hi, lo = hit if k == 700 else quiet  # as the feed had it: open, high, low, close, volume
+        rows.append([hfm_candles.utc_to_server(start + timedelta(minutes=k)), lo, hi, lo, hi, 1])
+    async with db.transaction() as conn:
+        assert await hfm_candles.store_rates(conn, "1m", rows, now) == len(feed)
+        await predictions.score(conn, now)
+    got = await outcomes()
+    for k in held:
+        if k + predictions.HORIZON + 1 > 720:  # its four hours end after the read (now, 720)
+            assert (ids[k], "BUY") not in got, k  # the feed's gap still holds it back
+            continue
+        reached = k + predictions.HORIZON >= 700  # the hit at 700 lies within its four hours
+        assert got[(ids[k], "BUY")] == ("TP" if reached else "NONE"), k
+        assert got[(ids[k], "SELL")] == ("SL" if reached else "NONE"), k
 
 
 async def test_predictions_are_stored_once_a_candle_and_scored_without_a_trade(

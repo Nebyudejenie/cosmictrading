@@ -28,6 +28,7 @@ from cosmic.notify.alerts import Alert
 from cosmic.ops.incidents import Category, raise_incident
 from cosmic.reporting import daily, morning
 from cosmic.trading import authority, mandates
+from cosmic.trading.brokers import mt5_bridge
 from cosmic.trading.brokers.mt5_bridge import BRIDGE_EXNESS_1, BRIDGE_EXNESS_2, OTHER_ACCOUNT
 from cosmic.trading.modes import Mode
 from tests.trading.test_gold_m1 import _setup
@@ -37,7 +38,7 @@ pytestmark = [pytest.mark.keeps_binance_paused, pytest.mark.exness_market]
 
 
 async def test_the_morning_report_opens_with_each_robot_its_trades_in_r_and_what_blocks_it(
-    settings: Settings, db: Database, tmp_path: Path
+    settings: Settings, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     h, emus, adapters, w = await _exness_world(settings, db)
     t1 = emus[BRIDGE_EXNESS_1]
@@ -189,6 +190,25 @@ async def test_the_morning_report_opens_with_each_robot_its_trades_in_r_and_what
         )
         said = "\n".join(robot_b)
         assert "12,345.67" not in said and "12345.67" not in said
+        # the login its account was opened on is not on record: its terminal's report cannot be
+        # checked, so nothing of it is shown (S140, Qodo's third review of PR #6)
+
+        async def not_on_record(conn: AsyncConnection, adapter: str = "") -> None:
+            return None
+
+        monkeypatch.setattr(mt5_bridge, "opened_on", not_on_record)
+        async with db.connect() as conn:
+            robot_b, _ = await morning.robot(conn, h.env.clock.now(), robot_setup.ROBOT_B)
+        assert robot_b[1] == (
+            "  WARNING: terminal 1's login cannot be verified (the login its account was opened "
+            "on is not on record): its figures are not shown, and its trades' protection is not "
+            "checked"
+        )
+        assert robot_b[2].startswith(
+            "  Balance: not shown (terminal 1's login cannot be verified) · since START -"
+        )
+        said = "\n".join(robot_b)
+        assert "12,345.67" not in said and "12345.67" not in said
 
 
 async def test_an_open_trade_is_shown_with_its_protection_as_checked_whatever_its_mandate(
@@ -239,6 +259,26 @@ async def test_an_open_trade_is_shown_with_its_protection_as_checked_whatever_it
         )
         assert "  Open: BUY 1 oz, see the warning above" in lines
         pos.sl = kept
+        await _later(h, emus, 1)
+        assert ok in await robot_b()
+        # MT5 loses its link to Exness, its bridge still reporting: its cached positions confirm
+        # nothing, and that is what blocks it (S140, Qodo's third review of PR #6)
+        t1.linked = False
+        await _later(h, emus, 1)
+        lines = await robot_b()
+        assert lines[1] == (
+            "  BLOCKED: terminal 1: MT5 has lost its link to the broker: it opens nothing until "
+            "then"
+        )
+        assert lines[2] == (
+            "  WARNING: its open BUY of 1 oz: its stop and target not confirmed: its terminal has "
+            "lost its link to the broker"
+        )
+        assert "  Open: BUY 1 oz, see the warning above" in lines
+        assert not any("protection check OK" in x for x in lines)
+        (money,) = [x for x in lines if x.startswith("  Balance")]
+        assert "(last known: its terminal has lost its link to the broker)" in money
+        t1.linked = True
         await _later(h, emus, 1)
         assert ok in await robot_b()
         # the execution's protection step finds the stop-loss not held: said first, never "OK"
