@@ -209,6 +209,37 @@ async def test_the_morning_report_opens_with_each_robot_its_trades_in_r_and_what
         )
         said = "\n".join(robot_b)
         assert "12,345.67" not in said and "12345.67" not in said
+        # an unverifiable login hides the report's figures, never its terminal's outage (S140a,
+        # Qodo's fourth review of PR #6): silent for 3 minutes, both are said
+        h.env.clock.advance(seconds=180)
+        async with db.connect() as conn:
+            robot_b, _ = await morning.robot(conn, h.env.clock.now(), robot_setup.ROBOT_B)
+        assert robot_b[1].startswith("  WARNING: terminal 1's login cannot be verified")
+        assert robot_b[2] == (
+            "  BLOCKED: terminal 1 has not reported for 3 min: it opens nothing until its "
+            "terminal reports"
+        )
+        assert robot_b[3].startswith("  Balance: not shown (terminal 1's login cannot be verified)")
+        # reporting again, but off its broker: said too
+        async with db.transaction() as conn:
+            await conn.execute(
+                update(bridge_state)
+                .where(bridge_state.c.bridge == BRIDGE_EXNESS_1)
+                .values(
+                    snapshot={**wrong, "terminal": {**wrong["terminal"], "connected": False}},
+                    received_at=h.env.clock.now(),
+                )
+            )
+        async with db.connect() as conn:
+            robot_b, _ = await morning.robot(conn, h.env.clock.now(), robot_setup.ROBOT_B)
+        assert robot_b[1].startswith("  WARNING: terminal 1's login cannot be verified")
+        assert robot_b[2] == (
+            "  BLOCKED: terminal 1: MT5 has lost its link to the broker: it opens nothing until "
+            "then"
+        )
+        assert robot_b[3].startswith("  Balance: not shown (terminal 1's login cannot be verified)")
+        said = "\n".join(robot_b)
+        assert "12,345.67" not in said and "12345.67" not in said and "check OK" not in said
 
 
 async def test_an_open_trade_is_shown_with_its_protection_as_checked_whatever_its_mandate(

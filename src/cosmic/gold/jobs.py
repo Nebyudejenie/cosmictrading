@@ -270,7 +270,8 @@ def register(registry: Registry, ctx: WorkerContext) -> None:
             if closed or any(not d.endswith(":WAIT") for d in decided):
                 log.info("gold_sim", closed=closed, decided=decided)
             await hfm_now(ctx, now)
-            try:  # the 1-minute rule's forward test: a prediction a candle, and its outcomes
+            try:  # the 1-minute rule's forward test: a prediction a candle (its outcomes are
+                # scored apart, ``gold.predictions_score``)
                 await predictions.tick(ctx.db, now)
             except Exception as exc:
                 log.error(
@@ -302,6 +303,15 @@ def register(registry: Registry, ctx: WorkerContext) -> None:
             done=lambda: ctx.services.get(NEWEST_RUN) != started,
         )
 
+    @registry.handler("gold.predictions_score")
+    async def predictions_score(ctx: WorkerContext, payload: dict[str, Any]) -> None:
+        """The 1-minute rule's forward test: the outcomes now known (``predictions.score_now``),
+        apart from the robots' one-second loop and off the candle closes (S140a, Qodo's fourth
+        review of PR #6: a long pass there delayed Robot A's check)."""
+        written = await predictions.score_now(ctx.db, ctx.clock.now())
+        if written:
+            log.info("gold_predictions_scored", written=written)
+
     @registry.handler("gold.candles_backfill")
     async def candles_backfill(ctx: WorkerContext, payload: dict[str, Any]) -> None:
         """HFM's candles rebuilt from its stored prices where none is stored (S61)."""
@@ -328,7 +338,16 @@ def register(registry: Registry, ctx: WorkerContext) -> None:
         adapter = await market_adapter(ctx)
         stored: dict[str, int] = {}
         try:
-            offset = (await adapter.report()).get("server_utc_offset_ms")
+            snap = await adapter.report()
+            if not (snap.get("terminal") or {}).get("connected"):
+                # MT5 off its broker: its history may stop where the link did, and the minutes
+                # missing from it would read as a closed market (``predictions._window``): store
+                # nothing, and ask again at the next run, not in an hour (S140a, Qodo's fourth
+                # review of PR #6)
+                ctx.services[HISTORY_AT] = last
+                log.warning("hfm_history_offline")
+                return
+            offset = snap.get("server_utc_offset_ms")
             expected = hfm_candles.server_offset_ms(ctx.clock.now())
             if offset is None or abs(int(offset) - expected) > 60_000:
                 # Not the broker's clock (HFM: New York + 7 hours; Exness: UTC): MT5's times
@@ -377,4 +396,6 @@ def register(registry: Registry, ctx: WorkerContext) -> None:
         Periodic("gold.hfm_deep_history", 20, PRIORITY_BACKGROUND, {}, lambda _c: exness_only.hfm())
     )
     registry.every(Periodic("gold.candle_history", 600, PRIORITY_BACKGROUND))
+    # every 5 minutes, so 30 s past the closes (``worker.main.OFF_THE_CLOSE_S``)
+    registry.every(Periodic("gold.predictions_score", 300, PRIORITY_BACKGROUND))
     registry.every(Periodic("gold.candles_backfill", 24 * 3600, PRIORITY_BACKGROUND))

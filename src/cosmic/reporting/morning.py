@@ -281,6 +281,9 @@ class Terminal:
     at: datetime | None  # when it came (None: never)
     problem: str | None  # why it is not the robot's account: its figures are never shown
     unverified: bool = False  # the robot's own login is not on record: nothing can be checked
+    # why MT5 refuses orders now (``mt5_bridge.trading_off``), whatever account it reports: the
+    # terminal's own health, never its figures (S140a, Qodo's fourth review of PR #6)
+    off: str | None = None
 
 
 async def terminal(conn: AsyncConnection, account: Account) -> Terminal:
@@ -304,11 +307,12 @@ async def terminal(conn: AsyncConnection, account: Account) -> Terminal:
     if row is None:
         return Terminal(None, None, None)
     snap = row.snapshot or {}
+    off = mt5_bridge.trading_off(snap)
     expected = await mt5_bridge.opened_on(conn, bridge.adapter)
     if expected is None:
-        return Terminal(None, row.received_at, UNVERIFIED, unverified=True)
+        return Terminal(None, row.received_at, UNVERIFIED, unverified=True, off=off)
     problem = mt5_bridge.account_problem(snap, expected)
-    return Terminal(None if problem else snap, row.received_at, problem)
+    return Terminal(None if problem else snap, row.received_at, problem, off=off)
 
 
 async def protection(
@@ -445,9 +449,11 @@ async def robot(
     term = await terminal(conn, account)
     figures = (term.snap or {}).get("account") or {}
     balance, equity, at = figures.get("balance"), figures.get("equity"), term.at
-    fresh = term.snap is not None and at is not None and now - at <= sim.FRESH
+    # its terminal's heartbeat and health, whatever account it reports: an untrusted report
+    # hides its figures, never an outage (S140a, Qodo's fourth review of PR #6)
+    fresh = at is not None and now - at <= sim.FRESH
     # MT5 off its broker, or its Algo Trading off: orders refused (``mt5_bridge.trading_off``)
-    off = mt5_bridge.trading_off(term.snap) if term.snap is not None and fresh else None
+    off = term.off if fresh else None
     linked = term.snap is not None and bool((term.snap.get("terminal") or {}).get("connected"))
     if term.unverified:  # nothing of it is shown or checked; orders are not refused for it
         warnings.append(
@@ -460,7 +466,7 @@ async def robot(
             f"({short(term.problem, REASON_WIDTH)}): it opens nothing, and its figures are not "
             "shown"
         )
-    elif off is not None:  # reporting, but MT5 refuses orders (S140, Qodo's third review)
+    if off is not None:  # reporting, but MT5 refuses orders (S140, Qodo's third review)
         warnings.append(
             f"  BLOCKED: {spec.terminal}: {short(off, REASON_WIDTH)}: it opens nothing until then"
         )

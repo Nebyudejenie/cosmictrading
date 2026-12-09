@@ -16,9 +16,11 @@ it, and the approval is used up. One waiting per robot; it lapses after an hour.
 
 from __future__ import annotations
 
+import asyncio
 import bisect
 import uuid
 import weakref
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -46,10 +48,11 @@ HORIZON = 240  # minutes: a direction not decided by then is "neither"
 # minute has no candle); more is a gap in the feed, and a level may have been reached in it
 GAP_ALLOWED = 5
 MINUTE = timedelta(minutes=1)
-# S140: a day, so that outcomes missed while the robot made each candle's prediction first
-# (2026-12-09, none scored after 05:40 UTC) are caught up; the candles read reach further back
-# than the window on a trading day (a prediction older than them is never scored from them)
-SCORE_WINDOW = timedelta(hours=24)
+# S140: outcomes missed while the robot made each candle's prediction first (2026-12-09, none
+# scored after 05:40 UTC) are caught up. S140a: as far back as the broker's history is read, so
+# that a prediction before a long closure (Christmas and its weekend) is judged when the market
+# reopens; a prediction older than the candles read is still never scored from them
+SCORE_WINDOW = hfm_candles.BROKER_READ_WINDOW
 SCORE_CANDLES = 1600
 TICKET_LIFE = timedelta(minutes=60)
 TP, SL, NONE = "TP", "SL", "NONE"
@@ -138,15 +141,19 @@ def _open_minutes(after: datetime, before: datetime) -> int:
 
 
 def _window(
-    bar: datetime, after: list[hfm_candles.Candle], confirmed: bool = False
+    bar: datetime,
+    candles: Sequence[hfm_candles.Candle],
+    confirmed: bool = False,
+    start: int = 0,
 ) -> tuple[list[hfm_candles.Candle], bool]:
     """The candles that may judge the prediction made at ``bar``, and whether they are all of its
-    four hours (S140, Qodo's second and third reviews of PR #6):
+    four hours (S140, Qodo's second and third reviews of PR #6). ``candles[start:]`` are those
+    after its candle, oldest first (S140a: read in place, never copied for each prediction).
 
     - only candles that opened within four hours of its candle: one that opened later never
       decides it, however few candles came between (a gap in the feed);
-    - ``confirmed``: the broker's own history of those four hours was read after they ended
-      (``hfm_candles.broker_read``). Its candles are all there are: a minute without one is a
+    - ``confirmed``: the broker's own history of those four hours was read after they ended and
+      reaches their end (``confirms``). Its candles are all there are: a minute without one is a
       closed market (a holiday too), so they are complete as they stand;
     - otherwise only up to the first gap in the feed (more than ``GAP_ALLOWED`` minutes of open
       market without a candle): a level may have been reached in it, so nothing after it can say
@@ -154,32 +161,56 @@ def _window(
       read (each hour, ``gold.candle_history``);
     - otherwise complete when the feed has passed the four hours' end with no such gap."""
     deadline = bar + timedelta(minutes=HORIZON)
-    if confirmed:
-        return [c for c in after if c.open_time <= deadline], True
     out: list[hfm_candles.Candle] = []
     prev = bar
-    for c in after:
+    for k in range(start, len(candles)):
+        c = candles[k]
+        if confirmed:
+            if c.open_time > deadline:
+                break
+            out.append(c)
+            continue
         if _open_minutes(prev, min(c.open_time, deadline + MINUTE)) > GAP_ALLOWED:
             return out, False
         if c.open_time > deadline:
             return out, True
         out.append(c)
         prev = c.open_time
-    return out, False
+    return out, confirmed
 
 
-def _outcome(
-    side: str, p: Any, model: Model, after: list[hfm_candles.Candle], confirmed: bool = False
-) -> tuple[str, datetime, int] | None:
-    """What the bid candles after the prediction did to ``side`` within four hours of its candle:
-    (outcome, when, minutes since its candle), or None while undecided or when the feed cannot
-    tell (``_window``). Both levels inside one candle count as the stop, as in the study."""
+def confirms(read: hfm_candles.BrokerRead | None, bar: datetime) -> bool:
+    """Whether the broker's own history, as last read, is all of the four hours after ``bar``:
+    read after they ended, from before them, and reaching their end (S140a, Qodo's fourth review
+    of PR #6): its newest candle is in their last ``GAP_ALLOWED`` minutes of open market or later,
+    or the market was closed from it to their end (a weekend, its daily break). A read that stops
+    earlier, while the market was open, may be a terminal that had lost its broker, its history
+    stopping where the link did (``gold.candle_history`` stores none then): not a closed market,
+    whatever its age. A holiday's early close is judged once a read after the market reopened
+    reaches past it."""
+    ended = bar + timedelta(minutes=HORIZON) + MINUTE
+    return (
+        read is not None
+        and read.asked >= ended
+        and read.first <= bar
+        and _open_minutes(read.last, ended) <= GAP_ALLOWED
+    )
+
+
+def _levels(side: str, p: Any, model: Model) -> tuple[Decimal, Decimal]:
+    """(stop, target) of ``side`` at the prediction, in bid prices."""
     spread = p.ask - p.bid
     if side == BUY:  # closed at the bid: the stop below the ask paid, the target above it
-        stop, target = p.ask - model.stop, p.ask + model.target
-    else:  # a short closes at the ask: the bid levels are a spread lower
-        stop, target = p.bid + model.stop - spread, p.bid - model.target - spread
-    window, complete = _window(p.bar, after, confirmed)
+        return p.ask - model.stop, p.ask + model.target
+    # a short closes at the ask: the bid levels are a spread lower
+    return p.bid + model.stop - spread, p.bid - model.target - spread
+
+
+def _judge(
+    side: str, p: Any, model: Model, window: list[hfm_candles.Candle], complete: bool
+) -> tuple[str, datetime, int] | None:
+    """``_outcome`` on a window already taken (``_window``), shared by both sides (S140a)."""
+    stop, target = _levels(side, p, model)
     for c in window:
         hit_stop = c.low <= stop if side == BUY else c.high >= stop
         hit_target = c.high >= target if side == BUY else c.low <= target
@@ -193,12 +224,25 @@ def _outcome(
     return None
 
 
+def _outcome(
+    side: str, p: Any, model: Model, after: list[hfm_candles.Candle], confirmed: bool = False
+) -> tuple[str, datetime, int] | None:
+    """What the bid candles after the prediction did to ``side`` within four hours of its candle:
+    (outcome, when, minutes since its candle), or None while undecided or when the feed cannot
+    tell (``_window``). Both levels inside one candle count as the stop, as in the study."""
+    window, complete = _window(p.bar, after, confirmed)
+    return _judge(side, p, model, window, complete)
+
+
 async def score(conn: AsyncConnection, now: datetime, model: Model | None = None) -> int:
     """Record the outcomes that the broker's candles have decided since; returns how many.
 
     Every prediction of the window still without both outcomes is read, never only the oldest
     few hundred (S140, Qodo's third review of PR #6: ones a gap in the feed held back filled the
-    batch, and newer ones were never scored); the window holds at most a day's candles."""
+    batch, and newer ones were never scored). The window is that of the broker's history read
+    (S140a, Qodo's fourth review): a prediction just before a long closure (Christmas, its
+    weekend) is judged when the market reopens, not dropped after a day. Each prediction's
+    window is taken once for both sides, and the event loop is let go between predictions."""
     model = model or probability.MODEL
     scored = (
         select(func.count())
@@ -233,15 +277,16 @@ async def score(conn: AsyncConnection, now: datetime, model: Model | None = None
     times = [c.open_time for c in candles]
     written = 0
     for p in pending:
+        await asyncio.sleep(0)  # the robots' steps share this event loop
         if not times or p.bar < times[0]:
             continue  # its next candles are not among those read: it would be judged on others
-        after = candles[bisect.bisect_right(times, p.bar) :]
-        ended = p.bar + timedelta(minutes=HORIZON) + MINUTE
-        confirmed = read is not None and read[0] >= ended and read[1] <= p.bar
+        window, complete = _window(
+            p.bar, candles, confirms(read, p.bar), bisect.bisect_right(times, p.bar)
+        )
         for side in (BUY, SELL):
             if (p.id, side) in done:
                 continue
-            found = _outcome(side, p, model, after, confirmed)
+            found = _judge(side, p, model, window, complete)
             if found is None:
                 continue
             await conn.execute(
@@ -259,37 +304,56 @@ async def score(conn: AsyncConnection, now: datetime, model: Model | None = None
     return written
 
 
-# per database and model version: the newest candle at which the outcomes were scored
-_SCORED: weakref.WeakKeyDictionary[Database, dict[str, datetime]] = weakref.WeakKeyDictionary()
-
-
 async def tick(db: Database, now: datetime, model: Model | None = None) -> None:
-    """Once per new 1-minute candle: this candle's prediction, and the outcomes now known.
-
-    S140: the outcomes are scored at each new candle even when its prediction is already there.
-    Robot B's decision runs first in the same loop and stores the candle's prediction itself
-    (``ensure``), so while it ran no outcome was ever scored (2026-12-09: none after 05:40 UTC
-    until the robot stopped for the day)."""
+    """Once per new 1-minute candle: this candle's prediction (a robot's decision may have stored
+    it first). The outcomes are scored by a job of their own (``score_now``), never in the
+    robots' one-second loop (S140a, Qodo's fourth review of PR #6)."""
     model = model or probability.MODEL
     async with db.connect() as conn:
         last = await hfm_candles.candles(conn, "1m", 1)
         if not last:
             return
-        bar = last[-1].open_time
         seen = await conn.scalar(
             select(gold_predictions.c.id).where(
-                gold_predictions.c.bar == bar,
+                gold_predictions.c.bar == last[-1].open_time,
                 gold_predictions.c.model == model.version,
             )
         )
-    scored = _SCORED.setdefault(db, {})
-    if seen is not None and scored.get(model.version) == bar:
+    if seen is not None:
         return
     async with db.transaction() as conn:
-        if seen is None:
-            await ensure(conn, now, model)
-        await score(conn, now, model)
-    scored[model.version] = bar
+        await ensure(conn, now, model)
+
+
+# per database and model version: what the outcomes were last scored on (the newest candle, and
+# when the broker's history was last read)
+_SCORED: weakref.WeakKeyDictionary[Database, dict[str, tuple[datetime | None, datetime | None]]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+async def score_now(db: Database, now: datetime, model: Model | None = None) -> int | None:
+    """The forward test's outcomes now known (``score``), by their own job
+    (``gold.predictions_score``, every 5 minutes, 30 s off the closes); None when nothing that
+    decides them changed since the last pass.
+
+    S140: they were scored in the robots' loop, at each new candle; Robot B's decision there
+    stored the candle's prediction first, and no outcome was scored while it ran (2026-12-09:
+    none after 05:40 UTC). S140a (Qodo's fourth review): what decides them is a new candle or a
+    new read of the broker's history, and a read during a closure decides some without any new
+    candle; and a long pass must never delay a robot's step."""
+    model = model or probability.MODEL
+    async with db.connect() as conn:
+        last = await hfm_candles.candles(conn, "1m", 1)
+        read = await hfm_candles.broker_read(conn, now)
+    key = (last[-1].open_time if last else None, read.asked if read is not None else None)
+    seen = _SCORED.setdefault(db, {})
+    if seen.get(model.version) == key:
+        return None
+    async with db.transaction() as conn:
+        written = await score(conn, now, model)
+    seen[model.version] = key
+    return written
 
 
 @dataclass(frozen=True)

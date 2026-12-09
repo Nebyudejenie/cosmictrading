@@ -414,14 +414,27 @@ async def store_rates(
 BROKER_READ_WINDOW = timedelta(days=4)  # a read of 1,500 minutes reaches past a weekend
 
 
-async def broker_read(
-    conn: AsyncConnection, now: datetime, tf: str = "1m"
-) -> tuple[datetime, datetime] | None:
+@dataclass(frozen=True)
+class BrokerRead:
+    """The broker's own candles of a timeframe, as last read from its terminal: when they were
+    asked, and the oldest and the newest of them."""
+
+    asked: datetime
+    first: datetime
+    last: datetime
+
+
+async def broker_read(conn: AsyncConnection, now: datetime, tf: str = "1m") -> BrokerRead | None:
     """When the broker's own candles of ``tf`` were last stored (``store_rates``: they were asked
-    then, and only those already closed were kept), and the oldest of that read. Between the
-    two, the stored candles are the broker's own history: a minute without one is a minute the
-    broker has none (its market closed, a holiday's early close), never a gap in the live feed
-    (S140, Qodo's third review of PR #6). None when none was stored in ``BROKER_READ_WINDOW``."""
+    then, and only those already closed were kept), and the oldest and newest of that read.
+    Between those two, the stored candles are the broker's own history: a minute without one is
+    a minute the broker has none (its market closed, a holiday's early close), never a gap in
+    the live feed (S140, Qodo's third review of PR #6). None when none was stored in
+    ``BROKER_READ_WINDOW``.
+
+    One statement, so one snapshot (S140a, Qodo's fourth review): a read stored between two
+    statements rewrites every candle it shares with the last one, and the last read could then
+    have no candle left to be its oldest."""
     inst = select(instruments.c.id).where(instruments.c.canonical_key == FEED.instrument)
     src = select(sources.c.id).where(sources.c.key == FEED.source)
     joined = bars.join(fetch_runs, fetch_runs.c.id == bars.c.fetch_run_id)
@@ -432,15 +445,19 @@ async def broker_read(
         & (bars.c.open_time >= now - BROKER_READ_WINDOW)
         & (fetch_runs.c.kind == "hfm_candles_broker")
     )
-    at = await conn.scalar(select(func.max(bars.c.updated_at)).select_from(joined).where(broker))
-    if at is None:
+    newest = select(func.max(bars.c.updated_at)).select_from(joined).where(broker)
+    row = (
+        await conn.execute(
+            select(
+                func.max(bars.c.updated_at), func.min(bars.c.open_time), func.max(bars.c.open_time)
+            )
+            .select_from(joined)
+            .where(broker, bars.c.updated_at == newest.scalar_subquery())
+        )
+    ).one()
+    if row[0] is None or row[1] is None or row[2] is None:
         return None
-    first = await conn.scalar(
-        select(func.min(bars.c.open_time))
-        .select_from(joined)
-        .where(broker, bars.c.updated_at == at)
-    )
-    return at, first
+    return BrokerRead(row[0], row[1], row[2])
 
 
 async def candles(

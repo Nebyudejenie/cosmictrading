@@ -3852,3 +3852,21 @@ The owner asked to trade their real account from the dashboard now. That stays l
     - `test_predictions_a_gap_holds_back_never_keep_newer_ones_from_being_scored` (`tests/trading/test_gold_m1.py`): 468 predictions held back by two 30-minute gaps and a newer one with its target hit. The newer one is scored at once and nothing else is written. After the broker's own history is read, each is judged on it.
     - The holiday-close cases in `test_an_outcome_is_never_decided_by_a_candle_after_its_four_hours_or_across_a_gap`.
     - In `tests/trading/test_morning_report.py`: terminal 1 off Exness while reporting (BLOCKED, no "OK", balance last known), and an unverifiable login (no figures, a WARNING).
+- **Released to production 2026-12-09 19:08 UTC (9e3352d, PR #6; full check 1,621 passed; VM VERIFIED; live trading disabled).** Read-only after: the forward test caught up (1,616 outcomes of predictions from 05:40 UTC on; none older than four hours left unscored), all three Exness bridges fresh, the morning section with the robots first and Exness named.
+
+## S140a — Qodo's fourth review of PR #6 (2026-12-09)
+
+Qodo's fourth review of 9e3352d: 5 findings (4 Medium, 1 Low; no High). S140 was released as checked; these follow.
+- **A read during a closure scores without a new candle.** The outcomes are scored by a job of their own, `gold.predictions_score` (`predictions.score_now`), every 5 minutes, 30 s off the candle closes. A pass runs when the newest candle or the broker's history read has changed since the last one: a read during the weekend or a holiday decides predictions with no new candle. The scoring window is the broker read's (4 days), so a prediction before a long closure (Christmas and its weekend) is judged when the market reopens, not dropped after a day.
+- **Scoring never delays a robot's step.** The robots' one-second loop (`gold.sim_tick`) only stores each candle's prediction (`predictions.tick`). Each prediction's window is taken once for both sides, read in place (no copy of the candles after it), and the event loop is let go between predictions.
+- **The broker read is one snapshot.** `hfm_candles.broker_read` returns when the history was asked, and its oldest and newest candle, from one statement (`BrokerRead`). Before, a read stored between its two statements could leave the oldest candle as nothing, and the pass stopped.
+- **A read must reach the end of the four hours.** `predictions.confirms`: the read was taken after they ended, from before them, and its newest candle is in their last 5 minutes of open market or later, or the market was closed from it to their end (a weekend, the daily break). A read that stops earlier while the market was open may come from a terminal that lost its broker: its missing minutes are not a closed market. A holiday's early close is judged once a read after the market reopened reaches past it. And `gold.candle_history` stores nothing while MT5 has lost its link to the broker; it asks again at its next run (10 minutes), not in an hour.
+- **An unverifiable login hides the figures, never an outage.** The morning report reads the terminal's age and its link (`Terminal.off`) whatever account it reports. "Has not reported for …" and "MT5 has lost its link to the broker" are said beside the unverifiable-login WARNING or the other-account BLOCKED. The balance and the protection stay unshown.
+- **Tests:**
+  - `tests/unit/test_forward_test_jobs.py`: the scoring job starts 30 s past each 5-minute boundary, never on a close; the robots' loop decides Robot A while a scoring pass never ends; the history job asks and stores nothing from a terminal off its broker, and reads every timeframe once linked.
+  - In `tests/trading/test_gold_m1.py`:
+    - `test_the_brokers_history_confirms_four_hours_only_when_it_reaches_their_end`;
+    - `test_a_read_that_stops_inside_the_four_hours_never_closes_their_gap`: a read that stops 90 minutes early records nothing; a full read then records the hit at minute 200;
+    - `test_a_read_during_a_closure_scores_its_four_hours_without_a_new_candle`: a Friday prediction scored by the weekend's read, with the same newest candle;
+    - the robots' step never scores.
+  - In `tests/trading/test_morning_report.py`: an unverifiable login with a silent terminal, and then with one off its broker (both said, no figures).
