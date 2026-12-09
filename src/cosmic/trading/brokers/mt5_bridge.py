@@ -395,6 +395,13 @@ def report_problem(
     age = now - received_at
     if age > STALE_AFTER:
         return f"the bridge last reported {int(age.total_seconds())} s ago"
+    return account_problem(snap, expected)
+
+
+def account_problem(snap: Mapping[str, Any], expected: str | None) -> str | None:
+    """Why the bridge's report is not of the account opened here, whatever its age, in words;
+    None when it is: ``report_problem`` without its age (S140, Qodo's second review of PR #6:
+    the owner's morning report shows a terminal's figures only when they are its robot's)."""
     account = snap.get("account") or {}
     if account.get("trade_mode") != "DEMO":
         return "the MT5 terminal is not on a demo account"
@@ -532,6 +539,40 @@ def purpose_of(client_order_id: str) -> tuple[str, str]:
 
 def _d(value: Any) -> Decimal:
     return Decimal(str(value)) if value is not None else ZERO
+
+
+def entry_protection(
+    snap: Mapping[str, Any],
+    entry_client_order_id: str,
+    symbol: str,
+    quantity: Decimal,
+    stop: Decimal | None,
+    target: Decimal | None,
+) -> str | None:
+    """Why the broker's own record of one entry's positions does not show its protection, in
+    words; None when it does: every position of the entry carries exactly its ``stop`` (and its
+    ``target``, when it has one), and together they hold all of its ``quantity`` still open.
+    Read-only, from a report already checked to be of the entry's account (S140, Qodo's second
+    review of PR #6: the account's one position state let one protected trade vouch for
+    another)."""
+    if stop is None:
+        return "no stop-loss of it is on record here"
+    if target is not None and bridge_version(snap) < ATTACHED_TP_VERSION:
+        return "its terminal does not report take-profits"
+    m = magic(entry_client_order_id)
+    held = [p for p in snap.get("positions") or [] if p.get("magic") == m]
+    if not held:
+        return "its position is not in its terminal's report"
+    if any(_d(p.get("sl")) != stop for p in held):
+        return "the broker's record shows another stop-loss, or none"
+    if target is not None and any(_d(p.get("tp")) != target for p in held):
+        return "the broker's record shows another take-profit, or none"
+    spec = (snap.get("symbols") or {}).get(symbol) or {}
+    if not spec.get("contract_size"):
+        return f"its terminal has not reported {symbol}"
+    if sum((_d(p.get("volume")) * _d(spec["contract_size"]) for p in held), ZERO) != quantity:
+        return "the broker's record holds another size"
+    return None
 
 
 @dataclass(frozen=True)

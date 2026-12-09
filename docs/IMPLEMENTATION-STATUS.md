@@ -3826,3 +3826,20 @@ The owner asked to trade their real account from the dashboard now. That stays l
   - The report never prints a broker name hidden while HFM is dormant: `morning.broker_word` says "the broker" in its place, through `exness_only.hidden`.
   - `test_nothing_the_owner_sees_says_hfm` now builds the morning report on its own and counts HFM in it: 0. It also checks that both robots' parts are built and none is replaced by a failure note.
   - The open trade's exact line, in production's Exness world, is checked in `tests/trading/test_morning_report.py`.
+- **Qodo's second review of PR #6 (5 findings, all Medium; no High), all fixed:**
+  - **One trade's protection never vouches for another's.** "Protection check OK" now comes from the broker's own record of that very trade in its terminal's fresh report of the robot's account (`mt5_bridge.entry_protection`):
+    - every position of the trade carries exactly its stop and its target;
+    - together they hold all it still has open.
+    - Before, the account's one position state could say ACTIVE for a second trade whose stop the broker did not hold yet. An open incident still comes first.
+  - **A report of another account is never shown as the robot's.** The terminal's report must be of the robot's own demo (`mt5_bridge.account_problem`: the trading path's own rule, without the report's age): a demo, in USD, the login the account was opened on. Otherwise it says "BLOCKED: terminal N reports another account …", and neither the balance nor the equity is shown.
+  - **The day's stop needs no price.** It is worked out from realized results alone, so a silent terminal no longer turns "stopped for today" into "RUNNING". Both are said.
+  - **The trading mode is said.** In an emergency stop or protection only: "BLOCKED by the trading mode: …". Its open trades and their protection are still shown.
+  - **A prediction is judged only on its own four hours (`gold/predictions._window`).**
+    - A candle that opened later never decides it, however few candles came between.
+    - After a gap in the feed (more than 5 minutes of open market without a candle; gold's daily break and weekend are not gaps), nothing is decided, not even "neither": a level may have been reached in the gap.
+    - Before, the first 240 candles read could reach hours past the deadline. The day-long catch-up window made that likelier.
+    - "Neither" is said only once a candle after the four hours shows they passed, dated at their end.
+  - **Tests:**
+    - `test_one_entry_s_protected_position_never_vouches_for_another_s` and `test_a_report_of_another_account_is_never_taken_for_the_robot_s` (`tests/unit/test_morning_report.py`);
+    - `test_an_outcome_is_never_decided_by_a_candle_after_its_four_hours_or_across_a_gap` (`tests/trading/test_gold_m1.py`);
+    - in `tests/trading/test_morning_report.py`: Exness's record loses the trade's stop while the account's state still says ACTIVE (WARNING); protection only (BLOCKED, the trade still shown); a silent terminal with the day's stop reached (both said); terminal 1 reporting terminal 2's login with a distinctive balance (BLOCKED, the balance never shown).

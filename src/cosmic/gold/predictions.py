@@ -38,10 +38,14 @@ from cosmic.gold import probability, sim
 from cosmic.gold.probability import BUY, SELL, WAIT, Model, Prediction
 from cosmic.market import hfm_candles
 from cosmic.trading import mandates
-from cosmic.trading.brokers.hfm_trade_check import session_closed
+from cosmic.trading.brokers.hfm_trade_check import NEW_YORK, session_closed
 
 CANDLES = {"1m": 240, "5m": 200, "15m": 200}  # complete candles the estimate reads
 HORIZON = 240  # minutes: a direction not decided by then is "neither"
+# minutes of open market a window may lack between two candles and still be judged (a quiet
+# minute has no candle); more is a gap in the feed, and a level may have been reached in it
+GAP_ALLOWED = 5
+MINUTE = timedelta(minutes=1)
 # S140: a day, so that outcomes missed while the robot made each candle's prediction first
 # (2026-12-09, none scored after 05:40 UTC) are caught up; the candles read reach further back
 # than the window on a trading day (a prediction older than them is never scored from them)
@@ -115,26 +119,71 @@ async def latest(conn: AsyncConnection, model: Model | None = None) -> Any | Non
     ).first()
 
 
+def gold_open(t: datetime) -> bool:
+    """Whether gold trades in the minute opening at ``t``: closed from Friday 17:00 to Sunday 18:00
+    New York, and daily from 17:00 for an hour (Exness's own candles: none at that hour)."""
+    ny = t.astimezone(NEW_YORK)
+    day = ny.weekday()  # Monday 0
+    weekend = day == 5 or (day == 4 and ny.hour >= 17) or (day == 6 and ny.hour < 18)
+    return not weekend and ny.hour != 17
+
+
+def _open_minutes(after: datetime, before: datetime) -> int:
+    """The minutes gold traded that open strictly between ``after`` and ``before``."""
+    n, t = 0, after + MINUTE
+    while t < before:
+        n += gold_open(t)
+        t += MINUTE
+    return n
+
+
+def _window(
+    bar: datetime, after: list[hfm_candles.Candle]
+) -> tuple[list[hfm_candles.Candle], bool]:
+    """The candles that may judge the prediction made at ``bar``, and whether they are all of its
+    four hours (S140, Qodo's second review of PR #6):
+
+    - only candles that opened within four hours of its candle: one that opened later never
+      decides it, however few candles came between (a gap in the feed);
+    - only up to the first gap in the feed (more than ``GAP_ALLOWED`` minutes of open market
+      without a candle): a level may have been reached in it, so nothing after it can say which
+      came first, and "neither" cannot be said either;
+    - complete when the feed has passed the four hours' end with no such gap."""
+    deadline = bar + timedelta(minutes=HORIZON)
+    out: list[hfm_candles.Candle] = []
+    prev = bar
+    for c in after:
+        if _open_minutes(prev, min(c.open_time, deadline + MINUTE)) > GAP_ALLOWED:
+            return out, False
+        if c.open_time > deadline:
+            return out, True
+        out.append(c)
+        prev = c.open_time
+    return out, False
+
+
 def _outcome(
-    side: str, p: Any, model: Model, after: list[hfm_candles.Candle], now: datetime
+    side: str, p: Any, model: Model, after: list[hfm_candles.Candle]
 ) -> tuple[str, datetime, int] | None:
-    """What HFM's bid candles after the prediction did to ``side``: (outcome, when, minutes), or
-    None while undecided. Both levels inside one candle count as the stop, as in the study."""
+    """What the bid candles after the prediction did to ``side`` within four hours of its candle:
+    (outcome, when, minutes since its candle), or None while undecided or when the feed cannot
+    tell (``_window``). Both levels inside one candle count as the stop, as in the study."""
     spread = p.ask - p.bid
     if side == BUY:  # closed at the bid: the stop below the ask paid, the target above it
         stop, target = p.ask - model.stop, p.ask + model.target
     else:  # a short closes at the ask: the bid levels are a spread lower
         stop, target = p.bid + model.stop - spread, p.bid - model.target - spread
-    minute = timedelta(minutes=1)
-    for k, c in enumerate(after[:HORIZON]):
+    window, complete = _window(p.bar, after)
+    for c in window:
         hit_stop = c.low <= stop if side == BUY else c.high >= stop
         hit_target = c.high >= target if side == BUY else c.low <= target
+        minutes = int((c.open_time - p.bar) / MINUTE)
         if hit_stop:
-            return SL, c.open_time + minute, k + 1
+            return SL, c.open_time + MINUTE, minutes
         if hit_target:
-            return TP, c.open_time + minute, k + 1
-    if len(after) >= HORIZON or now - p.bar > timedelta(minutes=HORIZON + 5):
-        return NONE, now, HORIZON
+            return TP, c.open_time + MINUTE, minutes
+    if complete:
+        return NONE, p.bar + timedelta(minutes=HORIZON) + MINUTE, HORIZON
     return None
 
 
@@ -180,7 +229,7 @@ async def score(conn: AsyncConnection, now: datetime, model: Model | None = None
         for side in (BUY, SELL):
             if (p.id, side) in done:
                 continue
-            found = _outcome(side, p, model, after, now)
+            found = _outcome(side, p, model, after)
             if found is None:
                 continue
             await conn.execute(

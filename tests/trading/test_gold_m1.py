@@ -18,7 +18,7 @@ import asyncio
 import time
 from contextvars import ContextVar
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
 from types import SimpleNamespace
@@ -759,23 +759,69 @@ def _bars(*hl: tuple[str, str]) -> list[Candle]:
 
 
 def test_an_outcome_is_what_hfms_candles_did_to_the_models_trade_shape() -> None:
-    m, p, now = probability.MODEL, _row("4100.00", "4100.30"), T + timedelta(minutes=10)
+    m, p = probability.MODEL, _row("4100.00", "4100.30")
     quiet = ("4100.80", "4099.60")
     # A buy: the bid must reach 4104.30 (the ask + 4.00) before it falls to 4098.40.
     up = _bars(quiet, ("4104.30", "4100.00"))
-    assert predictions._outcome("BUY", p, m, up, now) == ("TP", T + timedelta(minutes=3), 2)
+    assert predictions._outcome("BUY", p, m, up) == ("TP", T + timedelta(minutes=3), 2)
     down = _bars(quiet, ("4100.10", "4098.40"))
-    assert predictions._outcome("BUY", p, m, down, now) == ("SL", T + timedelta(minutes=3), 2)
+    assert predictions._outcome("BUY", p, m, down) == ("SL", T + timedelta(minutes=3), 2)
     both = _bars(("4104.50", "4098.30"))  # both inside one candle: counted as the stop
-    assert predictions._outcome("BUY", p, m, both, now)[0] == "SL"
+    assert predictions._outcome("BUY", p, m, both)[0] == "SL"
     # A short closes at the ask: its stop is hit when the bid reaches 4101.60, its target when
     # the bid falls to 4095.70 (a spread below 4096.00).
-    assert predictions._outcome("SELL", p, m, _bars(("4101.60", "4100.00")), now)[0] == "SL"
-    assert predictions._outcome("SELL", p, m, _bars(("4100.40", "4095.70")), now)[0] == "TP"
-    assert predictions._outcome("SELL", p, m, _bars(("4100.40", "4095.71")), now) is None
-    assert predictions._outcome("BUY", p, m, _bars(quiet), now) is None  # undecided so far
-    late = T + timedelta(minutes=246)
-    assert predictions._outcome("BUY", p, m, _bars(quiet), late) == ("NONE", late, 240)
+    assert predictions._outcome("SELL", p, m, _bars(("4101.60", "4100.00")))[0] == "SL"
+    assert predictions._outcome("SELL", p, m, _bars(("4100.40", "4095.70")))[0] == "TP"
+    assert predictions._outcome("SELL", p, m, _bars(("4100.40", "4095.71"))) is None
+    assert predictions._outcome("BUY", p, m, _bars(quiet)) is None  # undecided so far
+    # neither within four hours: said once a candle after them shows they have passed
+    four_hours = _bars(*[quiet] * 241)
+    assert predictions._outcome("BUY", p, m, four_hours[:240]) is None
+    assert predictions._outcome("BUY", p, m, four_hours) == (
+        "NONE",
+        T + timedelta(minutes=241),
+        240,
+    )
+
+
+def _moved(c: Candle, minutes: int) -> Candle:
+    return replace(c, open_time=c.open_time + timedelta(minutes=minutes))
+
+
+def test_an_outcome_is_never_decided_by_a_candle_after_its_four_hours_or_across_a_gap() -> None:
+    """S140, Qodo's second review of PR #6: the day-long scoring window reaches predictions whose
+    next candles come after a gap in the feed; the first 240 candles read then reached past the
+    four hours, and a level reached in the gap could not be seen."""
+    m, p = probability.MODEL, _row("4100.00", "4100.30")
+    quiet, target = ("4100.80", "4099.60"), ("4104.30", "4100.00")
+    # the feed stops after an hour and comes back after eight: the target hit then decides nothing
+    hour = _bars(*[quiet] * 60)
+    late = [_moved(c, 8 * 60) for c in _bars(target, *[quiet] * 300)]
+    assert predictions._outcome("BUY", p, m, hour + late) is None
+    assert predictions._outcome("SELL", p, m, hour + late) is None  # nor its stop, nor "neither"
+    # a gap of 30 minutes inside the four hours: no verdict after it, not even "neither"
+    gap = _bars(*[quiet] * 30) + [_moved(c, 30) for c in _bars(*[quiet] * 300)[30:]]
+    assert predictions._outcome("BUY", p, m, gap) is None
+    hit_after = _bars(*[quiet] * 30) + [_moved(c, 30) for c in _bars(*[quiet] * 30, target)[30:]]
+    assert predictions._outcome("BUY", p, m, hit_after) is None  # the target after the gap
+    # a level reached before the gap still decides it, at its own time
+    hit_first = _bars(quiet, target) + late
+    assert predictions._outcome("BUY", p, m, hit_first) == ("TP", T + timedelta(minutes=3), 2)
+    # a quiet minute or a few without a candle is not a gap
+    allowed = predictions.GAP_ALLOWED
+    few = _bars(*[quiet] * 10) + [_moved(c, allowed) for c in _bars(*[quiet] * 300)[10:]]
+    assert predictions._outcome("BUY", p, m, few)[0] == "NONE"
+    # the broker's daily break (17:00 New York) is no gap: the market is closed, nothing moves
+    evening = datetime(2026, 10, 14, 19, 30, tzinfo=UTC)  # 15:30 in New York
+    q = SimpleNamespace(bid=D("4100.00"), ask=D("4100.30"), bar=evening)
+
+    def at(t: datetime) -> Candle:
+        return Candle(t, D(quiet[1]), D(quiet[0]), D(quiet[1]), D(quiet[0]), D(1), True)
+
+    before = [at(evening + timedelta(minutes=k)) for k in range(1, 90)]  # until 16:59
+    reopened = before[-1].open_time + timedelta(minutes=61)  # 18:00 in New York
+    after_break = [at(reopened + timedelta(minutes=k)) for k in range(200)]
+    assert predictions._outcome("BUY", q, m, before + after_break)[0] == "NONE"
 
 
 async def test_predictions_are_stored_once_a_candle_and_scored_without_a_trade(

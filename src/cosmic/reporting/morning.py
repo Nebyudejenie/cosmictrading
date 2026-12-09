@@ -6,15 +6,17 @@ cut at 3,900 characters every day, and the robots' lines came near its end). For
 its own demo:
 
 - whether it runs, is stopped for today (learning mode's day stop), or why not;
-- what blocks it now: a terminal not reporting within the 15 seconds its entries need, no usable
-  price, a stop or target its broker does not hold;
+- what blocks it now: a terminal not reporting within the 15 seconds its entries need, or
+  reporting another account (its figures are then never shown), no usable price, the trading
+  mode (an emergency stop, protection only), a stop or target its broker does not hold;
 - its balance as its broker reports it (said "last reported" when that report is old), and its
-  result since START;
+  result since START; its day's stop, from its realized results alone (no price needed);
 - the trades it closed in the last 24 hours, each in R (its net over what it would lose at its
   stop, from the entry as it really filled: ``learning.entry_fills``) and in USD, at the time
   its exit filled; wins and losses;
 - its record since START, and every trade still open from its fills (a mandate that ended or an
-  exit still on its way does not hide it), each with its protection as checked;
+  exit still on its way does not hide it), each with its protection as the broker's own record
+  of that very trade shows it;
 - what kept its entries of the last 24 hours from the market, in plain words and counted (its
   daily cap, a risk check, the broker's answer), and the setups it saw but stopped before an
   order (a trade already open, too slow, ...).
@@ -30,14 +32,17 @@ from __future__ import annotations
 import re
 import uuid
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import Text, func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.core import exness_only
+from cosmic.core.errors import ConflictError
 from cosmic.core.logs import get_logger
 from cosmic.core.money import ZERO
 from cosmic.db.schema_execution import (
@@ -48,14 +53,17 @@ from cosmic.db.schema_execution import (
     trading_mandates,
 )
 from cosmic.db.schema_gold import gold_hfm_decisions
-from cosmic.db.schema_trading import positions
+from cosmic.db.schema_trading import bridge_state
 from cosmic.gold import cent_book, controls, hfm_demo, learning, robot_setup, sim
 from cosmic.gold.home import of as home_of
-from cosmic.market import data as md
-from cosmic.notify.telegram.robots import CHECKS, broker_report, ounces, plain_reason, usd
+from cosmic.notify.telegram.robots import CHECKS, ounces, plain_reason, usd
 from cosmic.ops.incidents import is_open
 from cosmic.trading import mandates
-from cosmic.trading.accounts import get_account
+from cosmic.trading.accounts import Account, get_account
+from cosmic.trading.authority import get_state
+from cosmic.trading.brokers import mt5_bridge
+from cosmic.trading.modes import Operation, mode_permits
+from cosmic.trading.orders import TERMINAL
 from cosmic.trading.proposals import entry_available, entry_held
 
 log = get_logger(__name__)
@@ -264,26 +272,88 @@ async def held(conn: AsyncConnection, account_id: uuid.UUID, rule: str) -> list[
     return out
 
 
+@dataclass(frozen=True)
+class Terminal:
+    """The last report of a robot's terminal, as its morning lines may use it."""
+
+    snap: Mapping[str, Any] | None  # None: never reported, or not of the robot's account
+    at: datetime | None  # when it came (None: never)
+    problem: str | None  # why it is not of the robot's account: its figures are never shown
+
+
+async def terminal(conn: AsyncConnection, account: Account) -> Terminal:
+    """The last report of the robot's terminal, and why it is not of the robot's own account
+    (another login, not a demo, another currency) whatever its age: the trading path's own rule
+    (``mt5_bridge.account_problem``). A report of another account is never shown as the robot's,
+    nor used to confirm anything of it (S140, Qodo's second review of PR #6)."""
+    bridge = mt5_bridge.BY_ADAPTER.get(account.broker_adapter or "")
+    if bridge is None:
+        return Terminal(None, None, None)
+    row = (
+        await conn.execute(
+            select(bridge_state.c.snapshot, bridge_state.c.received_at).where(
+                bridge_state.c.bridge == bridge.name
+            )
+        )
+    ).first()
+    if row is None:
+        return Terminal(None, None, None)
+    snap = row.snapshot or {}
+    problem = mt5_bridge.account_problem(snap, await mt5_bridge.opened_on(conn, bridge.adapter))
+    return Terminal(None if problem else snap, row.received_at, problem)
+
+
 async def protection(
-    conn: AsyncConnection, account_id: uuid.UUID, h: Held, broker: str
+    conn: AsyncConnection, h: Held, broker: str, snap: Mapping[str, Any] | None, symbol: str
 ) -> tuple[str, bool]:
-    """An open trade's protection as the execution's protection step last checked it, and
-    whether that is a warning: an open incident for its stop-loss or its take-profit (the step
-    reads the broker's own position record) first; otherwise the position's protection state.
-    Never "with the broker" without that check (S140, Qodo)."""
+    """An open trade's protection, and whether that is a warning: an open incident of the
+    execution's protection step for its stop-loss or its take-profit first; otherwise the
+    broker's own record of this very trade's positions, in its terminal's fresh report of the
+    robot's account (``mt5_bridge.entry_protection``): its stop and target on all it still
+    holds. Never "with the broker" without that check (S140, Qodo's reviews of PR #6: the
+    account's one position state let one protected trade vouch for another)."""
     for prefix in hfm_demo.UNPROTECTED:
         if await is_open(conn, f"{prefix}{h.intent_id}"):
             what = "stop-loss" if "degraded" in prefix else "take-profit"
             return f"{broker} does NOT hold its {what}", True
-    state = await conn.scalar(
-        select(positions.c.protection_state).where(
-            positions.c.account_id == account_id,
-            positions.c.instrument_id == h.instrument_id,
+    row = (
+        await conn.execute(
+            select(orders.c.client_order_id, trade_intents.c.management_plan)
+            .join(trade_intents, trade_intents.c.id == orders.c.intent_id)
+            .where(orders.c.intent_id == h.intent_id, orders.c.purpose == "ENTRY")
         )
+    ).first()
+    plan = (row.management_plan if row is not None else None) or {}
+    target = plan.get("take_profit_price")
+    what = "its stop and target" if target is not None else "its stop"
+    if row is None:
+        return f"{what} not confirmed: its entry order is not on record", True
+    if snap is None:
+        return f"{what} not confirmed: its terminal has no fresh report of it now", True
+    # the stop the protection step last placed; before it, the one approved with the trade
+    stop = await conn.scalar(
+        select(orders.c.stop_price)
+        .where(
+            orders.c.intent_id == h.intent_id,
+            orders.c.purpose == "STOP_LOSS",
+            orders.c.status.not_in([s.value for s in TERMINAL]),
+        )
+        .order_by(orders.c.created_at.desc())
+        .limit(1)
     )
-    if state == "ACTIVE":
-        return f"its stop and target with {broker} (protection check OK)", False
-    return f"its stop and target not confirmed (protection {state or 'unknown'})", True
+    if stop is None and plan.get("stop_loss"):
+        stop = plan["stop_loss"]["stop_price"]
+    problem = mt5_bridge.entry_protection(
+        snap,
+        row.client_order_id,
+        symbol,
+        h.quantity,
+        None if stop is None else Decimal(str(stop)),
+        None if target is None else Decimal(str(target)),
+    )
+    if problem is None:
+        return f"{what} with {broker} (protection check OK)", False
+    return f"{what} not confirmed: {problem}", True
 
 
 def _closed_lines(closed: list[Closed]) -> list[str]:
@@ -358,11 +428,18 @@ async def robot(
     m = running[0] if running else None
     ctl = await controls.get(conn, m.id) if m is not None else None
     home = home_of(account)
-    inst = await md.instrument_by_key(conn, home.gold)
     warnings: list[str] = []
-    balance, equity, at = await broker_report(conn, account.broker_adapter)
-    fresh = at is not None and now - at <= sim.FRESH
-    if not fresh:  # its entries need a report under 15 seconds old (``sim.feed``)
+    term = await terminal(conn, account)
+    figures = (term.snap or {}).get("account") or {}
+    balance, equity, at = figures.get("balance"), figures.get("equity"), term.at
+    fresh = term.snap is not None and at is not None and now - at <= sim.FRESH
+    if term.problem is not None:  # never its figures, never "ready" (S140, Qodo)
+        warnings.append(
+            f"  BLOCKED: {spec.terminal} reports another account than this robot's "
+            f"({short(term.problem, REASON_WIDTH)}): it opens nothing, and its figures are not "
+            "shown"
+        )
+    elif not fresh:  # its entries need a report under 15 seconds old (``sim.feed``)
         silent = "has never reported" if at is None else f"has not reported for {_age(at, now)}"
         warnings.append(
             f"  BLOCKED: {spec.terminal} {silent}: it opens nothing until its terminal reports"
@@ -371,10 +448,22 @@ async def robot(
     if price is None and fresh:
         words = sim.FEED_WORDS.get(feed, feed)
         warnings.append(f"  BLOCKED: no usable price now ({words}): it opens nothing until then")
-    res = None
-    if m is not None and ctl is not None and price is not None:
-        own = await hfm_demo._held_entries(conn, account, inst.id, {str(m.id)})
-        res = await controls.results(conn, m, ctl, now, own, price.bid, price.ask)
+    if m is not None:  # an emergency stop or protection only: no new trade (S140, Qodo)
+        try:
+            authority = await get_state(conn)
+            allowed, refused = mode_permits(
+                authority.mode, Operation.OPEN_EXPOSURE, account_kind=account.kind
+            )
+        except ConflictError:
+            allowed, refused = False, "the trading mode is not known"
+        if not allowed:
+            warnings.append(f"  BLOCKED by the trading mode: {short(refused, REASON_WIDTH)}")
+    # realized results only (the day's stop and "since START"): no price needed (S140, Qodo)
+    res = (
+        await controls.results(conn, m, ctl, now, [], ZERO, ZERO)
+        if m is not None and ctl is not None
+        else None
+    )
     if m is None:
         setup = await robot_setup.status(conn, now, spec)
         state = f"NOT RUNNING ({setup.stage}): it takes no trade until its START"
@@ -395,7 +484,7 @@ async def robot(
     lines = [f"{head} · {short(state, STATUS_WIDTH)}"]
     open_lines = []
     for h in await held(conn, account.id, spec.rule):
-        words, bad = await protection(conn, account.id, h, broker)
+        words, bad = await protection(conn, h, broker, term.snap if fresh else None, home.symbol)
         if bad:
             warnings.append(f"  WARNING: its open {h.side} of {ounces(h.quantity)}: {words}")
         leaving = f"; an exit of {ounces(h.leaving)} on its way" if h.leaving > 0 else ""
@@ -405,7 +494,9 @@ async def robot(
             + leaving
         )
     lines += warnings
-    if balance is None:
+    if term.problem is not None:
+        money = f"  Balance: not shown ({spec.terminal} reports another account)"
+    elif balance is None:
         money = f"  Balance: {broker} has not reported it"
     else:
         money = f"  Balance {usd(balance)} USD at {broker}"

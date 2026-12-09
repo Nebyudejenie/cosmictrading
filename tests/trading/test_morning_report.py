@@ -14,19 +14,22 @@ from typing import Any
 
 import pytest
 import structlog
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import Actor
 from cosmic.core.config import Settings
 from cosmic.db.engine import Database
 from cosmic.db.schema_execution import fills, orders, post_trade_reviews, trade_intents
+from cosmic.db.schema_gold import robot_controls
+from cosmic.db.schema_trading import bridge_state, positions
 from cosmic.gold import cent_book, hfm_demo, robot_setup
 from cosmic.notify.alerts import Alert
 from cosmic.ops.incidents import Category, raise_incident
 from cosmic.reporting import daily, morning
-from cosmic.trading import mandates
-from cosmic.trading.brokers.mt5_bridge import BRIDGE_EXNESS_1
+from cosmic.trading import authority, mandates
+from cosmic.trading.brokers.mt5_bridge import BRIDGE_EXNESS_1, BRIDGE_EXNESS_2, OTHER_ACCOUNT
+from cosmic.trading.modes import Mode
 from tests.trading.test_gold_m1 import _setup
 from tests.trading.test_robots_on_exness import _exness_world, _later, _start, _terminals
 
@@ -136,6 +139,56 @@ async def test_the_morning_report_opens_with_each_robot_its_trades_in_r_and_what
             "terminal reports"
         )
         assert robot_b[2].startswith(f"  Balance {balance} USD at Exness (last reported 3 min ago)")
+        # its day's stop needs no price: said though its terminal is silent (S140, Qodo's second
+        # review of PR #6: it fell back to "RUNNING")
+        async with db.transaction() as conn:
+            await conn.execute(
+                update(robot_controls)
+                .where(robot_controls.c.mandate_id == m.id)
+                .values(pause_after_losses=1)
+            )
+        async with db.connect() as conn:
+            robot_b, _ = await morning.robot(conn, h.env.clock.now(), robot_setup.ROBOT_B)
+        assert robot_b[0].startswith(
+            "🤖 Robot B · Exness demo · RUNNING, stopped for today: 1 losing trades in a row "
+            "today (your limit is 1)"
+        )
+        assert robot_b[1].startswith("  BLOCKED: terminal 1 has not reported for 3 min")
+        # terminal 1 reports another account (terminal 2's login): never its figures, never
+        # ready (S140, Qodo's second review of PR #6)
+        async with db.transaction() as conn:
+            other = await conn.scalar(
+                select(bridge_state.c.snapshot).where(bridge_state.c.bridge == BRIDGE_EXNESS_2)
+            )
+            snap = await conn.scalar(
+                select(bridge_state.c.snapshot).where(bridge_state.c.bridge == BRIDGE_EXNESS_1)
+            )
+            assert other["account"]["fingerprint"] != snap["account"]["fingerprint"]
+            wrong = {
+                **snap,
+                "account": {
+                    **snap["account"],
+                    "fingerprint": other["account"]["fingerprint"],
+                    "balance": 12345.67,
+                    "equity": 12345.67,
+                },
+            }
+            await conn.execute(
+                update(bridge_state)
+                .where(bridge_state.c.bridge == BRIDGE_EXNESS_1)
+                .values(snapshot=wrong, received_at=h.env.clock.now())
+            )
+        async with db.connect() as conn:
+            robot_b, _ = await morning.robot(conn, h.env.clock.now(), robot_setup.ROBOT_B)
+        assert robot_b[1] == (
+            f"  BLOCKED: terminal 1 reports another account than this robot's ({OTHER_ACCOUNT}): "
+            "it opens nothing, and its figures are not shown"
+        )
+        assert robot_b[2].startswith(
+            "  Balance: not shown (terminal 1 reports another account) · since START -"
+        )
+        said = "\n".join(robot_b)
+        assert "12,345.67" not in said and "12345.67" not in said
 
 
 async def test_an_open_trade_is_shown_with_its_protection_as_checked_whatever_its_mandate(
@@ -165,9 +218,29 @@ async def test_an_open_trade_is_shown_with_its_protection_as_checked_whatever_it
                     )
                 )
             ).one()
+        ok = "  Open: BUY 1 oz, its stop and target with Exness (protection check OK)"
         lines = await robot_b()
-        assert "  Open: BUY 1 oz, its stop and target with Exness (protection check OK)" in lines
-        assert not any(x.startswith("  WARNING") for x in lines)
+        assert ok in lines
+        assert not any(x.startswith(("  WARNING", "  BLOCKED")) for x in lines)  # a demo mode
+        # Exness's own record of this trade loses its stop, no incident yet: the account's one
+        # position state still says ACTIVE, and never vouches for it (S140, Qodo's second review)
+        (pos,) = t1.positions.values()
+        kept, pos.sl = pos.sl, D(0)
+        await _later(h, emus, 1)
+        async with db.connect() as conn:
+            state = await conn.scalar(
+                select(positions.c.protection_state).where(positions.c.account_id == m.account_id)
+            )
+        assert state == "ACTIVE"
+        lines = await robot_b()
+        assert lines[1] == (
+            "  WARNING: its open BUY of 1 oz: its stop and target not confirmed: the broker's "
+            "record shows another stop-loss, or none"
+        )
+        assert "  Open: BUY 1 oz, see the warning above" in lines
+        pos.sl = kept
+        await _later(h, emus, 1)
+        assert ok in await robot_b()
         # the execution's protection step finds the stop-loss not held: said first, never "OK"
         async with db.transaction() as conn:
             await raise_incident(
@@ -191,6 +264,21 @@ async def test_an_open_trade_is_shown_with_its_protection_as_checked_whatever_it
         assert lines[1] == "  WARNING: its open BUY of 1 oz: Exness does NOT hold its stop-loss"
         assert "  Open: BUY 1 oz, see the warning above" in lines
         assert not any("protection check OK" in x for x in lines)
+        # protection only: said as what blocks it, its open trade still shown (S140, Qodo)
+        async with db.transaction() as conn:
+            await authority.system_restrict(
+                conn,
+                target=Mode.PROTECTION_ONLY,
+                reason="test",
+                now=h.env.clock.now(),
+                actor=Actor.system("test"),
+            )
+        lines = await robot_b()
+        assert lines[1] == (
+            "  BLOCKED by the trading mode: PROTECTION_ONLY: new exposure is blocked"
+        )
+        assert lines[2] == "  WARNING: its open BUY of 1 oz: Exness does NOT hold its stop-loss"
+        assert "  Open: BUY 1 oz, see the warning above" in lines
         # its mandate ends while the trade is open: the robot is not running, the trade is shown
         async with db.transaction() as conn:
             assert await mandates.end(

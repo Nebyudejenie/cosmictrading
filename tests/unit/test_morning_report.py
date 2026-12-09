@@ -25,6 +25,7 @@ from cosmic.reporting.morning import (
     setup_reason,
     why_not,
 )
+from cosmic.trading.brokers import mt5_bridge
 from tests.unit.test_cent_book import ROBOT_B, UNPROVEN, _sell
 
 AT = datetime(2026, 12, 7, 8, 57, tzinfo=UTC)
@@ -217,3 +218,56 @@ def test_a_broker_kept_out_of_the_owners_sight_is_never_named(
     assert broker_word(robot_setup.ROBOT_A_HFM) == "the broker"
     monkeypatch.setattr(exness_only, "HFM", True)  # HFM's own tests, with its code on
     assert broker_word(robot_setup.ROBOT_A_HFM) == "HFM"
+
+
+def test_one_entry_s_protected_position_never_vouches_for_another_s() -> None:
+    """S140, Qodo's second review of PR #6: two entries on the same instrument, only one with its
+    stop at the broker: only that one is confirmed, from the broker's own record of each."""
+    a, b = "ct-A1-E", "ct-B2-E"
+    snap = {
+        "version": "17",
+        "symbols": {"XAUUSD": {"contract_size": 100}},
+        "positions": [
+            {"magic": mt5_bridge.magic(a), "sl": 4090.5, "tp": 4120.5, "volume": 0.01},
+            {"magic": mt5_bridge.magic(b), "sl": 0.0, "tp": 4130.0, "volume": 0.01},
+        ],
+    }
+    check = mt5_bridge.entry_protection
+    assert check(snap, a, "XAUUSD", D(1), D("4090.5"), D("4120.5")) is None
+    assert check(snap, a, "XAUUSD", D(1), D("4090.5"), None) is None  # a stop only
+    assert check(snap, b, "XAUUSD", D(1), D("4091"), D("4130")) == (
+        "the broker's record shows another stop-loss, or none"
+    )
+    assert check(snap, a, "XAUUSD", D(1), D("4090.5"), D("4121")) == (
+        "the broker's record shows another take-profit, or none"
+    )
+    assert check(snap, a, "XAUUSD", D(2), D("4090.5"), D("4120.5")) == (
+        "the broker's record holds another size"
+    )
+    assert check(snap, "ct-C3-E", "XAUUSD", D(1), D(1), D(2)) == (
+        "its position is not in its terminal's report"
+    )
+    assert (
+        check(snap, a, "XAUUSD", D(1), None, D("4120.5")) == "no stop-loss of it is on record here"
+    )
+    assert check({**snap, "version": "6"}, a, "XAUUSD", D(1), D("4090.5"), D("4120.5")) == (
+        "its terminal does not report take-profits"
+    )
+    assert check({**snap, "symbols": {}}, a, "XAUUSD", D(1), D("4090.5"), D("4120.5")) == (
+        "its terminal has not reported XAUUSD"
+    )
+
+
+def test_a_report_of_another_account_is_never_taken_for_the_robot_s() -> None:
+    """S140, Qodo's second review of PR #6: the trading path's own rule, without the report's age
+    (the morning report says a stale report's age itself)."""
+    mine = {"account": {"trade_mode": "DEMO", "currency": "USD", "fingerprint": "f1"}}
+    assert mt5_bridge.account_problem(mine, "f1") is None
+    assert mt5_bridge.account_problem(mine, "f2") == mt5_bridge.OTHER_ACCOUNT
+    real = {"account": {**mine["account"], "trade_mode": "REAL"}}
+    assert mt5_bridge.account_problem(real, "f1") == "the MT5 terminal is not on a demo account"
+    old = datetime(2026, 12, 9, 5, 0, tzinfo=UTC)
+    assert mt5_bridge.report_problem(mine, old, old + timedelta(seconds=16), "f1") == (
+        "the bridge last reported 16 s ago"
+    )
+    assert mt5_bridge.report_problem(mine, old, old, "f2") == mt5_bridge.OTHER_ACCOUNT
