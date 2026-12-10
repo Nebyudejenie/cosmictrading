@@ -456,10 +456,24 @@ async def robot(
     # MT5 off its broker, or its Algo Trading off: orders refused (``mt5_bridge.trading_off``)
     off = term.off if fresh else None
     linked = term.snap is not None and bool((term.snap.get("terminal") or {}).get("connected"))
+    # its own account, not loaded yet (S141a): MT5 reconnects by itself, while it still reports;
+    # silent since, it is said as silent, never as a reconnect going on
+    incomplete = term.problem == mt5_bridge.NOT_LOADED
+    loading = incomplete and fresh
     if term.unverified:  # nothing of it is shown or checked; orders are not refused for it
         warnings.append(
             f"  WARNING: {spec.terminal}'s login cannot be verified ({UNVERIFIED}): its "
             "figures are not shown, and its trades' protection is not checked"
+        )
+    elif loading:
+        warnings.append(
+            f"  BLOCKED: {spec.terminal}: {mt5_bridge.NOT_LOADED}: it opens nothing until then, "
+            "and its figures are not shown"
+        )
+    elif incomplete:
+        warnings.append(
+            f"  WARNING: {spec.terminal}'s last report was not complete (MT5 was reconnecting "
+            "then): its figures are not shown"
         )
     elif term.problem is not None:  # never its figures, never "ready" (S140, Qodo)
         warnings.append(
@@ -518,8 +532,10 @@ async def robot(
     unusable = (
         f"its terminal's login cannot be verified ({UNVERIFIED})"
         if term.unverified
+        else "its terminal is reconnecting"
+        if loading
         else "its terminal reports another account"
-        if term.problem is not None
+        if term.problem is not None and not incomplete
         else "its terminal has no fresh report of it now"
         if not fresh
         else "its terminal has lost its link to the broker"
@@ -538,6 +554,10 @@ async def robot(
     lines += warnings
     if term.unverified:
         money = f"  Balance: not shown ({spec.terminal}'s login cannot be verified)"
+    elif loading:
+        money = f"  Balance: not shown ({spec.terminal} is reconnecting)"
+    elif incomplete:
+        money = f"  Balance: not shown ({spec.terminal}'s last report was not complete)"
     elif term.problem is not None:
         money = f"  Balance: not shown ({spec.terminal} reports another account)"
     elif balance is None:

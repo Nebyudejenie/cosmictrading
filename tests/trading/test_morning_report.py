@@ -8,6 +8,7 @@ not hide, a close dated by its fill, and one part that fails never hiding the ot
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from decimal import Decimal as D
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,7 @@ from cosmic.db.engine import Database
 from cosmic.db.schema_execution import fills, orders, post_trade_reviews, trade_intents
 from cosmic.db.schema_gold import robot_controls
 from cosmic.db.schema_trading import bridge_state, positions
-from cosmic.gold import cent_book, hfm_demo, robot_setup
+from cosmic.gold import board, cent_book, hfm_demo, robot_setup
 from cosmic.notify.alerts import Alert
 from cosmic.ops.incidents import Category, raise_incident
 from cosmic.reporting import daily, morning
@@ -155,9 +156,15 @@ async def test_the_morning_report_opens_with_each_robot_its_trades_in_r_and_what
             )
         async with db.connect() as conn:
             robot_b, _ = await morning.robot(conn, h.env.clock.now(), robot_setup.ROBOT_B)
+            card = await board.robot_b_setup(conn, h.env.clock.now())
         assert robot_b[0].startswith(
             "🤖 Robot B · Exness demo · RUNNING, stopped for today: 1 losing trades in a row "
             "today (your limit is 1)"
+        )
+        # its card on My Gold Auto-Trader says so too (S141a), not only that it runs
+        assert card is not None and card.stage == "RUNNING" and card.stopped is None
+        assert card.text.startswith(
+            "stopped for today: 1 losing trades in a row today (your limit is 1); it starts again"
         )
         assert robot_b[1].startswith("  BLOCKED: terminal 1 has not reported for 3 min")
         # terminal 1 reports another account (terminal 2's login): never its figures, never
@@ -195,6 +202,47 @@ async def test_the_morning_report_opens_with_each_robot_its_trades_in_r_and_what
         )
         said = "\n".join(robot_b)
         assert "12,345.67" not in said and "12345.67" not in said
+        # its own demo with no currency yet: MT5 is reconnecting, not another account (S141a)
+        async with db.transaction() as conn:
+            loading = {**snap, "account": {**snap["account"], "currency": "", "balance": 12345.67}}
+            await conn.execute(
+                update(bridge_state)
+                .where(bridge_state.c.bridge == BRIDGE_EXNESS_1)
+                .values(snapshot=loading, received_at=h.env.clock.now())
+            )
+        async with db.connect() as conn:
+            robot_b, _ = await morning.robot(conn, h.env.clock.now(), robot_setup.ROBOT_B)
+        assert robot_b[1] == (
+            "  BLOCKED: terminal 1: MT5 is reconnecting and has not loaded the account yet: it "
+            "opens nothing until then, and its figures are not shown"
+        )
+        assert robot_b[2].startswith("  Balance: not shown (terminal 1 is reconnecting) · since")
+        said = "\n".join(robot_b)
+        assert "another account" not in said and "12345.67" not in said
+        # silent since then: said as silent, never as a reconnect still going on
+        async with db.transaction() as conn:
+            await conn.execute(
+                update(bridge_state)
+                .where(bridge_state.c.bridge == BRIDGE_EXNESS_1)
+                .values(received_at=h.env.clock.now() - timedelta(hours=3))
+            )
+        async with db.connect() as conn:
+            robot_b, _ = await morning.robot(conn, h.env.clock.now(), robot_setup.ROBOT_B)
+        assert robot_b[1] == (
+            "  WARNING: terminal 1's last report was not complete (MT5 was reconnecting then): its "
+            "figures are not shown"
+        )
+        assert robot_b[2].startswith("  BLOCKED: terminal 1 has not reported for 3 h")
+        assert "not shown (terminal 1's last report was not complete)" in robot_b[3]
+        said = "\n".join(robot_b)
+        assert "is reconnecting" not in said and "another account" not in said
+        assert "12345.67" not in said
+        async with db.transaction() as conn:  # the other account's report again, for what follows
+            await conn.execute(
+                update(bridge_state)
+                .where(bridge_state.c.bridge == BRIDGE_EXNESS_1)
+                .values(snapshot=wrong, received_at=h.env.clock.now())
+            )
         # the login its account was opened on is not on record: its terminal's report cannot be
         # checked, so nothing of it is shown (S140, Qodo's third review of PR #6)
 

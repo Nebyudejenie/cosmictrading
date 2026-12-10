@@ -319,11 +319,30 @@
 <section class="card" aria-labelledby="robot-b-h">
   <div class="hero-head">
     <h2 id="robot-b-h">Robot B on its own Exness demo <span class="tag tag-sim">EXNESS DEMO 1 · real orders · virtual money</span></h2>
-    <span class="pill pill-on"><span class="dot" aria-hidden="true"></span>{{ rb.setup.stage }}</span>
+    <span class="pill {{ 'pill-off' if rb.stopped and rb.stage != 'PAUSED' else ('pill-ask' if rb.stopped or rb.today else 'pill-on') }}"><span class="dot" aria-hidden="true"></span>{{ rb.stage }}</span>
   </div>
-  <p role="status"><strong>{{ rb.setup.stage }}</strong> — {{ rb.setup.text }}.</p>
+  <p role="status"><strong>{{ rb.stage }}</strong> — {{ rb.text }}.</p>
+  {% if request.query_params.get("robot") == "paused" and rb.stage == "PAUSED" %}<p class="pos" role="status">✓ Robot B is paused.</p>{% elif request.query_params.get("robot") == "resumed" and rb.running and not rb.stopped %}<p class="pos" role="status">✓ Robot B is on again, in a new session from now.</p>{% endif %}
+  {% if rb.running and rb.rules and principal.has("APPROVE_TRADE") %}
+  {% if rb.stopped %}
+  <form method="post" action="/gold/robot/resume" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="mandate_id" value="{{ rb.mandate.id }}">
+    <p class="muted">It may trade again from now, in a new session. Its losing trades in a row count from 0 again, even if they had stopped it for today. Today's loss limit and its number of trades a day still count the whole day.</p>
+    {{ code_field(mfa_fresh, "code-resume-b") }}
+    <button type="submit">RESUME Robot B</button>
+  </form>
+  {% else %}
+  <form method="post" action="/gold/robot/pause" class="hero-actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="mandate_id" value="{{ rb.mandate.id }}">
+    <button type="submit" class="secondary">PAUSE Robot B</button>
+    <span class="muted">It opens no new trade until you resume it; a trade still open is left open. No code needed.</span>
+  </form>
+  {% endif %}
+  {% endif %}
   {% if request.query_params.get("started") == "robot-b" and rb.of_balance %}{% set bm = rb.mandate %}<p class="pos" role="status">✓ Robot B now risks {{ bm.risk_pct|plain }} % of its balance a trade: of {{ bm.capital|dec(2) }} USD, at most {{ bm.max_loss_per_trade|dec(2) }} at the stop a trade (less after a loss), at most {{ bm.daily_loss_limit|dec(2) }} lost a day, a stop after {{ bm.total_limit|dec(2) }} lost. Its demo's own limits are in the risk policy. Robot A's demo is untouched.</p>{% endif %}
-  <p>The 1-minute rule: when gold's 15- and 5-minute trends agree and the 1-minute momentum turns with them, it buys or sells {% if rb.of_balance %}the smaller of what {{ rb.mandate.risk_pct|plain }} % of its balance at that moment can lose at the stop and its own size from its measured edge: while its edge is unproven that is its smallest trade, 1 ounce (about 2 % of 100 USD){% else %}1 ounce{% endif %} with a stop-loss 1.90 and a target 4.00 from the price, both held by Exness. Learning mode on the demo: it takes every setup by itself; its tested record says the target comes first about 27 times in 100 (33.3 needed to break even), so expect it to lose a little on average until its own trades show otherwise{% if rb.of_balance %}; its own size keeps each loss at its smallest trade until its edge is proven{% endif %}. Its results are on the home page.</p>
+  <p>The 1-minute rule: when gold's 15- and 5-minute trends agree and the 1-minute momentum turns with them, it buys or sells {% if rb.of_balance %}the smaller of what {{ rb.mandate.risk_pct|plain }} % of its balance at that moment can lose at the stop and its own size from its measured edge: while its edge is unproven that is its smallest trade, 1 ounce (about 2 % of 100 USD){% else %}1 ounce{% endif %}, each order sent to Exness with its stop-loss 1.90 and its target 4.00 from the price. Learning mode on the demo: while it runs, it takes every setup by itself, within its daily limits; its tested record says the target comes first about 27 times in 100 (33.3 needed to break even), so expect it to lose a little on average until its own trades show otherwise{% if rb.of_balance %}; its own size keeps each loss at its smallest trade until its edge is proven{% endif %}. Its results are on the home page.</p>
   {% if rb.running and rb.mandate and not rb.of_balance and rb.account_open and principal.has("APPROVE_TRADE") %}
   <form method="post" action="/gold/robot-b/start" class="stack" aria-labelledby="robot-b-ten-h">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

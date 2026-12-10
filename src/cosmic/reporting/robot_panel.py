@@ -93,6 +93,17 @@ class Robot:
         return self.rules.status if self.rules is not None else "RUNNING"
 
     @property
+    def name(self) -> str:
+        """The robot as the owner knows it, "Robot B (Exness demo 1)" (S141a: the cockpit named
+        only its account, and the owner could not find Robot B's PAUSE, 2026-12-10)."""
+        return controls.robot_name(self.mandate.strategy_key)
+
+    @property
+    def short_name(self) -> str:
+        """The robot's name on a button: Robot B."""
+        return self.name.split(" (", 1)[0]
+
+    @property
     def at_risk(self) -> Decimal:
         return sum((t.at_risk or ZERO for t in self.open), ZERO)
 

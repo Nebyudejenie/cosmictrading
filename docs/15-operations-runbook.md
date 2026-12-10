@@ -285,7 +285,8 @@ The bridge runs on a dedicated Windows VM on the owner's Proxmox host, next to M
 - **Health:**
   - **Market** shows `CFD:XAU/USD@HFM` and `CFD:BTC/USD@HFM` prices (stored every 15 s).
   - **Sources** shows `hfm_mt5_bridge` and `hfm_mt5_status`. HFM's venue status is OPERATIONAL only while the terminal is connected, trading is allowed and the account is a demo account.
-  - A non-demo account raises a CRITICAL incident, and no command is sent.
+  - A non-demo account, or any account but the one opened on the bridge, raises a CRITICAL incident, which stops every account (R15); no command is sent. Its text says what is wrong with the account.
+  - MT5 reconnecting on the bridge's own demo is not that alarm (S141a). MT5 moves to a better access point by itself and may then "perform full synchronization" (its journal, 2 to 59 s), during which its account is reported without its currency. No command is sent meanwhile. It is noted in the portal (`trading.bridge_reconnecting:<bridge>`), and is a WARNING on Telegram once 2 minutes have passed without a complete report, also when the terminal has gone silent meanwhile (the message says which): then check on the bridge computer that MT5 is open and connected. Gold's candles come from the first Exness terminal that reports (terminal 1), so while that one reconnects both robots wait.
 - **When it stops:** prices become STALE after 60 s, and every check that needs them blocks. On the Windows VM (Proxmox console), check that MT5 is logged in (the bottom-right corner shows a ping) and that **Algo Trading** is green. The scheduled task "COSMICTRADING MT5 bridge" starts the bridge again within 5 minutes; to restart it now, run that task from Task Scheduler.
 - **At boot (Windows VM, 2026-10-22):**
   - **Sign-in:** Windows signs in as `cosmic` by itself (`netplwiz`; the password is stored encrypted, not in the registry).

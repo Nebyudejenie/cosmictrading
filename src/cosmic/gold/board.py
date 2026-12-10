@@ -487,6 +487,37 @@ class RobotBSetup:
     running: bool
     mandate: mandates.Mandate | None = None
     account_open: bool = False
+    rules: controls.Controls | None = None  # S141a: its controls while it runs (PAUSE, RESUME)
+    today: str | None = None  # why it opens nothing more today, RUNNING (``controls.day_stop``)
+
+    @property
+    def stage(self) -> str:
+        """Its status on its card: RUNNING only while its controls say so. Before S141a the card
+        said RUNNING whenever its run was active, a paused Robot B too (2026-12-10)."""
+        if self.stopped is not None:
+            return self.stopped.status.replace("_", " ")
+        return self.setup.stage
+
+    @property
+    def text(self) -> str:
+        r = self.stopped
+        if r is None:
+            return self.today or self.setup.text
+        since = f"since {r.status_at:%d %b %H:%M} UTC: " if r.status_at is not None else ""
+        # Never "its stop is held": it pauses itself when Exness does not hold a trade's stop
+        # (``hfm_demo._unprotected``), and its reason says so.
+        then = (
+            "it closes the trades it still has, and opens no new one until you resume it"
+            if r.status in controls.SHUT
+            else "it opens no new trade until you resume it; a trade still open is left open"
+        )
+        return f"{since}{r.status_reason}. Robot B is not trading: {then}"
+
+    @property
+    def stopped(self) -> controls.Controls | None:
+        """Its controls while its run is active but it is not RUNNING (paused, or shut)."""
+        r = self.rules
+        return r if self.running and r is not None and r.status != controls.RUNNING else None
 
     @property
     def of_balance(self) -> bool:
@@ -506,6 +537,18 @@ class RobotBSetup:
         return hfm_demo.ROBOT_B_TOTAL_PCT
 
 
+async def _stopped_today(
+    conn: AsyncConnection, m: mandates.Mandate, rules: controls.Controls, now: datetime
+) -> str | None:
+    """Why a RUNNING robot in learning mode opens nothing more today, in the morning report's
+    words, or None (S141a): from its own closed trades, so no price is needed."""
+    account = await get_account(conn, account_id=m.account_id)
+    if rules.status != controls.RUNNING or not learning.on(account):
+        return None
+    why = controls.day_stop(m, rules, await controls.results(conn, m, rules, now, [], ZERO, ZERO))
+    return None if why is None else why.removeprefix("WAIT — ")
+
+
 async def robot_b_setup(conn: AsyncConnection, now: datetime) -> RobotBSetup | None:
     """None while the market data is HFM's (Robot B then runs on its HFM demo as before)."""
     specs = [s for s in robot_setup.robots() if s.key == robot_setup.ROBOT_B.key]
@@ -513,11 +556,15 @@ async def robot_b_setup(conn: AsyncConnection, now: datetime) -> RobotBSetup | N
         return None
     spec = specs[0]
     running = await robot_setup.running(conn, now, spec)
+    m = running[0] if running else None
+    rules = await controls.get(conn, m.id) if m is not None else None
     return RobotBSetup(
         await robot_setup.status(conn, now, spec),
         bool(running),
-        running[0] if running else None,
+        m,
         await robot_setup.own_account(conn, spec) is not None,
+        rules,
+        await _stopped_today(conn, m, rules, now) if m is not None and rules is not None else None,
     )
 
 

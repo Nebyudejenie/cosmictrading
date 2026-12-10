@@ -232,7 +232,11 @@ async def set_status(
     now: datetime,
     actor: Actor,
     new_session: bool = False,
-) -> None:
+    only_from: str | None = None,
+) -> bool:
+    """Set the robot's status, with its audit record and the owner's message. ``only_from``
+    (S141a): only while it has this status, decided by the database as it writes; otherwise
+    nothing is changed, recorded or told, and False is returned."""
     values: dict[str, Any] = {
         "status": status,
         "status_reason": reason[:500],
@@ -242,9 +246,12 @@ async def set_status(
     }
     if new_session:
         values.update(session_started_at=now, final_net=None)
-    await conn.execute(
-        update(robot_controls).where(robot_controls.c.mandate_id == mandate_id).values(**values)
-    )
+    where = [robot_controls.c.mandate_id == mandate_id]
+    if only_from is not None:
+        where.append(robot_controls.c.status == only_from)
+    changed = await conn.execute(update(robot_controls).where(*where).values(**values))
+    if only_from is not None and changed.rowcount == 0:
+        return False
     await audit(
         conn,
         action=f"robot.{status.lower()}",
@@ -264,6 +271,7 @@ async def set_status(
         now=now,
         dedup_key=f"robot:{mandate_id}:{status}:{now:%Y-%m-%dT%H:%M:%S}",
     )
+    return True
 
 
 async def results(

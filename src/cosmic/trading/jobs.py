@@ -14,6 +14,7 @@ from cosmic.core.clock import Clock
 from cosmic.core.config import Settings
 from cosmic.core.errors import ConflictError, NotFoundError, ValidationFailedError
 from cosmic.core.ids import uuid7
+from cosmic.core.logs import get_logger
 from cosmic.db.engine import Database
 from cosmic.db.schema_execution import orders as orders_t
 from cosmic.db.schema_market import instruments, venues
@@ -35,6 +36,8 @@ from cosmic.trading.services import TradingServices
 from cosmic.worker.context import WorkerContext
 from cosmic.worker.queue import PRIORITY_BACKGROUND, PRIORITY_SAFETY, PRIORITY_TRADING
 from cosmic.worker.registry import Periodic, Registry
+
+log = get_logger(__name__)
 
 
 def services(ctx: WorkerContext) -> TradingServices:
@@ -451,9 +454,16 @@ def register(registry: Registry, ctx: WorkerContext) -> None:
     @registry.handler("broker.health")
     async def broker_health(ctx: WorkerContext, _p: dict[str, Any]) -> None:
         """Broker Connections (S83): each connected account's health from its terminal's report,
-        incidents while it is not OK, and a terminal that restarted signed out signed in again."""
-        from cosmic.trading import connections
+        incidents while it is not OK, and a terminal that restarted signed out signed in again.
+        First, the owner is told of an MT5 reconnect that has not ended (S141a)."""
+        from cosmic.trading import bridge_sync, connections
 
+        try:
+            late = await bridge_sync.late_reconnects(ctx.db, ctx.clock.now())
+            if late:
+                log.warning("bridge_reconnect_lasts", bridges=late)
+        except Exception as exc:  # never in the way of the accounts' health
+            log.error("late_reconnects_failed", error=type(exc).__name__, detail=str(exc)[:200])
         await connections.check_health(ctx.db, ctx.clock.now())
 
     @registry.handler("trading.reconcile")

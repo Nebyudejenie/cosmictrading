@@ -80,7 +80,8 @@ class ReconResult:
 IN_FLIGHT = NOT_FOUND_GRACE  # an order created or sent this recently may still be on its way
 
 
-CAUSES = ("", ":money", ":other-account")  # the venue-unreachable incident's own causes
+# the venue-unreachable incident's own causes
+CAUSES = ("", ":money", ":other-account", ":reconnecting")
 
 
 def _cause(error: str) -> str:
@@ -88,6 +89,8 @@ def _cause(error: str) -> str:
         return ":money"
     if mt5_bridge.OTHER_ACCOUNT in error:
         return ":other-account"
+    if mt5_bridge.NOT_LOADED in error:  # its advice is to wait: a silence after it is told apart
+        return ":reconnecting"
     return ""
 
 
@@ -102,6 +105,11 @@ def _advice(error: str) -> str:
         return (
             "Log MetaTrader 5 on the Windows VM back into the account this account was "
             "opened on; nothing is traded or reconciled on another account."
+        )
+    if mt5_bridge.NOT_LOADED in error:
+        return (
+            "Nothing: MetaTrader 5 reconnects by itself, usually within a minute, and the account "
+            "is checked again within 5 minutes."
         )
     return (
         "Restore the connection to the venue (the computer, MetaTrader 5 and the bridge). "
@@ -541,7 +549,8 @@ class Reconciler:
             key = f"accounting.reconciliation_failed:{account.alias}"
             failed = [i for i in items if i.status == "MISMATCH"]
             # Each cause its own incident, so the owner is told when the cause (and so the
-            # advice) changes: a silent bridge, money it cannot read, another MT5 account.
+            # advice) changes: a silent bridge, money it cannot read, another MT5 account, MT5
+            # reconnecting (S141a).
             base = f"accounting.venue_unreachable:{account.alias}"
             cause = _cause(str(failed[0].detail.get("error", ""))) if failed else ""
             unreachable_key = base + cause

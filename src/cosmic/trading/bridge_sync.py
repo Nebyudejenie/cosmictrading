@@ -4,10 +4,12 @@ status like any other source, record command results and hand out new commands.
 A bridge whose account is not a demo account never receives a trading command (and an incident
 says so): the demo-only rule is enforced on the server as well as in the bridge. A terminal signed
 in to no account (S110) cannot trade at all: it is not reported as a non-demo account, and only
-when an account was opened on it is the owner told that it is signed out. Sign-in and
-identity commands (S83, Broker Connections) go to a terminal whatever account it holds; a
-sign-in's password is added only to the answer that hands it out, never stored with it. The
-read-only terminal (the REAL account) only reports and signs in.
+when an account was opened on it is the owner told that it is signed out. Nor is the bridge's own
+demo while MT5 reconnects, its currency not loaded yet (S141a): it gets no trading command, and
+the owner is told only if that lasts. Sign-in and identity commands (S83, Broker Connections) go
+to a terminal whatever account it holds; a sign-in's password is added only to the answer that
+hands it out, never stored with it. The read-only terminal (the REAL account) only reports and
+signs in.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from cosmic.core.jsonutil import to_jsonable
 from cosmic.core.logs import get_logger
 from cosmic.core.redaction import scrub_text
 from cosmic.db.engine import Database
+from cosmic.db.schema import incidents
 from cosmic.db.schema_market import instruments, quotes, sources, venues
 from cosmic.db.schema_trading import bridge_commands, bridge_fast, bridge_state
 from cosmic.market import hfm_candles
@@ -44,6 +47,7 @@ from cosmic.trading.brokers.mt5_bridge import (
     BRIDGE_REAL,
     BRIDGES,
     CONNECTION_COMMANDS,
+    MARKET_FRESH,
     PREDECESSOR,
     PREDECESSOR_SILENT,
     QUOTE,
@@ -51,6 +55,7 @@ from cosmic.trading.brokers.mt5_bridge import (
     STATUS_SOURCE,
     VENUE,
     HfmBridge,
+    account_problem,
     feeds_market,
     market_symbol,
     opened_on,
@@ -67,6 +72,11 @@ MAX_COMMANDS = 20
 # recently it must have been heard for the report to leave those to it.
 FAST_KINDS = frozenset({"SUBMIT", "CANCEL"})
 LANE_UP = timedelta(seconds=1)
+# MT5 synchronising again on the bridge's own demo (S141a) took 2 to 59 seconds in the 11 times
+# seen from 2026-11-27 to 12-10: noted in the portal at once, told on Telegram once it has lasted
+# this long.
+RECONNECT_LASTS = timedelta(minutes=2)
+RECONNECTING = "trading.bridge_reconnecting:"  # its incident's key, with the bridge's name
 
 
 class BridgeResult(BaseModel):
@@ -218,6 +228,121 @@ async def _moved_terminal(conn: AsyncConnection, name: str, now: datetime) -> No
         await resolve_by_key(conn, dedup_key=k, now=now, resolution=why)
 
 
+def reconnecting(account: Mapping[str, Any], expected: str | None) -> bool:
+    """Whether MT5 is reconnecting on the very demo account opened on this bridge (S141a): the
+    report carries that account's fingerprint (of its login and its server) and its DEMO mode,
+    and only its currency is not there yet.
+
+    MT5 moves by itself to a better access point of its broker, signs in again and may then
+    "perform full synchronization" (its journal's words). Every non-demo alarm of the Exness
+    demos up to 2026-12-10, 11 of 11, fell inside one such synchronization by the terminals'
+    journals: CRITICAL on Telegram, and every account stopped meanwhile (R15). Their bound
+    bridges report only after checking the account's fingerprint and its DEMO mode, so what was
+    missing was the one thing only the server checks, the currency. Anything else stays that
+    alarm at once: another account, another currency, any other mode, or an account this server
+    cannot recognise (none opened here)."""
+    return (
+        expected is not None
+        and account.get("fingerprint") == expected
+        and account.get("trade_mode") == "DEMO"
+        and not account.get("currency")
+    )
+
+
+async def _tell_reconnect(
+    conn: AsyncConnection, bridge: str, now: datetime, since: datetime | None
+) -> None:
+    """The reconnect's incident, first noted at ``since`` (None: now): in the portal only, until
+    it has lasted ``RECONNECT_LASTS``; then a WARNING on Telegram, once: this account cannot trade
+    meanwhile. The other accounts may (no R15), but while this terminal reports and is the one
+    whose prices make gold's candles (``feeds_market``), no candle is completed, so both robots
+    wait for it, and the owner is told that too."""
+    lasting = since is not None and now - since >= RECONNECT_LASTS
+    last = await conn.scalar(
+        select(bridge_state.c.received_at).where(bridge_state.c.bridge == bridge)
+    )
+    silent = last is None or now - last > MARKET_FRESH  # another terminal makes the candles then
+    candles = (
+        " Gold's candles are made from this terminal's prices, so both robots wait for it."
+        if not silent and await feeds_market(conn, bridge, now)
+        else ""
+    )
+    what = (
+        "The MetaTrader 5 terminal behind the bridge is on its own demo account, but its report "
+        "is not complete yet: MT5 is signing in again and synchronising with its broker's server."
+    )
+    uncertain = "How long MT5 takes: usually 2 to 15 seconds, at times a minute."
+    owner = "Nothing: MT5 reconnects by itself."
+    if since is not None and lasting:
+        what += f" No report of it has been complete since {since:%H:%M:%S} UTC."
+        owner = "If it lasts, check on the bridge computer that MT5 is connected."
+        if silent:
+            heard = f"{last:%H:%M:%S} UTC" if last is not None else "an unknown time"
+            what = (
+                "The MetaTrader 5 terminal behind the bridge went silent while MT5 was "
+                f"reconnecting on its own demo account: its last report came at {heard}, and none "
+                f"has been complete since {since:%H:%M:%S} UTC."
+            )
+            uncertain = "Whether MT5 was closed or lost its sign-in, or the bridge computer is off."
+            owner = "Check that the bridge computer is on, and MT5 on it open and signed in."
+    await raise_incident(
+        conn,
+        dedup_key=f"{RECONNECTING}{bridge}",
+        category=Category.TRADING,
+        alert=Alert(
+            title=f"Bridge {bridge}: MT5 is reconnecting to its broker",
+            severity="WARNING" if lasting else "INFO",
+            what_happened=what,
+            verified="Its report carried the account opened on this bridge, in DEMO mode.",
+            uncertain=uncertain,
+            risk_now="No new trade can be sent through this terminal until its report is "
+            f"complete.{candles} Open trades keep the stop-loss and take-profit the broker holds.",
+            action_taken="No trading command is sent to this bridge.",
+            owner_action=owner,
+        ),
+        now=now,
+        detail={"bridge": bridge},
+        telegram=lasting,
+    )
+
+
+async def _note_reconnect(conn: AsyncConnection, bridge: str, now: datetime) -> None:
+    """A report of the bridge's own demo without its currency (``reconnecting``): noted, and told
+    once it has lasted. Timed from the first one: reports that stop for a while and come back
+    incomplete are the same reconnect, not over yet."""
+    since = await conn.scalar(
+        select(incidents.c.opened_at).where(
+            incidents.c.dedup_key == f"{RECONNECTING}{bridge}", incidents.c.status != "RESOLVED"
+        )
+    )
+    await _tell_reconnect(conn, bridge, now, since)
+
+
+async def late_reconnects(db: Database, now: datetime) -> list[str]:
+    """The bridges whose reconnect was noted ``RECONNECT_LASTS`` ago and not told yet: told now,
+    with or without another report. A terminal that went silent in the middle of it (MT5 closed,
+    its sign-in refused, the computer off) sends none, and would never have been told of. Asked
+    by the health job (``broker.health``, every 30 seconds)."""
+    async with db.transaction() as conn:
+        late = list(
+            await conn.execute(
+                select(incidents.c.dedup_key, incidents.c.opened_at)
+                .where(
+                    incidents.c.dedup_key.startswith(RECONNECTING, autoescape=True),
+                    incidents.c.status != "RESOLVED",
+                    incidents.c.severity == "INFO",
+                    incidents.c.opened_at <= now - RECONNECT_LASTS,
+                )
+                .order_by(incidents.c.dedup_key)
+                .with_for_update()  # a complete report arriving now ends it before or after this
+            )
+        )
+        bridges = [r.dedup_key.removeprefix(RECONNECTING) for r in late]
+        for bridge, r in zip(bridges, late, strict=True):
+            await _tell_reconnect(conn, bridge, now, r.opened_at)
+    return bridges
+
+
 async def apply_sync(
     db: Database, clock: Clock, sync: BridgeSync, settings: Settings | None = None
 ) -> list[dict[str, Any]]:
@@ -262,8 +387,13 @@ async def apply_sync(
         await _connection_results(conn, sync, now)
         key = f"trading.bridge_not_demo:{sync.bridge}"
         out_key = f"trading.bridge_signed_out:{sync.bridge}"
+        again_key = f"{RECONNECTING}{sync.bridge}"
+        back = reconnecting(sync.account, expected)
         if not signed_out:
             await resolve_by_key(conn, dedup_key=out_key, now=now, resolution="signed in again")
+        if not back:
+            ended = "reconnected" if demo else "its report no longer says so"
+            await resolve_by_key(conn, dedup_key=again_key, now=now, resolution=ended)
         if demo:
             await resolve_by_key(conn, dedup_key=key, now=now, resolution="demo account again")
             if sync.bridge in PREDECESSOR:
@@ -295,6 +425,9 @@ async def apply_sync(
                     now=now,
                     detail={"bridge": sync.bridge},
                 )
+        elif back:
+            # A non-demo alarm still open stays so until the report is complete (fail closed).
+            await _note_reconnect(conn, sync.bridge, now)
         else:
             await raise_incident(
                 conn,
@@ -304,7 +437,8 @@ async def apply_sync(
                     title=f"Bridge {sync.bridge} reports a non-demo account",
                     severity="CRITICAL",
                     what_happened="The MetaTrader 5 terminal behind the bridge is logged in to "
-                    f"an account whose mode is {sync.account.get('trade_mode')!r}.",
+                    f"an account whose mode is {sync.account.get('trade_mode')!r}: "
+                    f"{account_problem(snapshot, expected)}.",
                     verified="The bridge's account report.",
                     uncertain="Whether the terminal was switched on purpose.",
                     risk_now="Real money could be at stake; the rule is demo only.",

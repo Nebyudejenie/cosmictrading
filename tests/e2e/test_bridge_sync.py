@@ -15,19 +15,22 @@ import httpx
 import pytest
 from bridge.cosmic_mt5_bridge import Bridge, Config, Journal
 from pydantic import SecretStr
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from cosmic.core.clock import FrozenClock
 from cosmic.core.config import Settings
 from cosmic.core.ids import uuid7
 from cosmic.db.engine import Database
-from cosmic.db.schema import incidents
+from cosmic.db.schema import incidents, notifications, users
 from cosmic.db.schema_market import instruments, quotes, venue_status, venues
 from cosmic.db.schema_trading import bridge_commands, bridge_fast, bridge_state
 from cosmic.market import data as md
 from cosmic.sources.ingest import ensure_registry
+from cosmic.trading import bridge_sync
+from cosmic.trading.brokers import mt5_bridge
+from cosmic.trading.context_builder import critical_categories
 from cosmic.web.app import create_app
-from tests.helpers import client_for
+from tests.helpers import client_for, make_user
 from tests.mt5_emulator import ACCOUNT_TRADE_MODE_REAL, MT5Emulator
 
 TOKEN = "bridge-token-" + "b" * 40
@@ -239,9 +242,8 @@ async def test_a_terminal_signed_in_to_no_account_is_not_a_non_demo_alarm(
         r = await c.post("/bridge/v1/sync", json=signed_out, headers=AUTH)
         assert [x["kind"] for x in r.json()["commands"]] == ["VERIFY"]  # never a trading command
         assert not [k for k in await keys() if k.startswith("trading.bridge_")]
-        # An account was opened on this bridge: signed out, it cannot trade; the owner is told.
-        from cosmic.trading import bridge_sync
 
+        # An account was opened on this bridge: signed out, it cannot trade; the owner is told.
         async def opened(conn: Any, adapter: str = "") -> str:
             return "a" * 16
 
@@ -253,6 +255,154 @@ async def test_a_terminal_signed_in_to_no_account_is_not_a_non_demo_alarm(
         monkeypatch.undo()
         await c.post("/bridge/v1/sync", json=snapshot(emu, tmp_path), headers=AUTH)
         assert "trading.bridge_signed_out:hfm-demo" not in await keys()
+
+
+async def test_mt5_reconnecting_on_the_bridges_own_demo_is_no_alarm_unless_it_lasts(
+    settings: Settings, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S141a (production, 2026-12-10 01:45 UTC): MT5 moved to a better access point by itself and
+    synchronised everything; until that ended, the reports of the robots' own demos had no
+    currency, and each raised the CRITICAL non-demo alarm, on Telegram and stopping every account
+    (R15). Such a report still gets no command; it is noted in the portal, a WARNING on Telegram
+    once it has lasted two minutes, whether more of them come or the terminal goes silent, and
+    over with the next complete report. Whatever is not proven to be the account opened here, in
+    DEMO mode, is the CRITICAL alarm at once."""
+    emu = MT5Emulator()
+    app, clock = await setup(settings, db, emu)
+    owner = await make_user(db, clock)
+    async with db.transaction() as conn:  # the owner's Telegram is linked
+        await conn.execute(
+            update(users).where(users.c.id == owner.user_id).values(telegram_user_id=4242)
+        )
+    here: dict[str, str | None] = {"fp": snapshot(emu, tmp_path)["account"]["fingerprint"]}
+
+    async def opened(conn: Any, adapter: str = "") -> str | None:
+        return here["fp"]  # the account opened on this bridge
+
+    monkeypatch.setattr(bridge_sync, "opened_on", opened)
+    again, alarm = "trading.bridge_reconnecting:hfm-demo", "trading.bridge_not_demo:hfm-demo"
+
+    async def alarms() -> dict[str, str]:
+        async with db.connect() as conn:
+            return {
+                r.dedup_key: r.severity
+                for r in await conn.execute(
+                    select(incidents.c.dedup_key, incidents.c.severity).where(
+                        incidents.c.status != "RESOLVED"
+                    )
+                )
+            }
+
+    async def telegram() -> list[str]:
+        async with db.connect() as conn:
+            rows = await conn.execute(
+                select(notifications.c.payload)
+                .where(notifications.c.channel == "TELEGRAM")
+                .order_by(notifications.c.created_at)
+            )
+            return [
+                f"{r.payload['alert']['severity']}: {r.payload['alert']['title']}" for r in rows
+            ]
+
+    async def said(key: str) -> dict[str, Any]:
+        async with db.connect() as conn:
+            detail = await conn.scalar(
+                select(incidents.c.detail).where(
+                    incidents.c.dedup_key == key, incidents.c.status != "RESOLVED"
+                )
+            )
+        return dict(detail["alert"])
+
+    async def stopped() -> frozenset[str]:
+        async with db.connect() as conn:
+            return await critical_categories(conn)
+
+    def later(seconds: int) -> None:
+        clock.advance(seconds=seconds)
+        emu.now_ms += seconds * 1000
+
+    async with client_for(app) as c:
+
+        async def report(**account: Any) -> list[str]:
+            """The bridge's report now, its account as given; the commands it is answered."""
+            body = snapshot(emu, tmp_path)
+            body["account"] = {**body["account"], **account}
+            r = await c.post("/bridge/v1/sync", json=body, headers=AUTH)
+            assert r.status_code == 200
+            return [x["kind"] for x in r.json()["commands"]]
+
+        await _pending(db, clock, "PING")
+        assert await report(currency="") == []  # no command to it, at once, as before
+        assert await alarms() == {again: "INFO"}
+        assert await stopped() == frozenset() and await telegram() == []
+        for seconds in (40, 10, 10, 10, 10, 10, 10, 10):  # 110 seconds of it, one report late
+            later(seconds)
+            assert await report(currency="") == []
+        assert await alarms() == {again: "INFO"} and await telegram() == []
+        warned = ["WARNING: Bridge hfm-demo: MT5 is reconnecting to its broker"]
+        for _ in range(2):  # two minutes: the owner is told, once
+            later(10)
+            assert await report(currency="") == []
+            assert await alarms() == {again: "WARNING"} and await telegram() == warned
+        assert await stopped() == frozenset()  # this account cannot trade; R15 stops no other
+        assert "so both robots wait for it" in (await said(again))["risk_now"]  # it feeds gold
+        await _pending(db, clock, "PING")
+        assert await report() == ["PING"]  # complete again: over, and commands go to it
+        assert await alarms() == {}
+        # Reports that stop for a while and come back incomplete: the same reconnect, not over yet.
+        await report(currency="")
+        for seconds, severity in ((70, "INFO"), (49, "INFO"), (1, "WARNING")):
+            later(seconds)
+            await report(currency="")
+            assert await alarms() == {again: severity}
+        assert await telegram() == warned * 2
+        await report()
+        # It goes silent instead (MT5 closed, the computer off), its last report not complete: no
+        # report will ever say so, so the health job does, once, and says that it is silent.
+        await report(currency="")
+        later(119)
+        assert await bridge_sync.late_reconnects(db, clock.now()) == []
+        assert await alarms() == {again: "INFO"}
+        later(1)
+        assert await bridge_sync.late_reconnects(db, clock.now()) == ["hfm-demo"]
+        assert await bridge_sync.late_reconnects(db, clock.now()) == []
+        assert await alarms() == {again: "WARNING"} and await telegram() == warned * 3
+        silent = await said(again)
+        assert "went silent while MT5 was reconnecting" in silent["what_happened"]
+        assert "Check that the bridge computer is on" in silent["owner_action"]
+        assert "both robots wait" not in silent["risk_now"]  # another terminal makes the candles
+        await report()
+        assert await alarms() == {}
+        assert await bridge_sync.late_reconnects(db, clock.now()) == []  # over: nothing to tell
+        told = len(await telegram())
+        # Not proven to be the account opened here, in DEMO mode: the CRITICAL alarm at once, which
+        # stops every account, until that account's own complete report.
+        other = "b" * 16
+        for n, (wrong, why) in enumerate(
+            (
+                ({"currency": "USC"}, "'DEMO': the account's money is in USC"),
+                ({"fingerprint": other}, "'DEMO': the bridge reports a different account"),
+                ({"fingerprint": other, "currency": ""}, "'DEMO': the bridge reports a different"),
+                ({"trade_mode": "REAL", "currency": ""}, "'REAL': the MT5 terminal is not on a"),
+                ({"trade_mode": "", "currency": ""}, "'': the MT5 terminal is not on a demo"),
+            ),
+            start=1,
+        ):
+            later(1)
+            await _pending(db, clock, "PING")
+            assert await report(**wrong) == [], wrong
+            assert await alarms() == {alarm: "CRITICAL"}, wrong
+            assert await stopped() == frozenset({"SECURITY"}), wrong
+            assert len(await telegram()) == told + n, wrong
+            assert why in (await said(alarm))["what_happened"]
+            await report(currency="")  # reconnecting does not end it
+            assert await alarms() == {alarm: "CRITICAL", again: "INFO"}, wrong
+            await report()
+            assert await alarms() == {}, wrong
+        here["fp"] = None  # no account opened here yet: nothing to recognise this one by
+        await report(currency="", fingerprint=None)
+        assert await alarms() == {alarm: "CRITICAL"}
+        assert mt5_bridge.NOT_LOADED in (await said(alarm))["what_happened"]
 
 
 async def test_prices_are_stored_in_utc_and_not_without_an_offset(

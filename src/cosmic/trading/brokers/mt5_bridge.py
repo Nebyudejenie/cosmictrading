@@ -326,6 +326,8 @@ STOP_ENTRY_VERSION = 17
 # Why the bridge cannot be traded through (shared with the reconciliation's advice).
 MONEY_NOT_HANDLED = "the account's money is in"
 OTHER_ACCOUNT = "the bridge reports a different account than the one opened here"
+# S141a: the account without its currency: MT5 signed in again by itself and is still loading it
+NOT_LOADED = "MT5 is reconnecting and has not loaded the account yet"
 # Runs that are not the broker contract: the HFM trade check (S56) proves HFM's behaviour on a
 # demo before an account is opened, but it is not the contract that lets one be opened.
 NOT_CONTRACT = "hfm-mt5-trade-%"
@@ -405,16 +407,17 @@ def account_problem(snap: Mapping[str, Any], expected: str | None) -> str | None
     account = snap.get("account") or {}
     if account.get("trade_mode") != "DEMO":
         return "the MT5 terminal is not on a demo account"
-    if account.get("currency") != QUOTE:
+    money = account.get("currency")
+    # Fail closed (S56 review): MT5 logged into another account would trade it, and its deals
+    # would be read as this account's.
+    other = expected is not None and account.get("fingerprint") != expected
+    if not money:
+        return OTHER_ACCOUNT if other else NOT_LOADED
+    if money != QUOTE:
         # Fail closed (S55): a Cent account keeps its money in US cents, which would be read as
         # dollars; nothing is sent or reconciled until that is handled.
-        money = account.get("currency") or "an unknown currency"
         return f"{MONEY_NOT_HANDLED} {money}; only {QUOTE} accounts are handled here yet"
-    if expected is not None and account.get("fingerprint") != expected:
-        # Fail closed (S56 review): MT5 logged into another account would trade it, and its deals
-        # would be read as this account's.
-        return OTHER_ACCOUNT
-    return None
+    return OTHER_ACCOUNT if other else None
 
 
 def reflects(snap: Mapping[str, Any], cmd: Any, received_at: datetime) -> bool:

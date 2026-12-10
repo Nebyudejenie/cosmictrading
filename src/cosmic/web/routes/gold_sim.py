@@ -626,19 +626,35 @@ async def gold_robot_rules(request: Request) -> Response:
     return RedirectResponse("/gold/sim?rules=saved", status_code=303)
 
 
+def _back(m: mandates.Mandate, done: str) -> str:
+    """Back to the robot's own card (S141a): Robot B's own, where its PAUSE and RESUME are,
+    while the market is Exness's; HFM's section otherwise."""
+    if m.strategy_key == mandates.GOLD_M1 and not exness_only.hfm():
+        return f"/gold/sim?robot={done}#robot-b-h"
+    return "/gold/sim"
+
+
 @router.post("/gold/robot/pause", include_in_schema=False)
 async def gold_robot_pause(request: Request) -> Response:
-    """PAUSE: no new entry; open trades keep HFM's stop-loss and take-profit. No code: it only
-    takes risk away."""
+    """PAUSE: no new entry; open trades are left as they are. No code: it only takes risk away.
+    Only a RUNNING robot is paused (S141a, PAUSE is on two pages): one already paused keeps its
+    reason (a trade whose stop its broker does not hold is never renamed the owner's pause), and
+    one that reached a goal or its loss limit goes on closing its trades. Neither opens any."""
     st = state(request)
     principal, form = await authorize_form(request, Capability.MANAGE_APPROVED_POSITION)
     now = st.clock.now()
     async with st.db.transaction() as conn:
         m = await _robot(conn, form, now)
         await controls.set_status(
-            conn, m.id, controls.PAUSED, "paused by the owner", now=now, actor=principal.actor
+            conn,
+            m.id,
+            controls.PAUSED,
+            "paused by the owner",
+            now=now,
+            actor=principal.actor,
+            only_from=controls.RUNNING,
         )
-    return RedirectResponse("/gold/sim", status_code=303)
+    return RedirectResponse(_back(m, "paused"), status_code=303)
 
 
 @router.post("/gold/robot/approve-next", include_in_schema=False)
@@ -688,7 +704,7 @@ async def gold_robot_resume(request: Request) -> Response:
             actor=principal.actor,
             new_session=True,
         )
-    return RedirectResponse("/gold/sim", status_code=303)
+    return RedirectResponse(_back(m, "resumed"), status_code=303)
 
 
 @router.post("/gold/hundred", include_in_schema=False)

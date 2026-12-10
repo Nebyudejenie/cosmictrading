@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import html
 import json
 import time
 import uuid
@@ -33,7 +34,7 @@ from cosmic.core.config import Settings
 from cosmic.core.errors import ConflictError
 from cosmic.core.ids import uuid7
 from cosmic.db.engine import Database
-from cosmic.db.schema import incidents, notifications
+from cosmic.db.schema import audit_events, incidents, notifications
 from cosmic.db.schema_execution import (
     approvals,
     fills,
@@ -530,6 +531,122 @@ async def test_the_owner_moves_robot_b_to_10_percent_of_its_balance_with_their_c
         robot_a = policy.for_account(robot_setup.ROBOT_A.alias, "SANDBOX")
         assert robot_a.max_order_notional == D(PRODUCTION_V8["max_order_notional"])
         assert robot_a.margin_for("EXNESS", "CFD", "SANDBOX") == 50
+
+
+def _card(page: str) -> str:
+    """Robot B's own card on My Gold Auto-Trader, as its words are read."""
+    return html.unescape(page.split('id="robot-b-h"', 1)[1].split("</section>", 1)[0])
+
+
+@pytest.mark.hfm_dormant  # as production ships: its RESUME used to be in HFM's hidden section
+async def test_robot_b_s_own_card_pauses_and_resumes_it_and_says_which_it_is(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """S141a, 2026-12-10: the owner could not find Robot B's PAUSE (only the dashboard had one,
+    under its account's name), its card on My Gold Auto-Trader said RUNNING while it was paused,
+    and its RESUME was only in the HFM section, hidden since S139. Its card now says what it is
+    and carries PAUSE (no code) or RESUME (with the owner's code); the dashboard names Robot B
+    and sends its RESUME to that card."""
+    h, emus, adapters, w = await _exness_world(settings, db)
+    async with _terminals(h, emus, tmp_path):
+        m = await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
+        await _setup(w)  # a 1-minute BUY setup, which it would take
+        app = create_app(settings, db=db, clock=h.env.clock)
+        async with client_for(app) as c:
+            await full_login(c, h.env.owner, h.env.clock)
+
+            async def shown() -> tuple[str, str]:
+                """Robot B's card, and the dashboard."""
+                page, home = await c.get("/gold/sim"), await c.get("/")
+                assert (page.status_code, home.status_code) == (200, 200)
+                return _card(page.text), html.unescape(home.text)
+
+            card, home = await shown()
+            assert "<strong>RUNNING</strong>" in card and "pill-on" in card
+            assert "PAUSE Robot B</button>" in card and "RESUME" not in card
+            assert "<strong>RUNNING</strong> — Robot B (Exness demo 1) · exness-demo-1:" in home
+            assert "PAUSE Robot B</button>" in home
+            form = {
+                "csrf_token": csrf_from((await c.get("/gold/sim")).text),
+                "mandate_id": str(m.id),
+            }
+            r = await c.post("/gold/robot/pause", data=form)
+            assert r.status_code == 303
+            assert r.headers["location"] == "/gold/sim?robot=paused#robot-b-h"
+            assert "✓ Robot B is paused." in _card((await c.get("/gold/sim?robot=paused")).text)
+            card, home = await shown()
+            at = f"{h.env.clock.now():%d %b %H:%M}"
+            assert f"<strong>PAUSED</strong> — since {at} UTC: paused by the owner. Robot B" in card
+            assert "RUNNING" not in card and "pill-ask" in card and "pill-on" not in card
+            # it may have paused itself because Exness does not hold a stop: never said to be held
+            assert "held by Exness" not in card
+            assert "each order sent to Exness with its stop-loss 1.90 and its target 4.00" in card
+            assert "RESUME Robot B</button>" in card and "PAUSE Robot B" not in card
+            assert "losing trades in a row count from 0 again" in card  # what RESUME starts afresh
+            assert "<strong>PAUSED</strong> — Robot B (Exness demo 1) · exness-demo-1:" in home
+            assert '<a href="/gold/sim#robot-b-h">RESUME Robot B</a>' in home
+            assert "PAUSE Robot B</button>" not in home
+            assert "starts again by itself" not in home  # not while it is paused
+            assert await hfm_demo.decide(db, h.env.clock.now()) == [f"{m.id}:WAIT"]
+            async with db.connect() as conn:
+                reasons = await conn.scalar(
+                    select(gold_hfm_decisions.c.reasons)
+                    .where(gold_hfm_decisions.c.mandate_id == m.id)
+                    .order_by(gold_hfm_decisions.c.at.desc())
+                    .limit(1)
+                )
+            assert reasons[-1] == "WAIT — paused: paused by the owner"  # the setup is not taken
+            # An old page's PAUSE renames no pause of the robot's own, and stops no closing.
+            unheld = (
+                "The broker does not hold the stop-loss of G-20261210-AB12: no new trade until "
+                "you have looked at it and resumed the robot"
+            )
+            for status, reason, words in (
+                (controls.PAUSED, unheld, "<strong>PAUSED</strong>"),
+                (
+                    controls.LOSS_LIMIT,
+                    "today's loss limit is reached",
+                    "<strong>LOSS LIMIT</strong>",
+                ),
+            ):
+                async with db.transaction() as conn:
+                    await controls.set_status(
+                        conn, m.id, status, reason, now=h.env.clock.now(), actor=controls.ACTOR
+                    )
+                assert (await c.post("/gold/robot/pause", data=form)).status_code == 303
+                card, _ = await shown()
+                assert f"{words} — since {at} UTC: {reason}. Robot B" in card
+                assert "keeps the stop-loss" not in card  # never said of a trade it may not hold
+                assert "RESUME Robot B</button>" in card
+            async with db.connect() as conn:
+                pressed = await conn.scalar(
+                    select(func.count())
+                    .select_from(audit_events)
+                    .where(
+                        audit_events.c.action == "robot.paused",
+                        audit_events.c.payload["reason"].astext == "paused by the owner",
+                    )
+                )
+                told = set(
+                    await conn.scalars(
+                        select(notifications.c.payload["text"].astext).where(
+                            notifications.c.kind == "gold_sim"
+                        )
+                    )
+                )
+            assert pressed == 1  # the one press that paused it
+            assert "Robot B (Exness demo 1): PAUSED — paused by the owner" in told
+            r = await c.post("/gold/robot/resume", data=form)  # their code is fresh here
+            assert r.status_code == 303
+            assert r.headers["location"] == "/gold/sim?robot=resumed#robot-b-h"
+            assert "✓ Robot B is on again" in _card((await c.get("/gold/sim?robot=resumed")).text)
+            card, home = await shown()
+            assert "<strong>RUNNING</strong>" in card and "PAUSE Robot B</button>" in card
+            assert "PAUSE Robot B</button>" in home
+        async with db.connect() as conn:
+            ctl = await controls.get(conn, m.id)
+        assert ctl is not None
+        assert (ctl.status, ctl.status_reason) == (controls.RUNNING, "resumed by the owner")
 
 
 async def test_an_entry_the_price_has_left_is_not_filled_never_chased_and_never_a_trade(
