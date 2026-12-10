@@ -58,7 +58,7 @@ from cosmic.gold import cent_book, controls, hfm_demo, learning, robot_setup, si
 from cosmic.gold.home import of as home_of
 from cosmic.notify.telegram.robots import CHECKS, ounces, plain_reason, usd
 from cosmic.ops.incidents import is_open
-from cosmic.trading import mandates
+from cosmic.trading import flags, mandates
 from cosmic.trading.accounts import Account, get_account
 from cosmic.trading.authority import get_state
 from cosmic.trading.brokers import mt5_bridge
@@ -561,6 +561,15 @@ async def robot(
                 f"  Record since START: {card.trades} trade(s) · won {card.won} · lost "
                 f"{card.lost} · net {usd(card.net, sign=True)} USD{card.in_r}"
             )
+    # S141: Directive v3 §4's governor in SHADOW: what it would do, beside the rules that act
+    if (
+        res is not None
+        and res.governor is not None
+        and flags.governor(spec.rule) is flags.Mode.SHADOW
+    ):
+        lines.append(
+            f"  Governor v3 (SHADOW, not acting yet): {controls.governor_next(res.governor)}"
+        )
     lines += open_lines
     tried, filled, why = await entries(conn, account.id, since)
     if tried:

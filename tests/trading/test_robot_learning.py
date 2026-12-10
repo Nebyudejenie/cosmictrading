@@ -121,6 +121,8 @@ async def test_robot_b_takes_every_setup_on_its_demo_and_learns_from_each_trade(
             assert (pos.volume, pos.sl, pos.tp) == (D("0.01"), D("4098.40"), D("4104.30"))
             d = await _last(db)
             assert d.reasons[-1].startswith("LEARNING BUY 1 ounce at most 4100.40")
+            # S141: the governor in SHADOW beside it, before its own line; the trade unchanged
+            assert d.reasons[-2] == "SHADOW — governor v3, not acting: full size: 1 oz, as now"
             assert d.reasons[-1].endswith(
                 "sent to HFM's demo by learning mode (your choice of 2026-11-28: every setup "
                 "on the demo, by itself)"
@@ -133,6 +135,13 @@ async def test_robot_b_takes_every_setup_on_its_demo_and_learns_from_each_trade(
                 ).one()
                 assert list(await conn.execute(select(robot_tickets))) == []
             assert intent.details["learning"] is True and intent.details["practice"] is False
+            assert intent.details["governor"] == {
+                "mode": "SHADOW",
+                "multiplier": "1",
+                "halted": None,
+                "why": "full size",
+                "quantity": "1",
+            }
             assert intent.plain_summary.startswith(
                 "demo: buy 1 ounce of gold. LEARNING trade on the demo, every setup by itself"
             )
@@ -177,6 +186,11 @@ async def test_robot_b_takes_every_setup_on_its_demo_and_learns_from_each_trade(
             stopped = await _last(db)
             assert stopped.reasons[-1].startswith(
                 "WAIT — stopped for today: 1 losing trades in a row today"
+            )
+            # S141: what the governor would do instead (2 % down, one loss: full size)
+            assert stopped.reasons[-2] == (
+                "SHADOW — governor v3, not acting: instead of stopping for the day it would "
+                "trade on at full size"
             )
             async with db.connect() as conn:
                 ctl = await controls.get(conn, m.id)
@@ -283,6 +297,13 @@ async def test_robot_a_takes_a_signal_below_30_on_its_demo_in_learning_mode(
         await open_account(h)
         assert await open_second(h, second) is not None  # type: ignore[arg-type]
         m = await _grant(h)
+        async with db.transaction() as conn:  # its controls, as its START gives them (S141)
+            await controls.create(
+                conn,
+                controls.Controls(uuid.UUID(str(m)), pause_after_losses=3, take_profit_r=D(2)),
+                now=h.env.clock.now(),
+                actor=controls.ACTOR,
+            )
         await w.candles("1h", FALLING_HOURS, 3.0)
         await w.candles("15m", TURN_DOWN, 3.0)
         await next_report(emu2)
@@ -290,6 +311,8 @@ async def test_robot_a_takes_a_signal_below_30_on_its_demo_in_learning_mode(
         (sell,) = await _decisions(h)
         assert sell.decision == "SELL" and D("12.16") <= sell.stop_distance < D("17.47")
         assert "won 26.7 %" in sell.reasons[-1]
+        # S141: the governor in SHADOW beside it, before its own line
+        assert sell.reasons[-2].startswith("SHADOW — governor v3, not acting: full size: ")
         assert sell.reasons[-1].endswith(
             "sent to HFM's demo 2 by learning mode (your choice of 2026-11-28: every signal on "
             "the demo, by itself)"

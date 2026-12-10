@@ -650,6 +650,10 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
     if ctl is not None and res is not None and learn:
         stopped_today = controls.day_stop(m, ctl, res)
         if stopped_today is not None:
+            # S141: what v3's governor would do instead, before the stop (the headline, last)
+            beside = controls.governor_beside_stop(m, ctl, res)
+            if beside is not None:
+                reasons.append(beside)
             reasons.append(stopped_today)
             return await record()
     side = reading.decision
@@ -786,6 +790,8 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
     candidate = _entry(
         account, price.bid, price.ask, found, qty, risk, reading, side, weighed, home=home
     )
+    # S141: what Directive v3 §4's governor would make of it, in SHADOW (the trade is unchanged)
+    gov_line, gov_record = controls.governor_beside_entry(m, res, qty, step, step)
     extra = {
         "rule": RULE,
         "model": trend_buy.VERSION if side == trend_buy.BUY else trend_buy.SELL_VERSION,
@@ -798,6 +804,8 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         "learning": learn,
         # S137: its own size (Directive v3 §3), in shadow
         "adaptive_risk": hfm_demo._chosen(sizing_mode, chosen),
+        # S141: the governor (Directive v3 §4) in shadow
+        "governor": gov_record,
     }
     # The checks judge the trade by the price it was decided on (S87).
     await hfm_candles.record_quote(
@@ -811,6 +819,8 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         if learn
         else ""
     )
+    if gov_line is not None:  # before the decision's own line, which stays last
+        reasons.append(gov_line)
     reasons.append(f"{weighed}: " + (sent if refused is None else f"refused: {refused}"))
     if refused is not None:
         await _tell(

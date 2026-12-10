@@ -41,7 +41,9 @@ from cosmic.db.schema_execution import (
 )
 from cosmic.db.schema_gold import robot_controls
 from cosmic.notify.outbox import notify_owners
-from cosmic.trading import mandates
+from cosmic.trading import flags, mandates
+from cosmic.trading import governor as v3_governor
+from cosmic.trading.adaptive_risk import Kind, steps
 from cosmic.trading.authority import get_state
 
 RUNNING, PAUSED = "RUNNING", "PAUSED"
@@ -99,6 +101,9 @@ class Results:
     floating: Decimal
     losses_in_a_row: int  # since it last ran on
     losses_today: int = 0  # in a row, today (UTC) and since it last ran on (S124)
+    # S141: Directive v3 §4's governor for its next entry (``governor_now``); None without the
+    # amount it started with
+    governor: v3_governor.Verdict | None = None
 
 
 def _row(r: Any) -> Controls:
@@ -314,7 +319,109 @@ async def results(
             floating += (bid - entry.avg_fill_price) * qty
         else:
             floating += (entry.avg_fill_price - ask) * qty
-    return Results(total(day), total(since), total(m.granted_at), floating, streak, today_streak)
+    return Results(
+        total(day),
+        total(since),
+        total(m.granted_at),
+        floating,
+        streak,
+        today_streak,
+        governor_now(m, rows, now),
+    )
+
+
+def governor_now(m: mandates.Mandate, rows: list[Any], now: datetime) -> v3_governor.Verdict | None:
+    """Directive v3 §4's governor for this robot's next entry (S141): its own closed trades since
+    START, in the order they were reviewed (as its losing trades in a row are counted), on the
+    amount it started with; its server day is the UTC day. A demo's breakers (a robot trades
+    only on a demo): 6 % of a day's start lost stops the day, 30 % from its best suspends it.
+    None when the amount it started with is not known."""
+    if m.capital is None or m.capital <= 0:
+        return None
+    s = v3_governor.start(Kind.DEMO, m.capital)
+    for r in rows:
+        if r.realized_pnl is None:
+            continue
+        s = v3_governor.on_day(s, r.created_at.date())
+        s = v3_governor.closed(s, Decimal(str(r.realized_pnl)))
+    return v3_governor.verdict(v3_governor.on_day(s, now.date()))
+
+
+SHADOW_GOVERNOR = "SHADOW — governor v3, not acting"
+
+
+def governed(
+    qty: Decimal, v: v3_governor.Verdict, step: Decimal, minimum: Decimal
+) -> tuple[Decimal, str]:
+    """What the governor makes of an entry of ``qty`` (S141 records it beside the decision;
+    S142 is to trade it): the size times its multiplier, down to the volume step; nothing under
+    the smallest trade, nothing while a breaker halts. Never more than ``qty``: it only
+    shrinks (no martingale)."""
+    if v.halted is not None:
+        return ZERO, f"it would open nothing: {v.halted}"
+    if v.multiplier >= 1:
+        return qty, f"full size: {qty.normalize():f} oz, as now"
+    times = f"x{v.multiplier.normalize():f} ({v.why})"
+    sized = min(steps(qty * v.multiplier, Decimal(1), step), qty)
+    if sized < minimum:
+        return ZERO, (
+            f"{times}: {(qty * v.multiplier).normalize():f} oz is under the smallest trade "
+            f"({minimum.normalize():f} oz): it would not trade"
+        )
+    return sized, f"{times}: {sized.normalize():f} oz instead of {qty.normalize():f}"
+
+
+def governor_next(v: v3_governor.Verdict) -> str:
+    """The governor's word on the robot's next entry, for the owner's reports (S141)."""
+    if v.halted is not None:
+        return f"it would open nothing: {v.halted}"
+    if v.multiplier >= 1:
+        return "its next trade at full size"
+    return f"its next trade x{v.multiplier.normalize():f} ({v.why})"
+
+
+def instead_of_stopping(v: v3_governor.Verdict) -> str:
+    """The governor's shadow beside a stop for the day after losing trades in a row (S141): the
+    stop it replaces on a demo (the owner's decision of 2026-12-06)."""
+    if v.halted is not None:
+        return f"{SHADOW_GOVERNOR}: it would open nothing either: {v.halted}"
+    at = "full size" if v.multiplier >= 1 else f"x{v.multiplier.normalize():f} ({v.why})"
+    return f"{SHADOW_GOVERNOR}: instead of stopping for the day it would trade on at {at}"
+
+
+def governor_beside_stop(m: mandates.Mandate, c: Controls, r: Results) -> str | None:
+    """The governor's shadow to record beside today's stop (S141), or None: not in SHADOW for
+    this robot, its governor unknown, or the stop is the daily loss limit (which stays)."""
+    if flags.governor(m.strategy_key) is not flags.Mode.SHADOW or r.governor is None:
+        return None
+    return instead_of_stopping(r.governor) if losses_stop(m, c, r) else None
+
+
+def governor_beside_entry(
+    m: mandates.Mandate, r: Results | None, qty: Decimal, step: Decimal, minimum: Decimal
+) -> tuple[str | None, dict[str, Any] | None]:
+    """The governor's shadow to record beside an entry of ``qty`` (S141): its line among the
+    decision's reasons and its record in the trade's details, or (None, None) when not in
+    SHADOW for this robot or its governor is unknown. The entry itself is unchanged."""
+    if flags.governor(m.strategy_key) is not flags.Mode.SHADOW or r is None:
+        return None, None
+    v = r.governor
+    if v is None:
+        return None, None
+    sized, words = governed(qty, v, step, minimum)
+    return f"{SHADOW_GOVERNOR}: {words}", {
+        "mode": flags.Mode.SHADOW.value,
+        "multiplier": f"{v.multiplier.normalize():f}",
+        "halted": v.halted,
+        "why": v.why,
+        "quantity": f"{sized.normalize():f}",
+    }
+
+
+def losses_stop(m: mandates.Mandate, c: Controls, r: Results) -> bool:
+    """Whether today's stop is the losing trades in a row (``day_stop``), the stop the governor
+    replaces on a demo, and not the daily loss limit, which stays."""
+    return r.today > -m.daily_loss_limit and r.losses_today >= c.pause_after_losses
 
 
 def judge(

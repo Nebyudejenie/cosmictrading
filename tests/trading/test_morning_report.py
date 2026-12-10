@@ -112,6 +112,11 @@ async def test_the_morning_report_opens_with_each_robot_its_trades_in_r_and_what
             f"   • {exit_at:%H:%M} BUY {r:+.2f} R ({net:+,.2f} USD)",
         ]
         assert f"  Record since START: 1 trade(s) · won 0 · lost 1 · net {net:+,.2f} USD" in text
+        # S141: the governor in SHADOW, after its record (one loss, a small fall: full size)
+        record = next(i for i, x in enumerate(lines) if x.startswith("  Record since START"))
+        assert lines[record + 1] == (
+            "  Governor v3 (SHADOW, not acting yet): its next trade at full size"
+        )
         assert "  Entries: 1 tried, 1 filled" in lines
         assert not any(x.startswith("  BLOCKED") for x in lines)  # both terminals report
         assert not any(x.startswith("  Open:") for x in lines)

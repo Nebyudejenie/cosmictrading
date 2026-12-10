@@ -617,6 +617,10 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
             return await record()
         stopped_today = controls.day_stop(m, ctl, res) if learn else None
         if stopped_today is not None:
+            # S141: what v3's governor would do instead, before the stop (the headline, last)
+            beside = controls.governor_beside_stop(m, ctl, res)
+            if beside is not None:
+                reasons.append(beside)
             reasons.append(stopped_today)
             return await record()
     if m1_rule:
@@ -932,6 +936,14 @@ async def _decide_m1(
     candidate = _m1_entry(
         account, price, found, qty, eco, pred, model, practice=practice, learning=learn, home=home
     )
+    # S141: what Directive v3 §4's governor would make of it, in SHADOW (the trade is unchanged)
+    gov_line, gov_record = controls.governor_beside_entry(
+        m,
+        res,
+        qty,
+        inst.lot_size or Decimal(1),
+        inst.min_qty or inst.lot_size or Decimal(1),
+    )
     extra = {
         "rule": mandates.GOLD_M1,
         "model": model.version,
@@ -950,6 +962,8 @@ async def _decide_m1(
         "balance_base": str(base) if of_balance(m) else None,
         # S137: the robot's own size (Directive v3 §3), enforced or in shadow
         "adaptive_risk": _chosen(sizing_mode, chosen),
+        # S141: the governor (Directive v3 §4) in shadow
+        "governor": gov_record,
         # S87: the order leaves within a second of this prediction, or not at all
         "decided_at": now.isoformat(),
         "send_within_ms": int(SEND_WITHIN.total_seconds() * 1000),
@@ -974,6 +988,8 @@ async def _decide_m1(
             f"SIZE — {m.risk_pct.normalize():f} % of its balance {base:,.2f} is {budget:,.2f} at "
             f"most at the stop: {qty.normalize():f} {_ounces(qty)}"
         )
+    if gov_line is not None:  # before the decision's own line, which stays last
+        reasons.append(gov_line)
     reasons.append(
         f"{'LEARNING ' if learn else 'PRACTICE ' if practice else ''}"
         f"{'SELL (short)' if short else 'BUY'} "

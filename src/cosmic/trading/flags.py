@@ -29,3 +29,18 @@ ADAPTIVE_RISK: Final[dict[str, Mode]] = {
 
 def adaptive_risk(strategy_key: str) -> Mode:
     return ADAPTIVE_RISK.get(strategy_key, Mode.OFF)
+
+
+# capital.governor (v3 §4), by mandate rule. The owner's decision of 2026-12-06: on the robots'
+# demos the governor's size ladder replaces "stop for the day after 3 losses in a row". S141:
+# SHADOW on both demos first: what it would do is recorded beside each entry decision and each
+# 3-loss stop, and the 3-loss stop still acts; ENFORCE (S142) only after the shadow's records
+# are read, by its own reviewed release.
+GOVERNOR: Final[dict[str, Mode]] = {
+    "gold_m1": Mode.SHADOW,
+    "gold_trend_buy": Mode.SHADOW,
+}
+
+
+def governor(strategy_key: str) -> Mode:
+    return GOVERNOR.get(strategy_key, Mode.OFF)
