@@ -618,7 +618,7 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         stopped_today = controls.day_stop(m, ctl, res) if learn else None
         if stopped_today is not None:
             # S141: what v3's governor would do instead, before the stop (the headline, last)
-            beside = controls.governor_beside_stop(m, ctl, res)
+            beside = controls.governor_beside_stop(m, ctl, res, *controls.limits_of(inst))
             if beside is not None:
                 reasons.append(beside)
             reasons.append(stopped_today)
@@ -937,13 +937,7 @@ async def _decide_m1(
         account, price, found, qty, eco, pred, model, practice=practice, learning=learn, home=home
     )
     # S141: what Directive v3 §4's governor would make of it, in SHADOW (the trade is unchanged)
-    gov_line, gov_record = controls.governor_beside_entry(
-        m,
-        res,
-        qty,
-        inst.lot_size or Decimal(1),
-        inst.min_qty or inst.lot_size or Decimal(1),
-    )
+    gov_line, gov_record = controls.governor_beside_entry(m, res, qty, *controls.limits_of(inst))
     extra = {
         "rule": mandates.GOLD_M1,
         "model": model.version,

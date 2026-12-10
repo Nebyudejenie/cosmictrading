@@ -465,12 +465,15 @@ async def start(
     return granted
 
 
-def ounce_step(report: dict[str, Any], symbol: str = hfm_candles.SYMBOL) -> Decimal | None:
+def ounce_step(
+    report: dict[str, Any], symbol: str = hfm_candles.SYMBOL, term: str = "volume_step"
+) -> Decimal | None:
     """The account's smallest step in ounces, from its own terminal's report: the volume step
-    times the contract size. None when the report does not say."""
+    times the contract size (``volume_min``: its smallest trade, S141). None when the report
+    does not say."""
     spec = (report.get("symbols") or {}).get(symbol) or {}
     try:
-        step = Decimal(str(spec["volume_step"])) * Decimal(str(spec["contract_size"]))
+        step = Decimal(str(spec[term])) * Decimal(str(spec["contract_size"]))
     except (KeyError, ArithmeticError, ValueError):
         return None
     return step if step > 0 else None
@@ -651,7 +654,7 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         stopped_today = controls.day_stop(m, ctl, res)
         if stopped_today is not None:
             # S141: what v3's governor would do instead, before the stop (the headline, last)
-            beside = controls.governor_beside_stop(m, ctl, res)
+            beside = controls.governor_beside_stop(m, ctl, res, *controls.limits_of(inst))
             if beside is not None:
                 reasons.append(beside)
             reasons.append(stopped_today)
@@ -679,7 +682,8 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         reasons.append(f"WAIT — {found}")
         return await record()
     distance = found.distance
-    step = ounce_step(await hfm_selftest._report(conn, account.id), home.symbol)
+    report = await hfm_selftest._report(conn, account.id)
+    step = ounce_step(report, home.symbol)
     if step is None:
         reasons.append("WAIT — terminal 2 has not reported its gold's volume step yet")
         return await record()
@@ -791,7 +795,8 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         account, price.bid, price.ask, found, qty, risk, reading, side, weighed, home=home
     )
     # S141: what Directive v3 §4's governor would make of it, in SHADOW (the trade is unchanged)
-    gov_line, gov_record = controls.governor_beside_entry(m, res, qty, step, step)
+    smallest = ounce_step(report, home.symbol, "volume_min") or controls.limits_of(inst)[1]
+    gov_line, gov_record = controls.governor_beside_entry(m, res, qty, step, smallest)
     extra = {
         "rule": RULE,
         "model": trend_buy.VERSION if side == trend_buy.BUY else trend_buy.SELL_VERSION,

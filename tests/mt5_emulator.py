@@ -684,11 +684,13 @@ class MT5Emulator:
 
     def by_hand(self, side: str, lots: str, *, position: int = 0, sl: str = "") -> int:
         """A trade the owner makes in the MT5 app: no magic number. Returns the position."""
+        bid, ask = self.book["XAUUSD"]
         request: dict[str, Any] = {
             "action": TRADE_ACTION_DEAL,
             "symbol": "XAUUSD",
             "volume": float(lots),
             "type": ORDER_TYPE_BUY if side == "BUY" else ORDER_TYPE_SELL,
+            "price": _f(ask if side == "BUY" else bid),  # the price the app shows
             "magic": 0,
             "comment": "",
         }

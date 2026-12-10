@@ -56,6 +56,7 @@ from cosmic.db.schema_gold import gold_hfm_decisions
 from cosmic.db.schema_trading import bridge_state
 from cosmic.gold import cent_book, controls, hfm_demo, learning, robot_setup, sim
 from cosmic.gold.home import of as home_of
+from cosmic.market import data as md
 from cosmic.notify.telegram.robots import CHECKS, ounces, plain_reason, usd
 from cosmic.ops.incidents import is_open
 from cosmic.trading import flags, mandates
@@ -567,9 +568,9 @@ async def robot(
         and res.governor is not None
         and flags.governor(spec.rule) is flags.Mode.SHADOW
     ):
-        lines.append(
-            f"  Governor v3 (SHADOW, not acting yet): {controls.governor_next(res.governor)}"
-        )
+        limits = controls.limits_of(await md.instrument_by_key(conn, home.gold))
+        word = controls.governor_next(res.governor, res.last_size, *limits)
+        lines.append(f"  Governor v3 (SHADOW, not acting yet): {word}")
     lines += open_lines
     tried, filled, why = await entries(conn, account.id, since)
     if tried:
