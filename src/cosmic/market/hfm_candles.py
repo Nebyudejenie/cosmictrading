@@ -460,36 +460,41 @@ async def broker_read(conn: AsyncConnection, now: datetime, tf: str = "1m") -> B
     return BrokerRead(row[0], row[1], row[2])
 
 
+def _candles_query(tf: str, complete_only: bool) -> Any:
+    inst = select(instruments.c.id).where(instruments.c.canonical_key == FEED.instrument)
+    src = select(sources.c.id).where(sources.c.key == FEED.source)
+    q = select(
+        bars.c.open_time,
+        bars.c.open,
+        bars.c.high,
+        bars.c.low,
+        bars.c.close,
+        bars.c.volume,
+        bars.c.is_complete,
+    ).where(
+        bars.c.instrument_id == inst.scalar_subquery(),
+        bars.c.source_id == src.scalar_subquery(),
+        bars.c.timeframe == tf,
+    )
+    return q.where(bars.c.is_complete) if complete_only else q
+
+
+def _candle(r: Any) -> Candle:
+    return Candle(r.open_time, r.open, r.high, r.low, r.close, r.volume, r.is_complete)
+
+
 async def candles(
     conn: AsyncConnection, tf: str, limit: int, *, complete_only: bool = True
 ) -> list[Candle]:
     """The latest ``limit`` candles of ``tf``, oldest first. One statement (S87: it is read on
     the way from a prediction to its order): the instrument and the source are looked up in
     it."""
-    inst = select(instruments.c.id).where(instruments.c.canonical_key == FEED.instrument)
-    src = select(sources.c.id).where(sources.c.key == FEED.source)
-    q = (
-        select(
-            bars.c.open_time,
-            bars.c.open,
-            bars.c.high,
-            bars.c.low,
-            bars.c.close,
-            bars.c.volume,
-            bars.c.is_complete,
-        )
-        .where(
-            bars.c.instrument_id == inst.scalar_subquery(),
-            bars.c.source_id == src.scalar_subquery(),
-            bars.c.timeframe == tf,
-        )
-        .order_by(bars.c.open_time.desc())
-        .limit(limit)
-    )
-    if complete_only:
-        q = q.where(bars.c.is_complete)
-    rows = list(await conn.execute(q))
-    return [
-        Candle(r.open_time, r.open, r.high, r.low, r.close, r.volume, r.is_complete)
-        for r in reversed(rows)
-    ]
+    q = _candles_query(tf, complete_only).order_by(bars.c.open_time.desc()).limit(limit)
+    return [_candle(r) for r in reversed(list(await conn.execute(q)))]
+
+
+async def candles_from(conn: AsyncConnection, tf: str, since: datetime) -> list[Candle]:
+    """Every complete candle of ``tf`` that opened at ``since`` or later, oldest first (S140a:
+    the forward test's catch-up reads all it needs, however many came since)."""
+    q = _candles_query(tf, True).where(bars.c.open_time >= since).order_by(bars.c.open_time)
+    return [_candle(r) for r in await conn.execute(q)]

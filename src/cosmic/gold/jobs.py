@@ -31,6 +31,7 @@ from cosmic.trading.brokers.mt5_bridge import (
     HfmBridgeAdapter,
     bridge_version,
     market_bridge,
+    market_bridges,
     symbols_of,
 )
 from cosmic.worker.context import WorkerContext
@@ -176,6 +177,36 @@ async def market_adapter(ctx: WorkerContext) -> HfmBridgeAdapter:
     async with ctx.db.connect() as conn:
         name = await market_bridge(conn, ctx.clock.now())
     return HfmBridgeAdapter(ctx.db, ctx.clock, symbols_of(BRIDGES[name]), bridge=name)
+
+
+async def history_adapter(ctx: WorkerContext) -> tuple[HfmBridgeAdapter | None, list[str]]:
+    """The adapter to read the broker's own candles from (S140a, Qodo's review of PR #7): the
+    first of the market data's bridges, in their order, whose terminal reports now, is linked
+    to its broker and keeps the broker's clock; with why each before it was passed over. One
+    terminal off its broker never holds back the history both robots read. Only candles are
+    read through it: no robot's order is ever routed by it."""
+    passed: list[str] = []
+    for name in market_bridges():
+        adapter = HfmBridgeAdapter(ctx.db, ctx.clock, symbols_of(BRIDGES[name]), bridge=name)
+        try:
+            snap = await adapter.report()
+        except BrokerUnavailableError as exc:
+            passed.append(f"{name}: {str(exc)[:120]}")
+            continue
+        if not (snap.get("terminal") or {}).get("connected"):
+            # MT5 off its broker: its history may stop where the link did, and the minutes
+            # missing from it would read as a closed market (``predictions.confirms``)
+            passed.append(f"{name}: MT5 has lost its link to the broker")
+            continue
+        offset = snap.get("server_utc_offset_ms")
+        expected = hfm_candles.server_offset_ms(ctx.clock.now())
+        if offset is None or abs(int(offset) - expected) > 60_000:
+            # not the broker's clock (HFM: New York + 7 hours; Exness: UTC): MT5's times would
+            # be placed wrongly
+            passed.append(f"{name}: its clock is {offset} ms from UTC, not {expected}")
+            continue
+        return adapter, passed
+    return None, passed
 
 
 async def tell_learning(ctx: WorkerContext, now: datetime) -> int:
@@ -335,25 +366,15 @@ def register(registry: Registry, ctx: WorkerContext) -> None:
         if not behind and last is not None and now - last < HISTORY_EVERY:
             return
         ctx.services[HISTORY_AT] = now
-        adapter = await market_adapter(ctx)
         stored: dict[str, int] = {}
+        adapter, passed = await history_adapter(ctx)
+        if adapter is None:
+            # none fit to read from: store nothing, and ask again at the next run (10 minutes),
+            # not in an hour (S140a, Qodo's reviews of PR #6 and #7)
+            ctx.services[HISTORY_AT] = last
+            log.warning("hfm_history_unavailable", passed=passed)
+            return
         try:
-            snap = await adapter.report()
-            if not (snap.get("terminal") or {}).get("connected"):
-                # MT5 off its broker: its history may stop where the link did, and the minutes
-                # missing from it would read as a closed market (``predictions._window``): store
-                # nothing, and ask again at the next run, not in an hour (S140a, Qodo's fourth
-                # review of PR #6)
-                ctx.services[HISTORY_AT] = last
-                log.warning("hfm_history_offline")
-                return
-            offset = snap.get("server_utc_offset_ms")
-            expected = hfm_candles.server_offset_ms(ctx.clock.now())
-            if offset is None or abs(int(offset) - expected) > 60_000:
-                # Not the broker's clock (HFM: New York + 7 hours; Exness: UTC): MT5's times
-                # would be placed wrongly; store nothing.
-                log.warning("hfm_history_clock", reported=offset, expected=expected)
-                return
             for tf, count in HISTORY:
                 asked = ctx.clock.now()  # a candle still forming then is not complete
                 rows = await adapter.rates(

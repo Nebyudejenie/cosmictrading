@@ -1,7 +1,7 @@
 """S140a, Qodo's fourth review of PR #6: the forward test's outcomes are scored by a job of their
 own, off the candle closes, so a long pass never delays a robot's step; and the broker's history
 is never stored from a terminal that has lost its broker (its missing minutes would read as a
-closed market)."""
+closed market), and is read from the first terminal linked to its broker."""
 
 from __future__ import annotations
 
@@ -17,6 +17,8 @@ from cosmic.core.clock import FrozenClock
 from cosmic.gold import daily, predictions, sim, trend_sim
 from cosmic.gold import jobs as gold_jobs
 from cosmic.market import hfm_candles
+from cosmic.trading.brokers.base import BrokerUnavailableError
+from cosmic.trading.brokers.mt5_bridge import BRIDGE_EXNESS_1, BRIDGE_EXNESS_2
 from cosmic.worker.context import WorkerContext
 from cosmic.worker.main import OFF_THE_CLOSE_S, bucket_of
 from cosmic.worker.queue import PRIORITY_BACKGROUND
@@ -107,11 +109,15 @@ class _Db:
 
 
 class _Terminal:
-    def __init__(self, connected: bool) -> None:
-        self.connected = connected
+    """A market data bridge's terminal, as the history job sees it."""
+
+    def __init__(self, connected: bool, reports: bool = True) -> None:
+        self.connected, self.reports = connected, reports
         self.asked: list[str] = []
 
     async def report(self) -> dict[str, Any]:
+        if not self.reports:
+            raise BrokerUnavailableError("the bridge has not reported for 2 minutes")
         # the broker's own clock, as the job expects it (HFM's or Exness's)
         offset = hfm_candles.server_offset_ms(datetime(2026, 12, 9, 14, 0, 1, tzinfo=UTC))
         return {"terminal": {"connected": self.connected}, "server_utc_offset_ms": offset}
@@ -121,35 +127,48 @@ class _Terminal:
         return []
 
 
-async def test_the_brokers_history_is_never_stored_from_a_terminal_off_its_broker(
+async def test_the_brokers_history_is_read_from_a_terminal_linked_to_its_broker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Never from a terminal off its broker (Qodo's fourth review of PR #6), and one such
+    terminal never holds back the history both robots read while the other is linked (Qodo's
+    review of PR #7)."""
+
     async def none(*_: Any, **__: Any) -> None:
         return None
 
     async def stored(*_: Any, **__: Any) -> int:
         return 0
 
+    terminals: dict[str, _Terminal] = {}
+
+    def adapter(_db: Any, _clock: Any, _symbols: Any, *, bridge: str) -> _Terminal:
+        return terminals[bridge]
+
     monkeypatch.setattr(hfm_candles, "newest_complete", none)  # behind: the job reads now
     monkeypatch.setattr(hfm_candles, "store_rates", stored)
-    off = _Terminal(connected=False)
-
-    async def adapter_off(_ctx: Any) -> _Terminal:
-        return off
-
-    ctx = _ctx(_Db(writable=False))
+    monkeypatch.setattr(gold_jobs, "market_bridges", lambda: (BRIDGE_EXNESS_1, BRIDGE_EXNESS_2))
+    monkeypatch.setattr(gold_jobs, "HfmBridgeAdapter", adapter)
     registry = Registry()
-    gold_jobs.register(registry, ctx)
-    monkeypatch.setattr(gold_jobs, "market_adapter", adapter_off)
-    await registry.handlers["gold.candle_history"](ctx, {})
-    assert off.asked == []  # nothing asked, nothing stored
-    assert ctx.services.get(gold_jobs.HISTORY_AT) is None  # asked again at its next run
-    # linked again: read and stored
-    on = _Terminal(connected=True)
-
-    async def adapter_on(_ctx: Any) -> _Terminal:
-        return on
-
-    monkeypatch.setattr(gold_jobs, "market_adapter", adapter_on)
-    await registry.handlers["gold.candle_history"](_ctx(_Db(writable=True)), {})
-    assert len(on.asked) == len(gold_jobs.HISTORY)
+    gold_jobs.register(registry, _ctx())
+    run = registry.handlers["gold.candle_history"]
+    # both off their broker: nothing asked, nothing stored, asked again at the next run
+    terminals.update({BRIDGE_EXNESS_1: _Terminal(False), BRIDGE_EXNESS_2: _Terminal(False)})
+    ctx = _ctx(_Db(writable=False))
+    await run(ctx, {})
+    assert [t.asked for t in terminals.values()] == [[], []]
+    assert ctx.services.get(gold_jobs.HISTORY_AT) is None
+    # the first off its broker, the second linked: read from the second only
+    terminals.update({BRIDGE_EXNESS_1: _Terminal(False), BRIDGE_EXNESS_2: _Terminal(True)})
+    await run(_ctx(_Db(writable=True)), {})
+    assert terminals[BRIDGE_EXNESS_1].asked == []
+    assert len(terminals[BRIDGE_EXNESS_2].asked) == len(gold_jobs.HISTORY)
+    # the first silent: the same
+    terminals.update({BRIDGE_EXNESS_1: _Terminal(True, False), BRIDGE_EXNESS_2: _Terminal(True)})
+    await run(_ctx(_Db(writable=True)), {})
+    assert len(terminals[BRIDGE_EXNESS_2].asked) == len(gold_jobs.HISTORY)
+    # the first linked: read from it, the second never asked
+    terminals.update({BRIDGE_EXNESS_1: _Terminal(True), BRIDGE_EXNESS_2: _Terminal(True)})
+    await run(_ctx(_Db(writable=True)), {})
+    assert len(terminals[BRIDGE_EXNESS_1].asked) == len(gold_jobs.HISTORY)
+    assert terminals[BRIDGE_EXNESS_2].asked == []

@@ -861,10 +861,11 @@ def test_the_brokers_history_confirms_four_hours_only_when_it_reaches_their_end(
     assert not predictions.confirms(read(later, bar + timedelta(minutes=1), later), bar)  # after
     # its newest candle 90 minutes before their end, the market open: no confirmation
     assert not predictions.confirms(read(later, bar, ended - timedelta(minutes=90)), bar)
-    # within the minutes a quiet market may lack: confirmed
-    allowed = predictions.GAP_ALLOWED
-    assert predictions.confirms(read(later, bar, ended - timedelta(minutes=allowed + 1)), bar)
-    assert not predictions.confirms(read(later, bar, ended - timedelta(minutes=allowed + 2)), bar)
+    # its newest candle their last minute: confirmed; one open minute short: not (Qodo's review
+    # of PR #7: the five minutes a quiet market may lack inside them are no proof at their end)
+    assert predictions.confirms(read(later, bar, ended - timedelta(minutes=1)), bar)
+    assert not predictions.confirms(read(later, bar, ended - timedelta(minutes=2)), bar)
+    assert not predictions.confirms(read(later, bar, ended - timedelta(minutes=6)), bar)
     # the market closed from its newest candle on (Friday 17:00 New York): confirmed
     friday = datetime(2026, 12, 11, 19, 30, tzinfo=UTC)  # 14:30 in New York (winter)
     close = datetime(2026, 12, 11, 21, 59, tzinfo=UTC)  # the week's last candle
@@ -978,7 +979,7 @@ async def test_predictions_a_gap_holds_back_never_keep_newer_ones_from_being_sco
         await predictions.score(conn, now)
     got = await _outcomes(db)
     for k in held:
-        if k + predictions.HORIZON + 1 > 720:  # its four hours end after the read (now, 720)
+        if k + predictions.HORIZON > 718:  # its four hours end after the read's newest candle
             assert (ids[k], "BUY") not in got, k  # the feed's gap still holds it back
             continue
         reached = k + predictions.HORIZON >= 700  # the hit at 700 lies within its four hours
@@ -1022,6 +1023,60 @@ async def test_a_read_that_stops_inside_the_four_hours_never_closes_their_gap(
     assert await _outcomes(db) == {(ids[0], "BUY"): ("TP", 200), (ids[0], "SELL"): ("SL", 200)}
 
 
+async def test_a_read_five_minutes_short_of_the_four_hours_end_never_says_neither(
+    db: Database,
+) -> None:
+    """Qodo's review of PR #7: the feed stops at minute 235, and a read after the four hours
+    ended stops there too; the target reached at 238 is in neither. Nothing is recorded until a
+    read that reaches their end, which records the hit."""
+    start = datetime(2026, 10, 14, 2, 0, tzinfo=UTC)  # a Wednesday: gold trades all along
+    now = start + timedelta(minutes=250)
+    async with db.transaction() as conn:
+        await _live_feed(conn, start, list(range(0, 236)), set(), now)
+        ids = await _predicted(conn, start, [0])
+        await hfm_candles.store_rates(
+            conn, "1m", _broker_rows(start, list(range(0, 236)), set()), now
+        )
+        assert await predictions.score(conn, now) == 0
+    assert await _outcomes(db) == {}
+    now += timedelta(minutes=10)
+    async with db.transaction() as conn:
+        await hfm_candles.store_rates(
+            conn, "1m", _broker_rows(start, list(range(0, 259)), {238}), now
+        )
+        assert await predictions.score(conn, now) == 2
+    assert await _outcomes(db) == {(ids[0], "BUY"): ("TP", 238), (ids[0], "SELL"): ("SL", 238)}
+
+
+async def test_a_catch_up_reads_every_candle_its_predictions_need(db: Database) -> None:
+    """Qodo's review of PR #7: after a long outage of the scoring, a prediction 31 hours old has
+    more than 1,600 newer candles; the newest 1,600 read before left it out, though its target's
+    hit is stored."""
+    start = datetime(2026, 10, 14, 2, 0, tzinfo=UTC)  # a Wednesday
+    now = start + timedelta(minutes=1900)
+    async with db.transaction() as conn:
+        await _live_feed(conn, start, list(range(0, 1900)), {100}, now)
+        ids = await _predicted(conn, start, [0])
+    assert await predictions.score_now(db, now) == 2
+    assert await _outcomes(db) == {(ids[0], "BUY"): ("TP", 100), (ids[0], "SELL"): ("SL", 100)}
+
+
+async def test_a_candle_filled_in_later_is_scored_at_the_next_pass(db: Database) -> None:
+    """Qodo's review of PR #7: the daily backfill fills a gap with older candles; neither the
+    newest candle nor the broker's read changes, and the next pass still judges on them (every
+    pass scores: no key of those two can say nothing changed)."""
+    start = datetime(2026, 10, 14, 2, 0, tzinfo=UTC)  # a Wednesday
+    now = start + timedelta(minutes=300)
+    async with db.transaction() as conn:
+        await _live_feed(conn, start, [*range(0, 61), *range(120, 300)], set(), now)
+        ids = await _predicted(conn, start, [0])
+    assert await predictions.score_now(db, now) == 0  # the gap holds it back
+    async with db.transaction() as conn:  # the gap filled in, its target reached at 90
+        await _live_feed(conn, start, list(range(61, 120)), {90}, now)
+    assert await predictions.score_now(db, now) == 2
+    assert await _outcomes(db) == {(ids[0], "BUY"): ("TP", 90), (ids[0], "SELL"): ("SL", 90)}
+
+
 async def test_a_read_during_a_closure_scores_its_four_hours_without_a_new_candle(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1043,7 +1098,7 @@ async def test_a_read_during_a_closure_scores_its_four_hours_without_a_new_candl
         mp.setattr(predictions, "score", never)
         await predictions.tick(db, now)
     assert await predictions.score_now(db, now) == 0  # the feed cannot tell yet
-    assert await predictions.score_now(db, now) is None  # nothing new: not read again
+    assert await predictions.score_now(db, now) == 0
     now += timedelta(minutes=30)
     async with db.transaction() as conn:  # the hourly read: the same candles, the newest too
         await hfm_candles.store_rates(conn, "1m", _broker_rows(start, feed, set()), now)
@@ -1052,7 +1107,7 @@ async def test_a_read_during_a_closure_scores_its_four_hours_without_a_new_candl
         (ids[0], "BUY"): ("NONE", predictions.HORIZON),
         (ids[0], "SELL"): ("NONE", predictions.HORIZON),
     }
-    assert await predictions.score_now(db, now) is None
+    assert await predictions.score_now(db, now) == 0  # once
 
 
 async def test_predictions_are_stored_once_a_candle_and_scored_without_a_trade(
@@ -1129,13 +1184,9 @@ async def test_outcomes_are_scored_though_the_robot_made_each_candle_s_predictio
         now = h.env.clock.now()
         async with db.transaction() as conn:  # the robot again, at the newest candle
             await predictions.ensure(conn, now)
-            # a prediction older than the candles read is never judged on later ones
-            with monkeypatch.context() as mp:
-                mp.setattr(predictions, "SCORE_CANDLES", 1)
-                assert await predictions.score(conn, now) == 0
         await predictions.tick(db, now)
         assert await predictions.score_now(db, now) == 2
-        assert await predictions.score_now(db, now) is None  # nothing new since: not read again
+        assert await predictions.score_now(db, now) == 0  # once
         async with db.connect() as conn:
             got = [
                 (o.side, o.outcome, o.minutes)

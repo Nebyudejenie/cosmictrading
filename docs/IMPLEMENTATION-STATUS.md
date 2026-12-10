@@ -3870,3 +3870,14 @@ Qodo's fourth review of 9e3352d: 5 findings (4 Medium, 1 Low; no High). S140 was
     - `test_a_read_during_a_closure_scores_its_four_hours_without_a_new_candle`: a Friday prediction scored by the weekend's read, with the same newest candle;
     - the robots' step never scores.
   - In `tests/trading/test_morning_report.py`: an unverifiable login with a silent terminal, and then with one off its broker (both said, no figures).
+- **Qodo's review of PR #7 (4 findings, all Medium; no High), all fixed:**
+  - **A read must reach the very end of the four hours.** `predictions.confirms` leaves no open-market minute unseen after the read's newest candle; only a closed market (a weekend, the daily break) may follow it. The 5 minutes a quiet market may lack inside the four hours are no proof at their end: a level reached there would have been lost to a "neither" that nothing could correct.
+  - **One terminal off its broker never holds back the history.** `gold.candle_history` reads from the first market data bridge, in order, that reports now, is linked to its broker and keeps the broker's clock (`jobs.history_adapter`). It is read-only: no robot's order is routed by it.
+  - **A catch-up reads every candle it needs.** `predictions.score` reads every complete candle from the oldest pending prediction's on (`hfm_candles.candles_from`), not the newest 1,600, so a prediction days old is judged on its own stored candles.
+  - **Every pass scores.** The skip cache is gone: an older candle filled in later (the daily backfill) changes neither the newest candle nor the read, so no key of the two could say that nothing changed. A pass with nothing pending reads one statement.
+  - **Tests:** in `tests/trading/test_gold_m1.py`:
+    - `test_a_read_five_minutes_short_of_the_four_hours_end_never_says_neither`: a read ends at minute 235, and nothing is recorded; a full read then records the hit at 238;
+    - `test_a_catch_up_reads_every_candle_its_predictions_need`: 1,900 candles, with the hit at 100;
+    - `test_a_candle_filled_in_later_is_scored_at_the_next_pass`.
+    
+    In `tests/unit/test_forward_test_jobs.py`: the first terminal off its broker or silent, so the second is read; the first linked, so it alone is read; both off, so nothing is read and it asks again in 10 minutes.
