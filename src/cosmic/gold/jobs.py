@@ -54,7 +54,8 @@ HISTORY = (("1d", 1000), ("1h", 2000), ("15m", 1000), ("5m", 1000), ("1m", 1500)
 # version 6), back to DEEP_FROM; read-only, in the background, one page per timeframe a run.
 DEEP_FROM = datetime(2022, 11, 1, tzinfo=UTC)
 DEEP_PAGE = 2000
-HISTORY_AT = "gold.hfm_history.at"  # when the history was last asked (this worker's run)
+HISTORY_AT = "gold.hfm_history.at"  # when all of it was last asked for (this worker's run)
+HISTORY_LEFT = "gold.hfm_history.left"  # the timeframes still to read, in the order to ask
 HISTORY_EVERY = timedelta(minutes=55)
 HISTORY_BEHIND = timedelta(minutes=30)
 DEEP = ("1d", "1h", "15m", "5m", "1m")
@@ -362,48 +363,63 @@ def register(registry: Registry, ctx: WorkerContext) -> None:
         (S125: Exness's, from the bridge that feeds them now). Every 10 minutes while the newest
         stored 15-minute candle is over half an hour old (a robot's history right after the
         move to Exness), else once an hour: a page of candles holds the terminal's one MT5
-        thread a second or so, which an order also needs."""
+        thread a second or so, which an order also needs.
+
+        A timeframe left unread is asked for again at the next run (10 minutes), by itself and
+        however fresh the others are (S141, Qodo's review of 99a15e4): a failed read never
+        counts as the hour's, and never reads the others again. One that no terminal answered
+        is asked last: while it hangs, it never keeps the others waiting."""
         now = ctx.clock.now()
         async with ctx.db.connect() as conn:
             newest = await hfm_candles.newest_complete(conn, "15m")
         behind = newest is None or now - newest > HISTORY_BEHIND
         last = ctx.services.get(HISTORY_AT)
-        if not behind and last is not None and now - last < HISTORY_EVERY:
+        unread: list[str] = ctx.services.get(HISTORY_LEFT) or []
+        # old 15-minute candles ask for everything, but while they are themselves still to read
+        # their age is no news
+        whole = last is None or now - last >= HISTORY_EVERY or (behind and "15m" not in unread)
+        counts = dict(HISTORY)
+        wanted = [tf for tf in counts if whole and tf not in unread] + unread
+        if not wanted:
             return
-        ctx.services[HISTORY_AT] = now
-        stored: dict[str, int] = {}
+        left = list(wanted)  # each is taken out once stored: the rest is asked for again
+        ctx.services[HISTORY_LEFT] = left
         adapters, passed = await history_adapters(ctx)
-        if not adapters:
-            # none fit to read from: store nothing, and ask again at the next run (10 minutes),
-            # not in an hour (S140a, Qodo's reviews of PR #6 and #7)
-            ctx.services[HISTORY_AT] = last
+        if not adapters:  # none fit to read from: store nothing (S140a)
             log.warning("hfm_history_unavailable", passed=passed)
             return
+        if len(wanted) == len(counts):  # all of it, by the hour or as all was left unread
+            ctx.services[HISTORY_AT] = now
+        stored: dict[str, int] = {}
         missing: dict[str, list[str]] = {}
-        for tf, count in HISTORY:
+        for tf in wanted:
+            if not adapters:  # none answers any more this run
+                break
+            # last in line until it is stored, whatever stops it: no answer, or an error here
+            left.remove(tf)
+            left.append(tf)
             # S140a (Qodo's review of 8c721ae): each timeframe from the first terminal that
             # answers it with candles; one that cannot answer is not asked again this run
             for adapter in list(adapters):
                 asked = ctx.clock.now()  # a candle still forming then is not complete
                 try:
                     rows = await adapter.rates(
-                        hfm_candles.SYMBOL, hfm_candles.MT5_TIMEFRAMES[tf], count
+                        hfm_candles.SYMBOL, hfm_candles.MT5_TIMEFRAMES[tf], counts[tf]
                     )
                 except BrokerUnavailableError as exc:
                     adapters.remove(adapter)
                     missing.setdefault(tf, []).append(f"{adapter.bridge}: {str(exc)[:120]}")
                     continue
-                if not rows:
-                    missing.setdefault(tf, []).append(f"{adapter.bridge}: no candles")
-                    continue
                 async with ctx.db.transaction() as conn:
-                    stored[tf] = await hfm_candles.store_rates(conn, tf, rows, asked)
+                    closed = await hfm_candles.store_rates(conn, tf, rows, asked)
+                if not closed:  # none, or only the one still forming: not this timeframe's history
+                    missing.setdefault(tf, []).append(f"{adapter.bridge}: no closed candle")
+                    continue
+                stored[tf] = closed
+                left.remove(tf)
                 break
-        failed = [tf for tf, _ in HISTORY if tf not in stored]
-        if failed:
-            # what was read is kept; the rest is asked again at the next run, not in an hour
-            ctx.services[HISTORY_AT] = last
-            log.warning("hfm_history_incomplete", failed=failed, why=missing)
+        if left:
+            log.warning("hfm_history_incomplete", left=left, why=missing)
         log.info("hfm_history", stored=stored)
 
     @registry.handler("gold.hfm_deep_history")

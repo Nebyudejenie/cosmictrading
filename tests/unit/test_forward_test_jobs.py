@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -25,11 +25,11 @@ from cosmic.worker.queue import PRIORITY_BACKGROUND
 from cosmic.worker.registry import Registry
 
 DAY = int(datetime(2026, 12, 4, tzinfo=UTC).timestamp())
+NOW = datetime(2026, 12, 9, 14, 0, 1, tzinfo=UTC)
 
 
 def _ctx(db: Any = None) -> WorkerContext:
-    clock = FrozenClock(datetime(2026, 12, 9, 14, 0, 1, tzinfo=UTC))
-    return WorkerContext(settings=None, db=db, clock=clock, worker_id="t")  # type: ignore[arg-type]
+    return WorkerContext(settings=None, db=db, clock=FrozenClock(NOW), worker_id="t")  # type: ignore[arg-type]
 
 
 async def test_the_outcomes_are_scored_apart_from_the_robots_and_off_the_closes(
@@ -108,9 +108,15 @@ class _Db:
         yield object()
 
 
+def _candle(opened: datetime) -> list[Any]:
+    """A candle as MT5 sends it: its opening on the broker's own clock."""
+    return [int(opened.timestamp()) + hfm_candles.server_offset_ms(opened) // 1000, 1, 1, 1, 1, 1]
+
+
 class _Terminal:
     """A market data bridge's terminal, as the history job sees it: it answers every timeframe
-    with a candle, but those in ``fails`` (it does not answer in time) and ``empty`` (none)."""
+    with a closed candle, but those in ``fails`` (it does not answer in time), ``empty`` (none)
+    and ``forming`` (only the candle still forming)."""
 
     def __init__(
         self,
@@ -119,18 +125,20 @@ class _Terminal:
         *,
         fails: tuple[str, ...] = (),
         empty: tuple[str, ...] = (),
+        forming: tuple[str, ...] = (),
         version: int = 17,
     ) -> None:
         self.connected, self.reports, self.version = connected, reports, version
-        self.fails, self.empty = fails, empty
+        self.fails, self.empty, self.forming = fails, empty, forming
         self.bridge = ""
+        self.clock: FrozenClock | None = None
         self.asked: list[str] = []
 
     async def report(self) -> dict[str, Any]:
         if not self.reports:
             raise BrokerUnavailableError("the bridge has not reported for 2 minutes")
         # the broker's own clock, as the job expects it (HFM's or Exness's)
-        offset = hfm_candles.server_offset_ms(datetime(2026, 12, 9, 14, 0, 1, tzinfo=UTC))
+        offset = hfm_candles.server_offset_ms(NOW)
         return {
             "terminal": {"connected": self.connected},
             "server_utc_offset_ms": offset,
@@ -141,43 +149,71 @@ class _Terminal:
         self.asked.append(timeframe)
         if timeframe in self.fails:
             raise BrokerUnavailableError("venue unavailable: the bridge did not answer in time")
-        return [] if timeframe in self.empty else [[1765288800, 1, 1, 1, 1, 1]]
+        if timeframe in self.empty:
+            return []
+        assert self.clock is not None
+        now = self.clock.now()
+        return [_candle(now if timeframe in self.forming else now - timedelta(days=3))]
 
 
 ALL = [hfm_candles.MT5_TIMEFRAMES[tf] for tf, _ in gold_jobs.HISTORY]
-M1, M15 = hfm_candles.MT5_TIMEFRAMES["1m"], hfm_candles.MT5_TIMEFRAMES["15m"]
+M1, M5, M15, D1 = (hfm_candles.MT5_TIMEFRAMES[tf] for tf in ("1m", "5m", "15m", "1d"))
 
 
-def _terminals(
-    monkeypatch: pytest.MonkeyPatch, fresh: FrozenClock | None = None
-) -> dict[str, _Terminal]:
-    """The two Exness demo terminals the history job may read from (filled in by each case),
-    the newest stored 15-minute candle (``fresh``: one closing now; None: the history is
-    behind) and storing faked."""
+class _Market:
+    """The two Exness demo terminals the history job may read from (put in by each case), how
+    long ago the newest stored 15-minute candle opened (None: none stored, so the history is
+    behind) and what the job stored, counted as ``hfm_candles.store_rates`` counts it."""
 
-    async def newest_complete(*_: Any, **__: Any) -> Any:
-        return fresh.now() if fresh is not None else None
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, age: timedelta | None = None) -> None:
+        self.age = age
+        self.ctx = _ctx(_Db(writable=True))
+        clock = self.ctx.clock
+        assert isinstance(clock, FrozenClock)
+        self.clock = clock
+        self.terminals: dict[str, _Terminal] = {}
+        self.stored: list[str] = []
+        self.breaks: str | None = None  # the database fails on this timeframe, once
 
-    async def stored(*_: Any, **__: Any) -> int:
-        return 1
+        async def newest_complete(*_: Any, **__: Any) -> datetime | None:
+            return None if self.age is None else clock.now() - self.age
 
-    terminals: dict[str, _Terminal] = {}
+        async def store_rates(_conn: Any, tf: str, rows: Any, now: datetime) -> int:
+            if tf == self.breaks:
+                self.breaks = None
+                raise RuntimeError("the database is away")
+            opened = [hfm_candles.server_to_utc(int(r[0])) for r in rows]
+            closed = sum(
+                hfm_candles.ends(hfm_candles.open_of(at, tf) if tf == "1d" else at, tf) <= now
+                for at in opened
+            )
+            self.stored += [tf] * closed
+            return closed
 
-    def adapter(_db: Any, _clock: Any, _symbols: Any, *, bridge: str) -> _Terminal:
-        terminals[bridge].bridge = bridge
-        return terminals[bridge]
+        def adapter(_db: Any, _clock: Any, _symbols: Any, *, bridge: str) -> _Terminal:
+            terminal = self.terminals[bridge]
+            terminal.bridge, terminal.clock = bridge, clock
+            return terminal
 
-    monkeypatch.setattr(hfm_candles, "newest_complete", newest_complete)
-    monkeypatch.setattr(hfm_candles, "store_rates", stored)
-    monkeypatch.setattr(gold_jobs, "market_bridges", lambda: (BRIDGE_EXNESS_1, BRIDGE_EXNESS_2))
-    monkeypatch.setattr(gold_jobs, "HfmBridgeAdapter", adapter)
-    return terminals
+        monkeypatch.setattr(hfm_candles, "newest_complete", newest_complete)
+        monkeypatch.setattr(hfm_candles, "store_rates", store_rates)
+        monkeypatch.setattr(gold_jobs, "market_bridges", lambda: (BRIDGE_EXNESS_1, BRIDGE_EXNESS_2))
+        monkeypatch.setattr(gold_jobs, "HfmBridgeAdapter", adapter)
+        registry = Registry()
+        gold_jobs.register(registry, _ctx())
+        self.job = registry.handlers["gold.candle_history"]
 
+    async def run(self, first: _Terminal, second: _Terminal) -> tuple[list[str], list[str]]:
+        """One run of the job with these terminals: the timeframes each was asked for."""
+        self.terminals = {BRIDGE_EXNESS_1: first, BRIDGE_EXNESS_2: second}
+        self.stored = []
+        await self.job(self.ctx, {})
+        return first.asked, second.asked
 
-def _history_job() -> Any:
-    registry = Registry()
-    gold_jobs.register(registry, _ctx())
-    return registry.handlers["gold.candle_history"]
+    @property
+    def left(self) -> list[str]:
+        """The timeframes still to read, in the order the next run asks for them."""
+        return list(self.ctx.services.get(gold_jobs.HISTORY_LEFT) or ())
 
 
 async def test_the_brokers_history_is_read_from_a_terminal_linked_to_its_broker(
@@ -186,34 +222,21 @@ async def test_the_brokers_history_is_read_from_a_terminal_linked_to_its_broker(
     """Never from a terminal off its broker (Qodo's fourth review of PR #6), and one such
     terminal never holds back the history both robots read while the other is linked (Qodo's
     review of PR #7)."""
-    terminals = _terminals(monkeypatch)
-    run = _history_job()
-    # both off their broker: nothing asked, nothing stored, asked again at the next run
-    terminals.update({BRIDGE_EXNESS_1: _Terminal(False), BRIDGE_EXNESS_2: _Terminal(False)})
-    ctx = _ctx(_Db(writable=False))
-    await run(ctx, {})
-    assert [t.asked for t in terminals.values()] == [[], []]
-    assert ctx.services.get(gold_jobs.HISTORY_AT) is None
-    # the first off its broker, the second linked: read from the second only
-    terminals.update({BRIDGE_EXNESS_1: _Terminal(False), BRIDGE_EXNESS_2: _Terminal(True)})
-    await run(_ctx(_Db(writable=True)), {})
-    assert terminals[BRIDGE_EXNESS_1].asked == []
-    assert terminals[BRIDGE_EXNESS_2].asked == ALL
+    m = _Market(monkeypatch)
+    # both off their broker: nothing asked, nothing stored, everything asked at the next run
+    m.ctx.db = _Db(writable=False)  # type: ignore[assignment]
+    assert await m.run(_Terminal(False), _Terminal(False)) == ([], [])
+    assert m.ctx.services.get(gold_jobs.HISTORY_AT) is None and len(m.left) == len(ALL)
+    m.ctx.db = _Db(writable=True)  # type: ignore[assignment]
+    # the first off its broker: the second's is read
+    assert await m.run(_Terminal(False), _Terminal(True)) == ([], ALL)
+    assert m.left == [] and m.stored == [tf for tf, _ in gold_jobs.HISTORY]
     # the first silent: the same
-    terminals.update({BRIDGE_EXNESS_1: _Terminal(True, False), BRIDGE_EXNESS_2: _Terminal(True)})
-    await run(_ctx(_Db(writable=True)), {})
-    assert terminals[BRIDGE_EXNESS_2].asked == ALL
+    assert await m.run(_Terminal(True, False), _Terminal(True)) == ([], ALL)
     # the first sends no candles (an old bridge program): the same
-    terminals.update(
-        {BRIDGE_EXNESS_1: _Terminal(True, version=3), BRIDGE_EXNESS_2: _Terminal(True)}
-    )
-    await run(_ctx(_Db(writable=True)), {})
-    assert (terminals[BRIDGE_EXNESS_1].asked, terminals[BRIDGE_EXNESS_2].asked) == ([], ALL)
+    assert await m.run(_Terminal(True, version=3), _Terminal(True)) == ([], ALL)
     # the first linked: read from it, the second never asked
-    terminals.update({BRIDGE_EXNESS_1: _Terminal(True), BRIDGE_EXNESS_2: _Terminal(True)})
-    await run(_ctx(_Db(writable=True)), {})
-    assert terminals[BRIDGE_EXNESS_1].asked == ALL
-    assert terminals[BRIDGE_EXNESS_2].asked == []
+    assert await m.run(_Terminal(True), _Terminal(True)) == (ALL, [])
 
 
 async def test_a_timeframe_the_first_terminal_cannot_answer_comes_from_the_second(
@@ -221,61 +244,139 @@ async def test_a_timeframe_the_first_terminal_cannot_answer_comes_from_the_secon
 ) -> None:
     """Qodo's review of 8c721ae: both terminals report well and the stored 15-minute candles are
     fresh (an hourly read). The first does not answer the 1-minute candles in time: they come
-    from the second, and the first is not asked again that run; it sends no 15-minute candles
-    the next hour: those come from the second. Every timeframe stored: the next read is in an
-    hour."""
-    ctx = _ctx(_Db(writable=True))
-    clock = ctx.clock
-    assert isinstance(clock, FrozenClock)
-    terminals = _terminals(monkeypatch, fresh=clock)
-    run = _history_job()
-    terminals.update(
-        {BRIDGE_EXNESS_1: _Terminal(True, fails=(M1,)), BRIDGE_EXNESS_2: _Terminal(True)}
-    )
-    await run(ctx, {})
-    assert terminals[BRIDGE_EXNESS_1].asked == ALL  # 1 minute last: it failed there
-    assert terminals[BRIDGE_EXNESS_2].asked == [M1]
-    assert ctx.services[gold_jobs.HISTORY_AT] == ctx.clock.now()
-    clock.advance(seconds=gold_jobs.HISTORY_EVERY.total_seconds())
-    terminals.update(
-        {BRIDGE_EXNESS_1: _Terminal(True, empty=(M15,)), BRIDGE_EXNESS_2: _Terminal(True)}
-    )
-    await run(ctx, {})
-    assert terminals[BRIDGE_EXNESS_1].asked == ALL  # no 15-minute candles: asked on
-    assert terminals[BRIDGE_EXNESS_2].asked == [M15]
-    assert ctx.services[gold_jobs.HISTORY_AT] == ctx.clock.now()
-    clock.advance(minutes=10)
-    terminals.update({BRIDGE_EXNESS_1: _Terminal(True), BRIDGE_EXNESS_2: _Terminal(True)})
-    await run(ctx, {})  # 10 minutes later, the history fresh: not read again before the hour
-    assert [t.asked for t in terminals.values()] == [[], []]
+    from the second. An hour later it sends no 15-minute candles, and an hour after that only
+    the one still forming (Qodo's review of 99a15e4): those come from the second too. Every
+    timeframe stored: the next read is in an hour."""
+    m = _Market(monkeypatch, age=timedelta(minutes=15))
+    everything = [tf for tf, _ in gold_jobs.HISTORY]
+    # 1 minute last: it failed there
+    assert await m.run(_Terminal(True, fails=(M1,)), _Terminal(True)) == (ALL, [M1])
+    assert m.stored == everything and m.left == []
+    for first in (_Terminal(True, empty=(M15,)), _Terminal(True, forming=(M15,))):
+        m.clock.advance(seconds=gold_jobs.HISTORY_EVERY.total_seconds())
+        assert await m.run(first, _Terminal(True)) == (ALL, [M15])  # it is asked on
+        assert m.stored == everything and m.left == []
+        assert m.ctx.services[gold_jobs.HISTORY_AT] == m.clock.now()
+    m.clock.advance(minutes=10)
+    # 10 minutes later, the history fresh: not read again before the hour
+    assert await m.run(_Terminal(True), _Terminal(True)) == ([], [])
 
 
-async def test_a_timeframe_no_terminal_answers_is_asked_again_at_the_next_run(
+async def test_a_timeframe_no_terminal_answers_is_asked_again_by_itself_at_the_next_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Qodo's review of 8c721ae: neither terminal answers the 1-minute candles. What was read is
-    kept, and the next run (10 minutes) asks again, though the 15-minute candles are fresh: a
-    failed read never counts as the hour's."""
-    ctx = _ctx(_Db(writable=True))
-    clock = ctx.clock
-    assert isinstance(clock, FrozenClock)
-    terminals = _terminals(monkeypatch, fresh=clock)
-    run = _history_job()
-    terminals.update(
-        {
-            BRIDGE_EXNESS_1: _Terminal(True, fails=(M1,)),
-            BRIDGE_EXNESS_2: _Terminal(True, empty=(M1,)),
-        }
-    )
-    await run(ctx, {})
-    assert terminals[BRIDGE_EXNESS_1].asked == ALL
-    assert terminals[BRIDGE_EXNESS_2].asked == [M1]
-    assert ctx.services.get(gold_jobs.HISTORY_AT) is None  # not the hour's read
-    clock.advance(minutes=10)
-    terminals.update({BRIDGE_EXNESS_1: _Terminal(True), BRIDGE_EXNESS_2: _Terminal(True)})
-    await run(ctx, {})
-    assert terminals[BRIDGE_EXNESS_1].asked == ALL
-    assert ctx.services[gold_jobs.HISTORY_AT] == ctx.clock.now()
+    """Qodo's reviews of 8c721ae and 99a15e4: neither terminal answers the 1-minute candles.
+    What was read is kept, and the next runs (10 minutes) ask for those alone, though the
+    15-minute candles are fresh: a failed read never counts as the hour's, and never reads the
+    others again on the terminals that carry the robots' orders. The hour's read asks for
+    everything again."""
+    m = _Market(monkeypatch, age=timedelta(minutes=15))
+    asked = await m.run(_Terminal(True, fails=(M1,)), _Terminal(True, empty=(M1,)))
+    assert asked == (ALL, [M1]) and m.left == ["1m"]
+    read = m.clock.now()
+    m.clock.advance(minutes=10)
+    asked = await m.run(_Terminal(True, forming=(M1,)), _Terminal(True, fails=(M1,)))
+    assert asked == ([M1], [M1]) and m.stored == [] and m.left == ["1m"]
+    m.clock.advance(minutes=10)
+    assert await m.run(_Terminal(True), _Terminal(True)) == ([M1], [])
+    assert m.stored == ["1m"] and m.left == []
+    m.clock.advance(minutes=10)
+    assert await m.run(_Terminal(True), _Terminal(True)) == ([], [])
+    assert m.ctx.services[gold_jobs.HISTORY_AT] == read  # the whole history's hour goes on
+    m.clock.advance(minutes=25)
+    assert await m.run(_Terminal(True), _Terminal(True)) == (ALL, [])
+
+
+async def test_a_repaired_history_never_hides_the_timeframe_still_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Qodo's review of 99a15e4: 20 minutes after a whole read, the 15-minute candles are old
+    and the history is read early. It repairs them but not the 1-minute ones: 10 minutes later
+    those are asked for, though the last whole read is recent and the 15-minute candles are
+    fresh again."""
+    m = _Market(monkeypatch, age=timedelta(minutes=15))
+    assert await m.run(_Terminal(True), _Terminal(True)) == (ALL, [])
+    m.clock.advance(minutes=20)
+    m.age = timedelta(minutes=40)
+    asked = await m.run(_Terminal(True, fails=(M1,)), _Terminal(True, fails=(M1,)))
+    assert asked == (ALL, [M1]) and m.left == ["1m"]
+    m.clock.advance(minutes=10)
+    m.age = timedelta(minutes=15)
+    assert await m.run(_Terminal(True), _Terminal(True)) == ([M1], [])
+    assert m.left == []
+
+
+async def test_old_15_minute_candles_still_to_read_do_not_read_the_others_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While the 15-minute candles are themselves still to read, their age is no news: only they
+    are asked for. Once read, old candles ask for everything (a terminal whose own history is
+    behind after a reconnect)."""
+    m = _Market(monkeypatch)  # none stored: the history is behind
+    asked = await m.run(_Terminal(True, fails=(M15,)), _Terminal(True, empty=(M15,)))
+    assert m.left == ["15m"] and asked[0] == ALL[: ALL.index(M15) + 1]
+    m.clock.advance(minutes=10)
+    assert await m.run(_Terminal(True), _Terminal(True)) == ([M15], [])
+    m.clock.advance(minutes=10)
+    assert await m.run(_Terminal(True), _Terminal(True)) == (ALL, [])
+
+
+async def test_a_run_the_database_stops_leaves_the_rest_to_the_next_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each timeframe is taken out once stored: an error while storing the 5-minute candles ends
+    the run, and the next one asks for the 1-minute ones and, last, for those only."""
+    m = _Market(monkeypatch, age=timedelta(minutes=15))
+    m.breaks = "5m"
+    with pytest.raises(RuntimeError, match="the database is away"):
+        await m.run(_Terminal(True), _Terminal(True))
+    assert m.left == ["1m", "5m"]
+    m.clock.advance(minutes=10)
+    assert await m.run(_Terminal(True), _Terminal(True)) == ([M1, M5], [])
+    assert m.left == []
+
+
+async def test_a_timeframe_that_hangs_never_keeps_the_others_waiting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A terminal that does not answer in time is not asked again that run. The daily candles
+    hang, the first asked: the next run asks for them last, so the others are read, and by the
+    hour too; with both terminals fit and hanging on them, the same."""
+    others = [tf for tf in ALL if tf != D1]
+    for second in (False, True):  # its link to the broker
+        m = _Market(monkeypatch, age=timedelta(minutes=15))
+
+        async def run(m: _Market = m, second: bool = second) -> tuple[list[str], list[str]]:
+            return await m.run(_Terminal(True, fails=(D1,)), _Terminal(second, fails=(D1,)))
+
+        hung = [D1] if second else []
+        assert await run() == ([D1], hung) and m.stored == []
+        m.clock.advance(minutes=10)
+        assert await run() == ([*others, D1], hung) and m.left == ["1d"]
+        assert len(m.stored) == len(others)
+        m.clock.advance(minutes=10)
+        assert await run() == ([D1], hung)  # by itself
+        m.clock.advance(minutes=45)
+        assert await run() == ([*others, D1], hung) and len(m.stored) == len(others)
+
+
+async def test_the_hour_runs_from_the_last_time_everything_was_asked_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """20 minutes after a whole read the candles are old and no terminal can be read: everything
+    is left unread. The next run reads it all, and the hour runs from there: not read again half
+    an hour later, on the terminals that carry the robots' orders."""
+    m = _Market(monkeypatch, age=timedelta(minutes=15))
+    assert await m.run(_Terminal(True), _Terminal(True)) == (ALL, [])
+    m.clock.advance(minutes=20)
+    m.age = timedelta(minutes=40)
+    assert await m.run(_Terminal(False), _Terminal(False)) == ([], [])
+    m.clock.advance(minutes=10)
+    assert await m.run(_Terminal(True), _Terminal(True)) == (ALL, [])
+    m.age = timedelta(minutes=15)
+    for minutes, asked in ((30, []), (25, ALL)):
+        m.clock.advance(minutes=minutes)
+        assert await m.run(_Terminal(True), _Terminal(True)) == (asked, [])
 
 
 @pytest.mark.exness_market  # gold's market data as the product ships
