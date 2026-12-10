@@ -21,7 +21,7 @@ import bisect
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -120,13 +120,41 @@ async def latest(conn: AsyncConnection, model: Model | None = None) -> Any | Non
     ).first()
 
 
+@dataclass(frozen=True)
+class Session:
+    """A broker's gold hours, in New York time (its hours move with New York's summer time)."""
+
+    closes: time  # each day's first minute without trading, Friday's too
+    opens: time  # the next day's first minute, Monday to Thursday evenings
+    sunday: time  # the week's first minute
+
+
+# Each broker's gold as its own candles show it (S140a, Qodo's review of 8c721ae). Exness: the
+# 13,483 one-minute candles stored 2026-11-26 to 12-10 end each day, Fridays too, with the one
+# opening at 16:57 New York and start again at 18:00, on Sundays at 18:01; its hourly history
+# (2021 on) has the same daily break at 17:00 New York in summer and in winter. HFM's (dormant,
+# S139) ran to 16:59.
+SESSIONS: dict[str, Session] = {
+    "Exness": Session(time(16, 58), time(18, 0), time(18, 1)),
+    "HFM": Session(time(17, 0), time(18, 0), time(18, 0)),
+}
+
+
 def gold_open(t: datetime) -> bool:
-    """Whether gold trades in the minute opening at ``t``: closed from Friday 17:00 to Sunday 18:00
-    New York, and daily from 17:00 for an hour (Exness's own candles: none at that hour)."""
+    """Whether the market data's broker (``hfm_candles.FEED``) trades gold in the minute opening
+    at ``t``: from Sunday's opening to Friday's close, but for each day's break. A minute it
+    calls closed has no candle in the broker's own history: a read that ends just before a close
+    is all of the hours up to it (``confirms``)."""
+    s = SESSIONS[hfm_candles.FEED.broker]
     ny = t.astimezone(NEW_YORK)
-    day = ny.weekday()  # Monday 0
-    weekend = day == 5 or (day == 4 and ny.hour >= 17) or (day == 6 and ny.hour < 18)
-    return not weekend and ny.hour != 17
+    day, clock = ny.weekday(), ny.time()  # Monday 0
+    if day == 5:
+        return False
+    if day == 6:
+        return clock >= s.sunday
+    if day == 4:
+        return clock < s.closes
+    return not s.closes <= clock < s.opens
 
 
 def _open_minutes(after: datetime, before: datetime) -> int:

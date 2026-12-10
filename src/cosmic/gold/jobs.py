@@ -28,6 +28,7 @@ from cosmic.trading.brokers.base import BrokerUnavailableError
 from cosmic.trading.brokers.mt5_bridge import (
     BRIDGES,
     HISTORY_VERSION,
+    RATES_VERSION,
     HfmBridgeAdapter,
     bridge_version,
     market_bridge,
@@ -179,12 +180,13 @@ async def market_adapter(ctx: WorkerContext) -> HfmBridgeAdapter:
     return HfmBridgeAdapter(ctx.db, ctx.clock, symbols_of(BRIDGES[name]), bridge=name)
 
 
-async def history_adapter(ctx: WorkerContext) -> tuple[HfmBridgeAdapter | None, list[str]]:
-    """The adapter to read the broker's own candles from (S140a, Qodo's review of PR #7): the
-    first of the market data's bridges, in their order, whose terminal reports now, is linked
-    to its broker and keeps the broker's clock; with why each before it was passed over. One
-    terminal off its broker never holds back the history both robots read. Only candles are
-    read through it: no robot's order is ever routed by it."""
+async def history_adapters(ctx: WorkerContext) -> tuple[list[HfmBridgeAdapter], list[str]]:
+    """The adapters to read the broker's own candles from (S140a, Qodo's reviews of PR #7): the
+    market data's bridges, in their order, whose terminal reports now (its account checked), is
+    linked to its broker, keeps the broker's clock and can send candles; with why each other one
+    was passed over. One terminal off its broker never holds back the history both robots read.
+    Only candles are read through them: no robot's order is ever routed by them."""
+    fit: list[HfmBridgeAdapter] = []
     passed: list[str] = []
     for name in market_bridges():
         adapter = HfmBridgeAdapter(ctx.db, ctx.clock, symbols_of(BRIDGES[name]), bridge=name)
@@ -205,8 +207,11 @@ async def history_adapter(ctx: WorkerContext) -> tuple[HfmBridgeAdapter | None, 
             # be placed wrongly
             passed.append(f"{name}: its clock is {offset} ms from UTC, not {expected}")
             continue
-        return adapter, passed
-    return None, passed
+        if bridge_version(snap) < RATES_VERSION:
+            passed.append(f"{name}: bridge version {snap.get('version')} sends no candles")
+            continue
+        fit.append(adapter)
+    return fit, passed
 
 
 async def tell_learning(ctx: WorkerContext, now: datetime) -> int:
@@ -367,23 +372,38 @@ def register(registry: Registry, ctx: WorkerContext) -> None:
             return
         ctx.services[HISTORY_AT] = now
         stored: dict[str, int] = {}
-        adapter, passed = await history_adapter(ctx)
-        if adapter is None:
+        adapters, passed = await history_adapters(ctx)
+        if not adapters:
             # none fit to read from: store nothing, and ask again at the next run (10 minutes),
             # not in an hour (S140a, Qodo's reviews of PR #6 and #7)
             ctx.services[HISTORY_AT] = last
             log.warning("hfm_history_unavailable", passed=passed)
             return
-        try:
-            for tf, count in HISTORY:
+        missing: dict[str, list[str]] = {}
+        for tf, count in HISTORY:
+            # S140a (Qodo's review of 8c721ae): each timeframe from the first terminal that
+            # answers it with candles; one that cannot answer is not asked again this run
+            for adapter in list(adapters):
                 asked = ctx.clock.now()  # a candle still forming then is not complete
-                rows = await adapter.rates(
-                    hfm_candles.SYMBOL, hfm_candles.MT5_TIMEFRAMES[tf], count
-                )
+                try:
+                    rows = await adapter.rates(
+                        hfm_candles.SYMBOL, hfm_candles.MT5_TIMEFRAMES[tf], count
+                    )
+                except BrokerUnavailableError as exc:
+                    adapters.remove(adapter)
+                    missing.setdefault(tf, []).append(f"{adapter.bridge}: {str(exc)[:120]}")
+                    continue
+                if not rows:
+                    missing.setdefault(tf, []).append(f"{adapter.bridge}: no candles")
+                    continue
                 async with ctx.db.transaction() as conn:
                     stored[tf] = await hfm_candles.store_rates(conn, tf, rows, asked)
-        except BrokerUnavailableError as exc:
-            log.info("hfm_history_unavailable", reason=str(exc)[:200])
+                break
+        failed = [tf for tf, _ in HISTORY if tf not in stored]
+        if failed:
+            # what was read is kept; the rest is asked again at the next run, not in an hour
+            ctx.services[HISTORY_AT] = last
+            log.warning("hfm_history_incomplete", failed=failed, why=missing)
         log.info("hfm_history", stored=stored)
 
     @registry.handler("gold.hfm_deep_history")

@@ -844,6 +844,7 @@ def test_an_outcome_is_never_decided_by_a_candle_after_its_four_hours_or_across_
     assert predictions._outcome("BUY", q, m, before + after_break)[0] == "NONE"
 
 
+@pytest.mark.exness_market  # Exness's hours, as the product ships
 def test_the_brokers_history_confirms_four_hours_only_when_it_reaches_their_end() -> None:
     """S140a, Qodo's fourth review of PR #6: a read taken while MT5 had lost its broker can stop
     inside the four hours; its missing minutes are not a closed market, whatever the read's
@@ -866,11 +867,13 @@ def test_the_brokers_history_confirms_four_hours_only_when_it_reaches_their_end(
     assert predictions.confirms(read(later, bar, ended - timedelta(minutes=1)), bar)
     assert not predictions.confirms(read(later, bar, ended - timedelta(minutes=2)), bar)
     assert not predictions.confirms(read(later, bar, ended - timedelta(minutes=6)), bar)
-    # the market closed from its newest candle on (Friday 17:00 New York): confirmed
+    # the market closed from its newest candle on: confirmed. Exness's week ends with the candle
+    # opening at 16:57 New York (Qodo's review of 8c721ae); a read one minute short is not
     friday = datetime(2026, 12, 11, 19, 30, tzinfo=UTC)  # 14:30 in New York (winter)
-    close = datetime(2026, 12, 11, 21, 59, tzinfo=UTC)  # the week's last candle
+    close = datetime(2026, 12, 11, 21, 57, tzinfo=UTC)  # Exness's last candle of the week
     saturday = datetime(2026, 12, 12, 1, 0, tzinfo=UTC)
     assert predictions.confirms(read(saturday, friday, close), friday)
+    assert not predictions.confirms(read(saturday, friday, close - timedelta(minutes=1)), friday)
     assert not predictions.confirms(read(saturday, friday, close - timedelta(minutes=30)), friday)
 
 
@@ -1077,15 +1080,18 @@ async def test_a_candle_filled_in_later_is_scored_at_the_next_pass(db: Database)
     assert await _outcomes(db) == {(ids[0], "BUY"): ("TP", 90), (ids[0], "SELL"): ("SL", 90)}
 
 
+@pytest.mark.exness_market  # Exness's hours, as the product ships
 async def test_a_read_during_a_closure_scores_its_four_hours_without_a_new_candle(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """S140a, Qodo's fourth review of PR #6: a prediction 2 h 30 before Friday's close has four
     hours that end in the weekend. No candle comes until Sunday's, more than a day later; the
     hourly read of the broker's history during the weekend decides it, though the newest candle
-    is the same. Scored by its own job, never in the robots' loop."""
+    is the same. Scored by its own job, never in the robots' loop. Qodo's review of 8c721ae:
+    Exness's week ends with the candle opening at 16:57 New York (21:57 UTC in winter), and a
+    read one minute short of it is not the whole history."""
     start = datetime(2026, 12, 11, 19, 30, tzinfo=UTC)  # Friday, 14:30 in New York
-    feed = list(range(0, 150))  # until 21:59 UTC, the week's last candle
+    feed = list(range(0, 148))  # until 21:57 UTC, Exness's last candle of the week
     now = start + timedelta(minutes=255)  # 23:45 UTC: its four hours ended at 23:31
     async with db.transaction() as conn:
         await _live_feed(conn, start, feed, set(), now)
@@ -1100,6 +1106,11 @@ async def test_a_read_during_a_closure_scores_its_four_hours_without_a_new_candl
     assert await predictions.score_now(db, now) == 0  # the feed cannot tell yet
     assert await predictions.score_now(db, now) == 0
     now += timedelta(minutes=30)
+    async with db.transaction() as conn:  # a read one minute short: 16:57 was open
+        await hfm_candles.store_rates(conn, "1m", _broker_rows(start, feed[:-1], set()), now)
+    assert await predictions.score_now(db, now) == 0
+    assert await _outcomes(db) == {}
+    now += timedelta(minutes=60)
     async with db.transaction() as conn:  # the hourly read: the same candles, the newest too
         await hfm_candles.store_rates(conn, "1m", _broker_rows(start, feed, set()), now)
     assert await predictions.score_now(db, now) == 2
