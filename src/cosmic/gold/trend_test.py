@@ -184,7 +184,7 @@ async def below_best(
     R08 measures it: the account's equity at the mark now, against its highest equity snapshot
     since START (and since its money last restarted), and never below the money it started with
     (Qodo's S139a review: before its first snapshot, a loss is still a loss). None when its
-    equity is unknown (what it holds has no price)."""
+    equity is unknown (what it holds has no fresh price, or a trade is being booked)."""
     state = await context_builder.account_state(conn, account, now)
     if state.equity is None:
         return None
@@ -627,8 +627,8 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
             return await record()
     if unknown:
         reasons.append(
-            "WAIT — its demo's equity is unknown now (what it holds has no price), so how far "
-            "it is below its best is unknown"
+            "WAIT — its demo's equity is unknown now (what it holds has no fresh price, or a trade "
+            "is being booked), so how far it is below its best is unknown"
         )
         return await record()
     if breach is not None:

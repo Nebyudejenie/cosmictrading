@@ -6,8 +6,11 @@ Callers must hold the order row lock.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -25,9 +28,105 @@ from cosmic.trading.brokers.base import VenueFill
 from cosmic.trading.modes import account_ref
 from cosmic.trading.orders import OrderRow, get_order, update_fill_totals
 
+# The books keep 18 decimals (NUMERIC(38,18)), rounded half up by PostgreSQL.
+STORED = Decimal("1E-18")
+
 
 class FillAnomalyError(Exception):
     """A broker fill contradicts internal state (overfill, oversell). Never auto-repaired."""
+
+
+@dataclass(frozen=True)
+class Booked:
+    """What is held after a fill, its average cost, and what the fill realized."""
+
+    held: Decimal  # negative for a short
+    avg_cost: Decimal | None
+    realized: Decimal | None  # None for a fill that opens or adds
+
+
+def book(
+    held: Decimal,
+    avg: Decimal | None,
+    *,
+    side: str,
+    entry: bool,
+    quantity: Decimal,
+    price: Decimal,
+    base_fee: Decimal,
+    quote_fee: Decimal,
+) -> Booked:
+    """One fill on a holding at its average cost. A fee in the base asset changes the quantity
+    held (Binance takes a buy's commission from the asset received); a quote fee is part of the
+    cost. The caller has checked that the fill fits what is held (``apply_fill``)."""
+    cost = avg or ZERO
+    if side == "BUY" and held < ZERO:  # covering a short (S66)
+        after = held + quantity
+        realized = quantity * (cost - price) - quote_fee - base_fee * cost
+        return Booked(after, avg if after < ZERO else None, realized)
+    if side == "BUY":
+        after = held + quantity - base_fee
+        return Booked(after, (held * cost + quantity * price + quote_fee) / after, None)
+    if entry:
+        # Opening or adding to a short (S66): the average sale price, net of the fee (a fee
+        # lowers what the sale brought in).
+        after = held - quantity - base_fee
+        return Booked(after, (-held * cost + quantity * price - quote_fee) / -after, None)
+    after = held - quantity - base_fee
+    realized = quantity * (price - cost) - quote_fee - base_fee * cost
+    return Booked(after, avg if after > ZERO else None, realized)
+
+
+def own_result(trade: Iterable[Any], *, base: str, quote: str) -> Decimal | None:
+    """A trade's own net result (S141b): its own fills alone (``side``, ``purpose``,
+    ``quantity``, ``price``, ``fee``, ``fee_currency``), in the order they were applied, booked as
+    ``apply_fill`` books them, to the decimal the books keep. A trade that was alone in its market
+    has the very result the books realized; with another open beside it, the books hold one
+    average cost for both, and a part of one's result is written to the other.
+
+    The order comes from the fills' ids, and an id from the clock of the process that booked it:
+    after a clock step an exit may sort before its own entry (Qodo's review of PR #10). Its
+    entries are then taken first, which is right for a trade that ended with nothing left: any
+    order gives it the same result. One that left dust (a fee taken in its own asset) keeps a cost
+    on it that depends on the order, so its result is not known this way (Qodo's second review).
+
+    None when its exits do not fit its own entry, or when its ids show that their order is not the
+    true one and it left dust: the books' figure, booked in the true order, then stands."""
+    booked = list(trade)
+    got = _replay(booked, base=base, quote=quote)
+    if got is None:
+        entries_first = sorted(booked, key=lambda f: f.purpose != "ENTRY")  # stable: order kept
+        got = _replay(entries_first, base=base, quote=quote)
+        if got is not None and got[1] != ZERO:
+            return None
+    return None if got is None else got[0]
+
+
+def _replay(trade: Iterable[Any], *, base: str, quote: str) -> tuple[Decimal, Decimal] | None:
+    """``own_result``'s arithmetic over the fills in this order: its result and what it left."""
+    held, avg, total = ZERO, None, ZERO
+    for f in trade:
+        entry = f.purpose == "ENTRY"
+        base_fee = f.fee if f.fee_currency == base else ZERO
+        if not entry:
+            closes = held < ZERO if f.side == "BUY" else held > ZERO
+            if not closes or avg is None or f.quantity + base_fee > abs(held):
+                return None
+        b = book(
+            held,
+            avg,
+            side=f.side,
+            entry=entry,
+            quantity=f.quantity,
+            price=f.price,
+            base_fee=base_fee,
+            quote_fee=f.fee if f.fee_currency == quote else ZERO,
+        )
+        held = b.held
+        avg = None if b.avg_cost is None else b.avg_cost.quantize(STORED, ROUND_HALF_UP)
+        if b.realized is not None:
+            total += b.realized.quantize(STORED, ROUND_HALF_UP)
+    return total, held
 
 
 async def _account_ref(conn: AsyncConnection, order: OrderRow) -> str:
@@ -91,10 +190,8 @@ async def apply_fill(
     qty, avg, realized_total = (
         (pos.quantity, pos.avg_cost, pos.realized_pnl) if pos else (ZERO, None, ZERO)
     )
-    realized: Decimal | None = None
-    # A fee in the base asset changes the quantity held (Binance takes a buy's commission from
-    # the asset received); a quote fee is part of the cost; any other asset is outside the
-    # position and P&L and is reported (ADR-026 §4).
+    # A fee in the base asset changes the quantity held, a quote fee is part of the cost
+    # (``book``); any other asset is outside the position and P&L and is reported (ADR-026 §4).
     base_fee = fill.fee if fill.fee_asset == inst.base else ZERO
     quote_fee = fill.fee if fill.fee_asset == inst.quote else ZERO
     short_entry = order.side == "SELL" and order.purpose == "ENTRY"
@@ -106,27 +203,15 @@ async def apply_fill(
         if fill.quantity > -qty or avg is None:
             await _direction_anomaly(conn, order, fill, qty, "buys back more than the short", now)
             raise FillAnomalyError("overbuy")
-        realized = fill.quantity * (avg - fill.price) - quote_fee - base_fee * avg
-        new_qty = qty + fill.quantity
-        new_avg: Decimal | None = avg if new_qty < ZERO else None
-        realized_total += realized
     elif order.side == "BUY":
         if base_fee >= fill.quantity:
             await _fee_anomaly(conn, order, fill, now)
-        new_qty = qty + fill.quantity - base_fee
-        cost = (qty * (avg or ZERO)) + fill.quantity * fill.price + quote_fee
-        new_avg = cost / new_qty
     elif short_entry:
         # Opening or adding to a short (S66): only a CFD, and never while a long is held.
         if inst.asset_class != "CFD" or qty > ZERO:
             why = "a short on spot" if inst.asset_class != "CFD" else "a short while a long is held"
             await _direction_anomaly(conn, order, fill, qty, why, now)
             raise FillAnomalyError("short")
-        size = -qty
-        # The average sale price, net of the fee (a fee lowers what the sale brought in).
-        proceeds = size * (avg or ZERO) + fill.quantity * fill.price - quote_fee
-        new_qty = qty - fill.quantity - base_fee
-        new_avg = proceeds / -new_qty
     else:
         if fill.quantity + base_fee > qty or avg is None:
             await raise_incident(
@@ -152,10 +237,18 @@ async def apply_fill(
                 detail={"order": order.client_order_id, "held": qty},
             )
             raise FillAnomalyError("oversell")
-        realized = fill.quantity * (fill.price - avg) - quote_fee - base_fee * avg
-        new_qty = qty - fill.quantity - base_fee
-        new_avg = avg if new_qty > ZERO else None
-        realized_total += realized
+    booked = book(
+        qty,
+        avg,
+        side=order.side,
+        entry=order.purpose == "ENTRY",
+        quantity=fill.quantity,
+        price=fill.price,
+        base_fee=base_fee,
+        quote_fee=quote_fee,
+    )
+    new_qty, new_avg, realized = booked.held, booked.avg_cost, booked.realized
+    realized_total += realized or ZERO
     fill_id = uuid7()
     await conn.execute(
         fills.insert().values(

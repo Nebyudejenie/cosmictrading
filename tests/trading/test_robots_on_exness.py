@@ -58,6 +58,7 @@ from cosmic.gold import (
 )
 from cosmic.market import hfm_candles
 from cosmic.notify.telegram import robots as telegram_robots
+from cosmic.reporting.daily import daily_report
 from cosmic.trading import approvals as approval_flow
 from cosmic.trading import killswitch, mandates, venue_balance
 from cosmic.trading.accounts import get_account
@@ -1092,6 +1093,10 @@ async def test_robot_a_s_learning_run_stops_for_good_30_percent_below_its_best_t
                 )
             ).one()
         assert "drawdown 31.03% reached limit 30" in why[-1]
+        # The portfolio and the morning report show that same limit, its own, not the policy's (S141b).
+        async with db.connect() as conn:
+            report = await daily_report(conn, h.env.clock.now())
+        assert "drawdown 31.03 of 30.00%" in report
         for _ in range(4):
             await h.env.svc.execution.run_cycle()
         assert not t2.positions and not t1.positions  # nothing reached either demo
@@ -1339,6 +1344,78 @@ async def test_a_stop_and_the_sending_of_the_same_entry_never_deadlock(
                 )
             }
         assert status == "EXECUTING" and states == {"CONSUMED"}
+
+
+async def test_robot_b_s_stop_for_good_never_deadlocks_with_a_send_of_its_entry(
+    settings: Settings, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S141b: a send holds its entry and writes its audit record last. Robot B's stop takes its
+    entries back before it writes its own record: holding the audit chain while it waited for that
+    entry, it would have been undone, or have undone the send."""
+    h, emus, adapters, w = await _exness_world(settings, db)
+    async with _terminals(h, emus, tmp_path):
+        m = await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
+        await _setup(w)
+        await _later(h, emus, 1)
+        assert await hfm_demo.decide(db, h.env.clock.now()) == [f"{m.id}:PROPOSED"]
+        async with db.connect() as conn:
+            intent_id = await conn.scalar(
+                select(trade_intents.c.id).where(
+                    trade_intents.c.details["mandate_id"].astext == str(m.id),
+                    trade_intents.c.status == "APPROVED",
+                )
+            )
+        assert intent_id is not None
+        monkeypatch.setattr(
+            controls, "judge", lambda *_a, **_k: (controls.SHUT[0], "its goal is reached")
+        )
+        await _setup(w)
+        await _later(h, emus, 60)
+        now = h.env.clock.now()
+        async with db.transaction() as sending:
+            await sending.execute(text("SET LOCAL lock_timeout = '10s'"))
+            await sending.execute(
+                select(trade_intents.c.id).where(trade_intents.c.id == intent_id).with_for_update()
+            )
+            stopping = asyncio.create_task(hfm_demo.decide(db, now))
+            waits = 0
+            for _ in range(400):  # until its stop waits for the entry
+                waits = int(
+                    await sending.scalar(
+                        text(
+                            "SELECT count(*) FROM pg_stat_activity WHERE "
+                            "datname = current_database() AND wait_event_type = 'Lock'"
+                        )
+                    )
+                )
+                if waits:
+                    break
+                await asyncio.sleep(0.05)
+            assert waits == 1
+            await sending.execute(
+                update(approvals)
+                .where(approvals.c.intent_id == intent_id, approvals.c.status == "ACTIVE")
+                .values(status="CONSUMED", consumed_at=now)
+            )
+            await sending.execute(
+                update(trade_intents)
+                .where(trade_intents.c.id == intent_id)
+                .values(status="EXECUTING", updated_at=now)
+            )
+            await audit_record(  # the send's own record: the audit chain is free
+                sending,
+                action="trade.order_authorized",
+                actor=principal_for(h.env.owner, h.env.clock).actor,
+                occurred_at=now,
+                entity_type="trade_intent",
+                entity_id=intent_id,
+                payload={},
+            )
+        (done,) = await asyncio.wait_for(stopping, 30)
+        async with db.connect() as conn:
+            ctl = await controls.get(conn, m.id)
+        assert done.startswith(f"{m.id}:") and ctl is not None
+        assert (ctl.status, ctl.status_reason) == (controls.SHUT[0], "its goal is reached")
 
 
 async def _own_limits(h: Hfm, settings: Settings, alias: str, own: Any) -> None:
@@ -1602,7 +1679,7 @@ async def test_robot_b_s_profit_goal_never_deadlocks_with_the_emergency_stop(
         withdraw = controls.withdraw_entries
 
         async def at_the_barrier(conn: Any, *args: Any) -> int:
-            reached.set()  # its status and audit record are written; its withdrawal is next
+            reached.set()  # its stop has begun: its entries first (S141b), then its record
             await go.wait()
             return await withdraw(conn, *args)
 

@@ -364,9 +364,10 @@ async def results(
 def _by_its_own_fills(m: mandates.Mandate) -> Any:
     """Each trade of this run by its own fills: its net result (its exits less its entry, less
     its fees), when its last exit filled, and the ounces it opened with (S141, Qodo's review of
-    PR #8). A review's ``realized_pnl`` is worked out from the account's average entry price
-    (``fills.apply_fill``): right for the account, but with two trades open at once a part of
-    one's result is written to the other, and a win can read as a loss."""
+    PR #8). A review written before S141b holds what the books realized, at the account's
+    average entry price (``fills.apply_fill``): right for the account, but with two trades open
+    at once a part of one's result is written to the other, and a win can read as a loss. A
+    later one holds this same result (``fills.own_result``)."""
     money = fills.c.quantity * fills.c.price
     entry = orders.c.purpose == "ENTRY"
     paid = case((orders.c.side == "SELL", money), else_=-money) - fills.c.fee

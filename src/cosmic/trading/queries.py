@@ -204,12 +204,12 @@ async def order_detail(conn: AsyncConnection, order_id: uuid.UUID) -> dict[str, 
 @dataclass
 class AccountView:
     account: Account
-    cash: Decimal
+    cash: Decimal | None
     equity: Decimal | None
     unrealized: Decimal | None
     realized_today: Decimal | None
     positions: list[dict[str, Any]]
-    open_orders: int
+    open_orders: int | None  # None: they kept changing while they were read
     unknown_orders: int
     last_run: Any
     last_run_items: list[Any]
@@ -276,6 +276,7 @@ async def portfolio(conn: AsyncConnection, now: datetime) -> list[AccountView]:
         if state.equity is not None and state.high_water_mark:
             dd = (state.high_water_mark - state.equity) / state.high_water_mark * 100
         if policy is not None:
+            own = policy.for_account(acct.alias, acct.kind)  # as the risk check judges it
             day_loss = (
                 None
                 if state.unrealized_pnl is None or state.realized_pnl_today is None
@@ -285,26 +286,26 @@ async def portfolio(conn: AsyncConnection, now: datetime) -> list[AccountView]:
                 {
                     "name": "Daily loss",
                     "value": day_loss,
-                    "limit": policy.max_daily_loss,
+                    "limit": own.max_daily_loss,
                     "unit": acct.base_currency,
                 },
-                {"name": "Drawdown", "value": dd, "limit": policy.max_drawdown_pct, "unit": "%"},
+                {"name": "Drawdown", "value": dd, "limit": own.max_drawdown_pct, "unit": "%"},
                 {
                     "name": "Loss streak",
                     "value": state.loss_streak,
-                    "limit": policy.max_loss_streak,
+                    "limit": own.max_loss_streak,
                     "unit": "trades",
                 },
             ]
         views.append(
             AccountView(
                 account=acct,
-                cash=state.cash_available or ZERO,
+                cash=state.cash_available,
                 equity=state.equity,
                 unrealized=state.unrealized_pnl,
                 realized_today=state.realized_pnl_today,
                 positions=pos_list,
-                open_orders=len(state.open_orders or ()),
+                open_orders=None if state.open_orders is None else len(state.open_orders),
                 unknown_orders=state.unknown_orders or 0,
                 last_run=run,
                 last_run_items=items,

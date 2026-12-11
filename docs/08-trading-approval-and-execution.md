@@ -51,12 +51,12 @@ A candidate (`trading.proposals.Candidate`, Pydantic, `extra="forbid"`) is the o
 | R04 | Instrument permissions | instrument not allowlisted, venue not allowlisted, currency not allowed, order type not allowed, short/leverage not allowed |
 | R05 | Order notional | notional (qty × limit) > `max_order_notional` |
 | R06 | Position/concentration | post-trade position notional > per-instrument cap; concentration > `max_concentration_pct` of equity |
-| R07 | Gross/net exposure, buying power | post-trade gross > cap; cash insufficient for notional + fees (no leverage) |
+| R07 | Gross/net exposure, buying power | post-trade gross > cap; cash insufficient for notional + fees (no leverage). On a demo account with CFDs on margin (S99): its equity, less the margin its positions and resting entries hold back at the policy's leverage, insufficient for this trade's margin + fees, a BUY and a SELL alike (S141b, ADR-054) |
 | R08 | Loss limits | daily realised+unrealised loss ≥ limit; drawdown from high-water mark ≥ limit; loss streak ≥ limit |
 | R09 | Price validity/freshness | no quote; quote older than `max_price_age_seconds`; data label not acceptable (`STALE`, `UNKNOWN`, `UNAVAILABLE`); delayed data not permitted by policy |
 | R10 | Market conditions | spread > `max_spread_bps`; limit price outside band; reference price outside approved band; cross-source deviation > limit; venue status not operational; instrument halted/trading disabled |
 | R11 | Costs and slippage | estimated fees + slippage exceed `max_cost_bps`; slippage tolerance above policy |
-| R12 | Duplicates/conflicts | open order or active intent on same instrument/side; conflicting reduce/increase instructions |
+| R12 | Duplicates/conflicts | open order or active intent on same instrument/side; conflicting reduce/increase instructions; an entry against an open position in the same instrument (an account holds one direction at a time, S141b; UNKNOWN without its positions) |
 | R13 | Event/blackout windows | inside a configured blackout window |
 | R14 | Authorization validity | (pre-submission) approval not active, expired, bound to a different packet hash, policy version changed, operator lacks capability |
 | R15 | Security/incident state | open incident of severity `CRITICAL` in categories `SECURITY` or `ACCOUNTING` |
@@ -64,7 +64,7 @@ A candidate (`trading.proposals.Candidate`, Pydantic, `extra="forbid"`) is the o
 | R17 | Reduce-only bound (sells, protection, exits only) | a reduce order, plus pending reduce orders, exceeds the held quantity (protective orders an approved exit replaces are not counted); anything but a SELL |
 | R18 | Concurrent positions (added 2026-10-16) | instruments held (at least one lot), with a resting buy, or bought by this trade exceed `max_open_positions` (default 3) |
 | R19 | Total open risk (added 2026-10-16) | the loss if every stop is hit exceeds `max_open_risk_pct` of equity (default 3 %). Stopped quantity counts down to its stop-limit; unstopped holdings, and resting entries or this trade without a stop, count at full value |
-| R20 | Real-money activation (added 2026-10-30, ADR-034) | on a LIVE account: no active live activation of that account, or holdings at their mark plus resting entries plus this order above the activation's cap (UNKNOWN without a fresh mark). PAPER and SANDBOX accounts pass ("not real money") |
+| R20 | Real-money activation (added 2026-10-30, ADR-034) | on a LIVE account: no active live activation of that account, or holdings at their mark (a short as a long, S141b) plus resting entries plus this order above the activation's cap (UNKNOWN without a fresh mark). PAPER and SANDBOX accounts pass ("not real money") |
 
 Every evaluation is stored in `risk_check_runs` (stage `PRE_APPROVAL` or `PRE_SUBMISSION`, policy version, results, context snapshot), making AT-18 ("why was this blocked/permitted") answerable from data.
 
@@ -108,7 +108,7 @@ One leader (`pg_try_advisory_lock(<execution key>)`) in the worker runs the exec
 5. **Monitor.** A job polls `get_order(client_order_id)` and `get_fills()` at the adapter's documented cadence; new fills are inserted idempotently and posted to the ledger in the same transaction; order status follows broker state.
 6. **Approved management.** After a (partial) fill, the management plan is applied: protective stop and take-profit orders sized to the **broker-confirmed filled quantity**, marked `reduce_only`, each as its own order with events. Their combined open quantity never exceeds the position (overfill guard; no atomic OCO is claimed). When one exit fills, the sibling is cancelled (cancel request ≠ cancellation; confirmed by broker). Unfilled entry remainder is cancelled at `cancel_unfilled_after_seconds` if the plan says so.
 7. **Notify** the operator of actual, broker-confirmed state only.
-8. **Review** — when the position returns to zero or the intent reaches a terminal state, a post-trade review task is queued.
+8. **Review** — when the position returns to zero or the intent reaches a terminal state, a post-trade review task is queued. Its result is the trade's own: its exits less its entry, less its fees, whatever else was open beside it (S141b, ADR-054).
 
 ### 6.1 Startup recovery
 

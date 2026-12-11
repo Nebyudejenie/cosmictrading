@@ -171,6 +171,13 @@ scripts/release.sh --production    # the same, then the same images to productio
 - The VM builds the images, so nothing large crosses the owner's line.
 - Each root runs `deploy.sh` (pre-deploy backup, migrations, smoke tests) and then `verify.sh`. Any failure stops the run before production.
 - With `--production`, it also checks `/readyz` through Cloudflare Access.
+- **When, while a robot runs** (a release takes 5 to 10 minutes, staging first; the worker is away for about a minute):
+  1. If Robot B runs, press PAUSE on its card first: it may decide on any minute, staging's included.
+  2. Wait until nothing is open on any terminal and no order is on its way.
+  3. Start 40 seconds to 3 minutes after a 15-minute close (UTC), and only if step 2 still holds then: Robot A has just decided and may have opened a trade (wait for a later close). The restart ends before it decides again.
+  4. Check both robots' pages and the terminals' reports. RESUME Robot B only if it ran and its last trade today did not lose: RESUME counts its losses in a row from 0 again. After a losing trade today, or stopped for the day, leave it paused until 00:00 UTC.
+
+  The same before a rollback (ADR-054: two trades open at once must be reviewed by one version).
 - `sudo` runs `deploy.sh` and `verify.sh` without a password: `/etc/sudoers.d/cosmic-deploy`, which `bootstrap.sh` installs and which the owner chose on 2026-10-20, allows those two scripts and nothing else. Without the rule, run the script in a terminal and type the password. Add `COSMIC_VM_SSH=cosmictrading-lan` at home.
 
 Manual equivalent for one root:
@@ -581,7 +588,7 @@ The home page opens with "Your HFM gold account" (`reporting/hfm_home.py`), for 
   - Starting one ends the other's mandate (REVOKED, with the reason). Rule `turtle_20_10` on hourly bars.
 - **The sizing:**
   - `auto.size_entry`, the auto-trader's own. A CFD mandate's open trades may be worth up to `CFD_EXPOSURE` (10) × its money (ADR-028 addendum).
-  - The account's cash check (R07) and the fully-paid books are unchanged.
+  - The fully-paid books are unchanged. The account's cash check (R07) reads their cash, but on a demo with CFDs on margin it reads the free margin (ADR-054).
 - **The preview's figures:**
   - The balance and free margin are HFM's report (demo) or the simulated cash.
   - The leverage is HFM's report; the margin is value ÷ leverage, shown only (HFM checks it).

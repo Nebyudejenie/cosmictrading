@@ -55,7 +55,7 @@ from cosmic.core.money import ZERO
 from cosmic.db.engine import Database
 from cosmic.db.schema_execution import trade_intents, trading_mandates
 from cosmic.db.schema_gold import gold_hfm_decisions, gold_hfm_selftests
-from cosmic.db.schema_trading import accounts, bridge_fast, bridge_state, positions
+from cosmic.db.schema_trading import accounts, bridge_fast, bridge_state
 from cosmic.gold import (
     analysis,
     controls,
@@ -73,7 +73,7 @@ from cosmic.market import data as md
 from cosmic.market import hfm_candles
 from cosmic.notify.outbox import notify_owners
 from cosmic.ops.incidents import is_open
-from cosmic.trading import adaptive_risk, flags, ledger, mandates
+from cosmic.trading import adaptive_risk, flags, mandates
 from cosmic.trading.accounts import Account, get_account
 from cosmic.trading.brokers import mt5_bridge
 from cosmic.trading.brokers.mt5_bridge import (
@@ -83,7 +83,7 @@ from cosmic.trading.brokers.mt5_bridge import (
     SHORTS_VERSION,
     bridge_version,
 )
-from cosmic.trading.context_builder import mark_price
+from cosmic.trading.context_builder import books_now
 from cosmic.trading.policy import (
     MAX_ACCOUNT_DRAWDOWN_PCT,
     AccountLimits,
@@ -295,15 +295,15 @@ def trade_budget(m: mandates.Mandate, base: Decimal | None) -> Decimal:
 async def balance_base(conn: AsyncConnection, account: Account, now: datetime) -> Decimal | None:
     """What a trade's share is taken of (S134): the account's balance in its books, or its
     equity when that is lower (a trade open at a loss), so that an open loss shrinks the next
-    trade too. None while an open trade has no fresh price."""
-    cash = await ledger.book_balance(conn, account.id, "CASH", account.base_currency)
-    balance = equity = cash
-    for p in await conn.execute(
-        select(positions.c.instrument_id, positions.c.quantity, positions.c.avg_cost).where(
-            positions.c.account_id == account.id, positions.c.quantity != 0
-        )
-    ):
-        mark = await mark_price(conn, p.instrument_id, now)
+    trade too. None while an open trade has no fresh price, or while fills are being booked: the
+    cash and the trades are of one moment (S141b)."""
+    books = await books_now(conn, account, now)
+    if books.cash is None or books.positions is None:
+        return None
+    balance: Decimal = books.cash
+    equity: Decimal = books.cash
+    for p in books.positions:
+        mark = books.marks.get(p.instrument_id)
         if mark is None or p.avg_cost is None:
             return None
         balance += p.quantity * p.avg_cost  # what the books paid (a short: received) for it
@@ -576,6 +576,10 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         res = await controls.results(conn, m, ctl, now, held, price.bid, price.ask)
         verdict = controls.judge(m, ctl, res, learning=learn)
         if verdict is not None:
+            if verdict[0] in controls.SHUT:
+                # Its entries first, then the stop's audit record, as ``trend_test.latch``: a send
+                # of one of them locks in that order too, so the two never deadlock (S141b)
+                await controls.withdraw_entries(conn, m, verdict[1], now)
             await controls.set_status(
                 conn, m.id, verdict[0], verdict[1], now=now, actor=controls.ACTOR
             )
@@ -625,7 +629,7 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
             return await record()
     if m1_rule:
         decision, action, ounces, intent_id = await _decide_m1(
-            conn, m, account, inst, price, now, held, in_flight, res, reasons, home
+            conn, m, account, inst, price, now, longs, shorts, in_flight, res, reasons, home
         )
         return await record()
     if reading.decision == analysis.WAIT:
@@ -779,16 +783,18 @@ async def _decide_m1(
     inst: Any,
     price: sim.Price,
     now: datetime,
-    held: list[tuple[uuid.UUID, Decimal]],
+    longs: list[tuple[uuid.UUID, Decimal]],
+    shorts: list[tuple[uuid.UUID, Decimal]],
     in_flight: bool,
     res: controls.Results | None,
     reasons: list[str],
     home: Home | None = None,
 ) -> tuple[str, str, Decimal | None, uuid.UUID | None]:
     """The 1-minute rule at this candle: (decision, action, ounces, intent). Every reason is
-    appended to ``reasons``, in the owner's words. ``home``: its demo's broker and terminal
-    (S125: Robot B's own Exness demo on terminal 1)."""
+    appended to ``reasons``, in the owner's words. ``longs``, ``shorts``: its open trades.
+    ``home``: its demo's broker and terminal (S125: Robot B's own Exness demo on terminal 1)."""
     home = home or HFM_HOME
+    held = longs + shorts
     model = probability.MODEL
     pred = await predictions.ensure(conn, now, model)
     if pred.p_buy is None or pred.p_sell is None:
@@ -827,6 +833,11 @@ async def _decide_m1(
         return no("WAIT — a trade of this gold is already on its way")
     if len(held) >= m.max_open_positions:
         return no(f"WAIT — {len(held)} trade(s) open: the most at once is {m.max_open_positions}")
+    if longs if short else shorts:  # the risk check (R12) would refuse it: said plainly (S141b)
+        return no(
+            f"WAIT — a {analysis.BUY if short else analysis.SELL} is open: it holds one direction "
+            "at a time"
+        )
     learn = learning.on(account)
     opinion = await second_opinion.fresh(conn, now)
     if learn:  # S133: on the demo in learning mode the AI's view is a note, never a stop
@@ -852,7 +863,10 @@ async def _decide_m1(
     if of_balance(m):  # S134: its share of the balance at this trade, never more
         base = await balance_base(conn, account, now)
         if base is None:
-            return no("WAIT — its balance is not known now: an open trade has no fresh price")
+            return no(
+                "WAIT — its balance is not known now: an open trade has no fresh price, or a "
+                "trade is being booked"
+            )
     budget = trade_budget(m, base)
     qty, why = size(
         budget,

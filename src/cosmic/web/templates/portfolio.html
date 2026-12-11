@@ -8,11 +8,11 @@
   <h2>{{ a.alias }} {% if a.kind in ("PAPER", "SANDBOX") %}{{ label("SIMULATED") }}{% endif %} {{ environment_of(a.kind, a.broker_adapter).label }} · reconciliation {{ label("SUCCESS" if a.reconciliation_status == "OK" else "FAILED") }} {{ a.reconciliation_status }}</h2>
   {% if a.reconciliation_status != "OK" %}<p class="alert" role="alert">New exposure is blocked until this account reconciles successfully.</p>{% endif %}
   <table><tbody>
-    <tr><th scope="row">Cash ({{ a.base_currency }})</th><td>{{ v.cash|dec(2) }}</td></tr>
-    <tr><th scope="row">Equity</th><td>{{ v.equity|dec(2) if v.equity is not none else "UNKNOWN (no fresh mark for a holding)" }}</td></tr>
+    <tr><th scope="row">Cash ({{ a.base_currency }})</th><td>{{ v.cash|dec(2) if v.cash is not none else "UNKNOWN" }}</td></tr>
+    <tr><th scope="row">Equity</th><td>{{ v.equity|dec(2) if v.equity is not none else "UNKNOWN (no fresh price for a holding, or a trade is being booked)" }}</td></tr>
     <tr><th scope="row">Unrealised P&amp;L (estimate)</th><td>{{ v.unrealized|dec(2) if v.unrealized is not none else "UNKNOWN" }}</td></tr>
     <tr><th scope="row">Realised P&amp;L today</th><td>{{ v.realized_today|dec(2) if v.realized_today is not none else "UNKNOWN" }}</td></tr>
-    <tr><th scope="row">Open orders / unknown orders</th><td>{{ v.open_orders }} / {{ v.unknown_orders }}</td></tr>
+    <tr><th scope="row">Open orders / unknown orders</th><td>{{ v.open_orders if v.open_orders is not none else "UNKNOWN" }} / {{ v.unknown_orders }}</td></tr>
     <tr><th scope="row">Last reconciliation</th><td>{% if v.last_run %}{{ label("SUCCESS" if v.last_run.status == "PASSED" else v.last_run.status) }} {{ v.last_run.finished_at|ts }}{% else %}never{% endif %}</td></tr>
   </tbody></table>
   {% if principal.has("RECONCILE") %}<form method="post" action="/portfolio/{{ a.alias }}/reconcile"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="secondary">Reconcile now (queued)</button></form>{% endif %}

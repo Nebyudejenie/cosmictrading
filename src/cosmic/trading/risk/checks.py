@@ -231,6 +231,36 @@ def r06_position(ctx: RiskContext, p: RiskPolicyParams) -> CheckResult:
     )
 
 
+def _free_margin(ctx: RiskContext, p: RiskPolicyParams) -> Decimal | None:
+    """What a demo account with CFDs on margin has free (S141b): its equity less what its open
+    positions and its resting entries hold back, each at the policy's leverage (``margin_for``;
+    anything else it holds, at its full value). A BUY and a SELL hold back the same. None when its
+    equity or a mark is unknown.
+
+    The books hold a CFD as if paid in full, so their cash alone cannot say it: with 1 ounce
+    bought it is some 4,000 USD below zero, and a second BUY was always refused; with 1 ounce
+    sold it is as much above, and said nothing."""
+    a = ctx.account
+    if a.equity is None or a.positions is None or a.open_orders is None:
+        return None
+
+    def held_back(instrument_key: str, value: Decimal) -> Decimal:
+        asset_class = "CFD" if instrument_key.startswith("CFD:") else ""
+        return value / (p.margin_for(a.venue_key, asset_class, a.kind) or Decimal(1))
+
+    free = a.equity
+    for pos in a.positions:
+        if pos.quantity == ZERO:
+            continue
+        if pos.mark_price is None:
+            return None
+        free -= held_back(pos.instrument_key, abs(pos.quantity * pos.mark_price))
+    for o in a.open_orders:
+        if not o.reduce_only:
+            free -= held_back(o.instrument_key, o.remaining_quantity * o.limit_price)
+    return free
+
+
 def r07_exposure_cash(ctx: RiskContext, p: RiskPolicyParams) -> CheckResult:
     a, r = ctx.account, ctx.request
     if a.positions is None or a.open_orders is None or a.cash_available is None:
@@ -265,24 +295,28 @@ def r07_exposure_cash(ctx: RiskContext, p: RiskPolicyParams) -> CheckResult:
     fees = r.notional * p.fee_bps_for(ctx.instrument.venue_key) / BPS
     # A new position needs its value in free cash, a short as a buy (kept as conservative as a
     # fully-paid buy, S66); closing one needs none. A demo CFD on margin (S99) needs its value
-    # at the policy's leverage, never HFM's own (a far smaller share).
+    # at the policy's leverage, never the broker's own (a far smaller share), out of what the
+    # account has free on margin (S141b).
     lev = p.margin_for(ctx.instrument.venue_key, ctx.instrument.asset_class, a.kind)
     held_back = r.notional / lev if lev is not None else r.notional
     needed = held_back + fees if r.exposure_increasing else ZERO
-    free_cash = a.cash_available - reserved
-    if needed > free_cash:
+    free = a.cash_available - reserved if lev is None else _free_margin(ctx, p)
+    name = "free cash" if lev is None else "free margin"
+    if free is None:
+        return _r("R07", "Exposure and buying power", Status.UNKNOWN, "equity unknown")
+    if needed > free:
         return _r(
             "R07",
             "Exposure and buying power",
             Status.FAIL,
-            f"needs {needed:.2f} incl. estimated fees; free cash is {free_cash:.2f}",
-            free_cash=free_cash,
+            f"needs {needed:.2f} incl. estimated fees; {name} is {free:.2f}",
+            free_cash=free,
         )
     return _r(
         "R07",
         "Exposure and buying power",
         Status.PASS,
-        f"gross exposure after trade {gross_after:.2f}; free cash {free_cash:.2f}",
+        f"gross exposure after trade {gross_after:.2f}; {name} {free:.2f}",
         gross_after=gross_after,
     )
 
@@ -503,6 +537,21 @@ def r12_duplicates(ctx: RiskContext, p: RiskPolicyParams) -> CheckResult:
     a, r = ctx.account, ctx.request
     if a.open_orders is None:
         return _r("R12", "Duplicates and conflicts", Status.UNKNOWN, "open orders unknown")
+    if r.exposure_increasing:
+        # One direction per account and market (S141b): the books hold no short beside a long, nor
+        # a long beside a short (``fills.apply_fill``), while a hedging MT5 account opens the one
+        # beside the other. That fill could not be booked, and every account would be blocked.
+        if a.positions is None:
+            return _r("R12", "Duplicates and conflicts", Status.UNKNOWN, "positions unknown")
+        holding = _position(ctx, r.instrument_key)
+        if (holding < ZERO) if r.side == "BUY" else (holding > ZERO):
+            return _r(
+                "R12",
+                "Duplicates and conflicts",
+                Status.FAIL,
+                f"a {'sold' if r.side == 'BUY' else 'bought'} position in this instrument is open: "
+                "an account holds one direction at a time",
+            )
     same = [o for o in a.open_orders if o.instrument_key == r.instrument_key and not o.reduce_only]
     if any(o.side == r.side for o in same):
         return _r(
@@ -769,11 +818,11 @@ def r20_live_activation(ctx: RiskContext, _p: RiskPolicyParams) -> CheckResult:
         return _r("R20", name, Status.UNKNOWN, "holdings or open orders are unknown")
     held = ZERO
     for pos in a.positions:
-        if pos.quantity <= 0:
+        if pos.quantity == ZERO:
             continue
         if pos.mark_price is None:
             return _r("R20", name, Status.UNKNOWN, f"no fresh mark for {pos.instrument_key}")
-        held += pos.quantity * pos.mark_price
+        held += abs(pos.quantity * pos.mark_price)  # a short is committed money too (S141b)
     resting = sum(
         (o.remaining_quantity * o.limit_price for o in a.open_orders if not o.reduce_only),
         ZERO,

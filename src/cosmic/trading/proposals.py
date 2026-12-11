@@ -347,7 +347,7 @@ def _context_json(ctx: RiskContext) -> dict[str, Any]:
                 "cash_available": a.cash_available,
                 "equity": a.equity,
                 "unknown_orders": a.unknown_orders,
-                "open_orders": len(a.open_orders or ()),
+                "open_orders": None if a.open_orders is None else len(a.open_orders),
             },
             "market": {
                 "bid": m.bid,

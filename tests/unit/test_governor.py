@@ -101,3 +101,16 @@ def test_the_day_breaker_holds_for_the_day_once_tripped() -> None:
     assert v.multiplier == 0 and v.halted is not None
     assert "reached the breaker (now 4 % of the day's start)" in v.halted
     assert governor.verdict(governor.on_day(s, date(2026, 12, 9))).halted is None
+
+
+def test_a_step_held_from_a_longer_streak_is_not_said_as_the_present_one() -> None:
+    """Robot B's demo, 2026-12-05 to 12-09: six losses (x0.5 from the fifth), one win, three
+    losses. The step is still held, for two wins or a new best; three losses alone are x0.75."""
+    s = governor.start(Kind.DEMO, D(1000))
+    for k, net in enumerate([-1, -1, -1, -1, -1, -1, 4, -1, -1, -1]):
+        s = governor.closed(s, D(net))
+        if k == 5:
+            assert governor.verdict(s).why == "after 6 losses in a row x0.5"
+    v = governor.verdict(s)
+    assert (s.losses, v.multiplier) == (3, D("0.5"))
+    assert v.why == "after a losing streak x0.5 (until 2 wins or a new best)"

@@ -142,9 +142,11 @@ def verdict(s: State) -> Verdict:
     m = min(streak, fall)
     parts = []
     if streak < ONE:
+        # this many losses in a row only when they are what reached the step: one held from a
+        # longer streak before a win is said as such (S141b: "after 3 losses in a row x0.5")
         parts.append(
             f"after {s.losses} losses in a row x{streak.normalize():f}"
-            if s.losses
+            if s.losses and of_streak(s.losses) == streak
             else f"after a losing streak x{streak.normalize():f} (until {REARM_WINS} wins or a "
             "new best)"
         )
