@@ -5,16 +5,17 @@ against the other is never opened: the books hold one direction at a time."""
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import Decimal as D
 from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import func, select, text, update
 
 from cosmic.core.config import Settings
 from cosmic.db.engine import Database
-from cosmic.db.schema_execution import post_trade_reviews, trade_intents
+from cosmic.db.schema_execution import fills, orders, post_trade_reviews, trade_intents
 from cosmic.db.schema_gold import gold_hfm_decisions
 from cosmic.gold import hfm_demo, robot_setup
 from cosmic.reporting import gold_training
@@ -60,7 +61,11 @@ SELLS = Case(
 
 @pytest.mark.parametrize("case", [BUYS, SELLS], ids=["bought", "sold"])
 async def test_two_trades_open_at_once_each_keep_their_own_result_and_exit(
-    settings: Settings, db: Database, tmp_path: Path, case: Case
+    settings: Settings,
+    db: Database,
+    tmp_path: Path,
+    case: Case,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The second trade closes at its stop, 1.90 lost; then the first by hand, 0.70 won; each
     costs 0.06 in commission. The books hold both at their average price and say 0.10 and 1.10
@@ -128,8 +133,31 @@ async def test_two_trades_open_at_once_each_keep_their_own_result_and_exit(
                 assert D(parts["residual"]) == 0
         # The page of the robots' closed trades: each trade's own entry, exit, result and the
         # furthest it went each way, from Exness's own candles.
+        asked: list[tuple[Any, ...]] = []
+        went = gold_training._excursion
+
+        async def noted(conn: Any, *args: Any) -> Any:
+            asked.append(args)
+            return await went(conn, *args)
+
+        monkeypatch.setattr(gold_training, "_excursion", noted)
         async with db.connect() as conn:
             listed = {t.entry: t for t in await gold_training.trades(conn)}
+            moments = {
+                r.intent_id: (r.first, r.last)
+                for r in await conn.execute(
+                    select(
+                        orders.c.intent_id,
+                        func.min(fills.c.filled_at).label("first"),
+                        func.max(fills.c.filled_at).label("last"),
+                    )
+                    .join(fills, fills.c.order_id == orders.c.id)
+                    .group_by(orders.c.intent_id)
+                )
+            }
+        # How far each went is taken between its own fills, with the spread at its decision.
+        assert {args[-3:-1] for args in asked} == set(moments.values())
+        assert {args[-1] for args in asked} == {D("0.30")}
         for pos, out, net in ((second, case.exits[0], "-1.96"), (first, case.exits[1], "0.64")):
             t = listed[pos.price_open]
             assert (t.side, t.exit, t.net) == (case.side, D(out), D(net))
@@ -206,3 +234,36 @@ async def test_no_trade_is_opened_against_an_open_one(
         assert done == [f"{m.id}:REFUSED"]
         assert "an account holds one direction at a time" in why
         assert list(t1.positions) == [held]
+
+
+async def test_how_far_a_trade_went_is_taken_while_it_was_open_at_the_price_it_closes_at(
+    settings: Settings, db: Database
+) -> None:
+    """Qodo's review of PR #10: the candles are the bid's, and a SELL closes at the ask. A minute
+    before the trade, or after it, does not count."""
+    h, _, _, w = await _exness_world(settings, db)
+    await w.candles("1m", [4100.0] * 8, half=1.0)
+    key = "CFD:XAU/USD@EXNESS"
+    last = h.env.clock.now().replace(second=0, microsecond=0) - timedelta(minutes=1)
+    minute = [last - timedelta(minutes=7 - k) for k in range(8)]
+    far = {2: ("3900", "4300"), 3: ("4098", "4103"), 4: ("4097", "4101"), 5: ("3900", "4300")}
+    async with db.transaction() as conn:
+        for k, (low, high) in far.items():
+            done = await conn.execute(
+                text(
+                    "UPDATE bars SET low = :l, high = :h WHERE timeframe = '1m' AND open_time = :t"
+                ),
+                {"l": D(low), "h": D(high), "t": minute[k]},
+            )
+            assert done.rowcount == 1, k
+    a, b = minute[3] + timedelta(seconds=5), minute[4] + timedelta(seconds=50)
+    async with db.connect() as conn:
+
+        async def went(side: str, entry: str, spread: D | None, start: Any = a) -> Any:
+            return await gold_training._excursion(conn, key, side, D(1), D(entry), start, b, spread)
+
+        assert await went("BUY", "4100.30", D("0.30")) == (D("-3.30"), D("2.70"))
+        assert await went("SELL", "4100.00", D("0.30")) == (D("-3.30"), D("2.70"))
+        assert await went("SELL", "4100.00", None) == (None, None)  # the ask is not known
+        assert await went("BUY", "4100.30", None) == (D("-3.30"), D("2.70"))
+        assert await went("BUY", "4100.30", D("0.30"), None) == (None, None)  # no entry fill

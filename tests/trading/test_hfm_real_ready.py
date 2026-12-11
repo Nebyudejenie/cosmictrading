@@ -177,6 +177,17 @@ async def test_recovery_is_shown_from_a_real_outage(
         emu.number = mine
         await _snapshot_until(h, lambda s: s["account"]["fingerprint"] == own[0])
         assert await h.reconcile() == ()
+        # Reconnecting, then signed in to another account: that reconnect did not end in a recovery
+        # (Qodo's review of PR #10). Its incident is closed because another took its place.
+        emu.currency = ""
+        await _snapshot_until(h, lambda s: not s["account"]["currency"])
+        assert await h.reconcile() != ()
+        emu.currency, emu.number = "USD", 55443322
+        await _snapshot_until(h, lambda s: s["account"]["fingerprint"] != own[0])
+        assert await h.reconcile() != ()
+        emu.number = mine
+        await _snapshot_until(h, lambda s: s["account"]["fingerprint"] == own[0])
+        assert await h.reconcile() == ()
         checks = await _checks(h)
     assert _evidence(checks, "It recovers by itself")[0].startswith("2 warnings of HFM unreachable")
 

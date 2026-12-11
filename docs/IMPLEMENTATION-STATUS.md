@@ -3960,6 +3960,16 @@ Faults in how trades are recorded and allowed, three found while answering Qodo'
 - **The portfolio and the morning report show each account's own limits** (`queries.portfolio`, `policy.for_account`). They showed the policy's 20 % drop for every account, while the risk check judged Robot A's demo at its own 30 % and Robot B's at 60 %.
 - **One outage is told once by the account's own alarm too** (found by a second review of S141a). A terminal that is back but still loading its account was "healthy again" in Broker Connections, so a silence after it rang the owner's phone a second time. It is now "MT5 is reconnecting" (DEGRADED): an open alarm stays open, and on its own it is said in the portal only (`connections.check_health`).
 - **HFM's recovery check counts only outages that can end by themselves:** a silence and a reconnect, not another account or another currency on the terminal, which somebody ends (S141a had counted all; the page is hidden while HFM is dormant).
+- **Qodo's review of PR #10 (2 High, 6 Medium), all fixed:**
+  - **High: two entries of one account at the same moment.** The execution cycle and a robot's own sending could each authorise another approved entry of the account, neither seeing the other's order. They are now taken one at a time per account. It never happened; it is older than S141b.
+  - **High: cash from before a fill beside positions from after it.** The equity could be too high by a whole trade for one check. The account's cash, positions, open orders and result of the day are now read as of one moment (`context_builder.books_now`, which Robot B's own sizing uses too), or they are unknown and the check does not pass. Older than S141b too.
+  - **An exit whose id sorts before its entry's** (another process's clock) still gives the trade's own result: its entries are taken first.
+  - **How far a trade went** (the training page): between its first entry fill and its last exit fill, not its proposal and its review; a SELL at the ask, from the spread at its decision.
+  - **A real account's terminal that has been loading for 2 minutes** is told on Telegram, once (the bridge's own alert is for demos), and it hides no other warning. A short reconnect stays in the portal.
+  - **An unknown cash** is shown as UNKNOWN, never as 0.00.
+  - **Robot B's stop for good** takes its waiting entries back before it writes its record, as Robot A's does, so it cannot deadlock with a send of one of them.
+  - **HFM's recovery check** does not count an outage closed because another cause took its place.
+  - **The release steps** in the runbook pause Robot B first, since it decides every minute; start only if nothing is open after the close; resume it only if its last trade today did not lose (RESUME counts its losses in a row from 0 again).
 - **GitHub's own check runs to its end again.** Its limit was 30 minutes and the full suite takes over an hour, so every run was cancelled; the limit is now 3 hours (`.github/workflows/ci.yml`).
 - **Unchanged:** the books (position, average cost, cash), the reconciliation, the robots' rules, sizes, stops, daily limits and number of trades, and every order route.
 - **Tests:**
@@ -3969,6 +3979,8 @@ Faults in how trades are recorded and allowed, three found while answering Qodo'
   - `tests/unit/test_attribution.py`: the parts of a SELL add up.
   - `tests/unit/test_governor.py`: a step held from a longer streak.
   - `tests/trading/test_robots_on_exness.py`: the morning report names Robot A's own 30 %.
+  - `tests/trading/test_one_moment.py`: two approved entries executed at once (one is sent); a fill booked while the account is read (and an unknown cash said, not shown as 0); a trade closing while it is read; Robot B's size of one moment. Each fails without its fix.
+  - `tests/trading/test_robots_on_exness.py::test_robot_b_s_stop_for_good_never_deadlocks_with_a_send_of_its_entry`; `tests/trading/test_broker_connections.py::test_a_real_account_still_loading_after_two_minutes_is_told_once`. Each fails without its fix.
   - `tests/trading/test_broker_connections.py`: a reconnect on its own, and one in the middle of an outage; `tests/trading/test_hfm_real_ready.py`: another account is no outage that ends by itself.
 
 ## Development stopped by the owner (2026-12-10)

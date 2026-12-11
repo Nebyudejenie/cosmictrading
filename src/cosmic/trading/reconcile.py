@@ -84,6 +84,7 @@ IN_FLIGHT = NOT_FOUND_GRACE  # an order created or sent this recently may still 
 # the venue-unreachable incident's own causes
 RECONNECTING = ":reconnecting"
 CAUSES = ("", ":money", ":other-account", RECONNECTING)
+CAUSE_CHANGED = "the reason changed"  # its resolution when another cause takes its place
 
 
 async def _open(conn: AsyncConnection, key: str) -> bool:
@@ -597,7 +598,7 @@ class Reconciler:
                 for c in CAUSES:
                     if base + c != unreachable_key:
                         await resolve_by_key(
-                            conn, dedup_key=base + c, now=now, resolution="the reason changed"
+                            conn, dedup_key=base + c, now=now, resolution=CAUSE_CHANGED
                         )
                 held, active = await _exposure(conn, account_id)
                 critical = bool(held or active) and not quiet

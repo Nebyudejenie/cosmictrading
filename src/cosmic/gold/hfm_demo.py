@@ -55,7 +55,7 @@ from cosmic.core.money import ZERO
 from cosmic.db.engine import Database
 from cosmic.db.schema_execution import trade_intents, trading_mandates
 from cosmic.db.schema_gold import gold_hfm_decisions, gold_hfm_selftests
-from cosmic.db.schema_trading import accounts, bridge_fast, bridge_state, positions
+from cosmic.db.schema_trading import accounts, bridge_fast, bridge_state
 from cosmic.gold import (
     analysis,
     controls,
@@ -73,7 +73,7 @@ from cosmic.market import data as md
 from cosmic.market import hfm_candles
 from cosmic.notify.outbox import notify_owners
 from cosmic.ops.incidents import is_open
-from cosmic.trading import adaptive_risk, flags, ledger, mandates
+from cosmic.trading import adaptive_risk, flags, mandates
 from cosmic.trading.accounts import Account, get_account
 from cosmic.trading.brokers import mt5_bridge
 from cosmic.trading.brokers.mt5_bridge import (
@@ -83,7 +83,7 @@ from cosmic.trading.brokers.mt5_bridge import (
     SHORTS_VERSION,
     bridge_version,
 )
-from cosmic.trading.context_builder import mark_price
+from cosmic.trading.context_builder import books_now, mark_price
 from cosmic.trading.policy import (
     MAX_ACCOUNT_DRAWDOWN_PCT,
     AccountLimits,
@@ -295,14 +295,14 @@ def trade_budget(m: mandates.Mandate, base: Decimal | None) -> Decimal:
 async def balance_base(conn: AsyncConnection, account: Account, now: datetime) -> Decimal | None:
     """What a trade's share is taken of (S134): the account's balance in its books, or its
     equity when that is lower (a trade open at a loss), so that an open loss shrinks the next
-    trade too. None while an open trade has no fresh price."""
-    cash = await ledger.book_balance(conn, account.id, "CASH", account.base_currency)
-    balance = equity = cash
-    for p in await conn.execute(
-        select(positions.c.instrument_id, positions.c.quantity, positions.c.avg_cost).where(
-            positions.c.account_id == account.id, positions.c.quantity != 0
-        )
-    ):
+    trade too. None while an open trade has no fresh price, or while fills are being booked: the
+    cash and the trades are of one moment (S141b)."""
+    books = await books_now(conn, account, now)
+    if books.cash is None:
+        return None
+    balance: Decimal = books.cash
+    equity: Decimal = books.cash
+    for p in books.positions:
         mark = await mark_price(conn, p.instrument_id, now)
         if mark is None or p.avg_cost is None:
             return None
@@ -576,6 +576,10 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         res = await controls.results(conn, m, ctl, now, held, price.bid, price.ask)
         verdict = controls.judge(m, ctl, res, learning=learn)
         if verdict is not None:
+            if verdict[0] in controls.SHUT:
+                # Its entries first, then the stop's audit record, as ``trend_test.latch``: a send
+                # of one of them locks in that order too, so the two never deadlock (S141b)
+                await controls.withdraw_entries(conn, m, verdict[1], now)
             await controls.set_status(
                 conn, m.id, verdict[0], verdict[1], now=now, actor=controls.ACTOR
             )
@@ -859,7 +863,10 @@ async def _decide_m1(
     if of_balance(m):  # S134: its share of the balance at this trade, never more
         base = await balance_base(conn, account, now)
         if base is None:
-            return no("WAIT — its balance is not known now: an open trade has no fresh price")
+            return no(
+                "WAIT — its balance is not known now: an open trade has no fresh price, or a "
+                "trade is being booked"
+            )
     budget = trade_budget(m, base)
     qty, why = size(
         budget,

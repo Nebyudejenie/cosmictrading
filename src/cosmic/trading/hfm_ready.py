@@ -44,7 +44,7 @@ from cosmic.trading.accounts import Account, get_account
 from cosmic.trading.authority import LIVE_ADAPTERS
 from cosmic.trading.brokers import mt5_bridge
 from cosmic.trading.brokers.hfm_trade_check import session_closed
-from cosmic.trading.reconcile import RECONNECTING
+from cosmic.trading.reconcile import CAUSE_CHANGED, RECONNECTING
 from cosmic.trading.rehearsal import REHEARSALS
 
 ACCOUNT = "hfm-demo"
@@ -323,7 +323,12 @@ async def _recovers(conn: AsyncConnection, now: datetime) -> Check:
                 incidents.c.resolved_at,
                 incidents.c.resolved_by,
             )
-            .where(incidents.c.dedup_key.in_(OUTAGES), incidents.c.opened_at >= now - MONTH)
+            .where(
+                incidents.c.dedup_key.in_(OUTAGES),
+                incidents.c.opened_at >= now - MONTH,
+                # closed because another cause took its place: the account was not back yet
+                incidents.c.resolution.is_distinct_from(CAUSE_CHANGED),
+            )
             .order_by(incidents.c.opened_at)
         )
     )

@@ -14,6 +14,7 @@
 3. **The review is right for a SELL:** its exit is the orders that closed it, its parts and its slippage have a SELL's signs.
 4. **A short counts against the real-money cap (R20) as a long does.** It was left out. Real trading stays off; no account can reach this check today.
 5. **An account holds one direction at a time in a market** (R12, for every account, the owner's demo and real money too): an entry against an open position is refused, and one while the positions are unknown is not judged safe. Exits and stops are not touched. Robot B's decision says it plainly first: "WAIT — a BUY is open: it holds one direction at a time".
+6. **A check judges one moment of the account** (found by Qodo's review of PR #10). Entries of one account are authorised one at a time (an advisory lock in `execution/entry.py`, taken before the account is read), so the second sees the first one's order. Its cash, positions, open orders and result of the day are read again when a fill was booked meanwhile (`context_builder.books_now`, by the ledger's length); when fills keep coming, they are unknown and no check that needs them passes.
 
 ## Consequences
 
@@ -21,6 +22,6 @@
 - **A trade against an open one** waits until that one is closed, on every account. The page for trades by hand still says "a hedge" beside such a trade; its order is refused with the reason.
 - **Robot A** holds one trade at a time: nothing changes for it.
 - **The robots' counts** (losses in a row, won and lost, R, the learning card, the Cent book) are each trade's own from the next closed trade on. Past reviews are append-only and stay as written.
-- **When to release it, or roll it back:** only while no account holds an open trade that was open beside one already closed. Two such trades reviewed by different versions would not add up to what the account made (each version alone does). The runbook's rule for any release (§8: nothing open on any terminal) covers it.
+- **When to release it, or roll it back:** only while no account holds an open trade that was open beside one already closed. Two such trades reviewed by different versions would not add up to what the account made (each version alone does). Only Robot B holds two at once: the runbook's release steps (§8) pause it first and wait until nothing is open.
 - **The training page** takes the exit price and the slippage from the fills, so past SELLs are right there too. Its "how far it went" columns read the trade's own broker's candles: they read HFM's alone, so every trade at Exness had none. The page of a SELL reviewed before S141b says that its parts are not shown, and that its result is the books'.
 - **The owner's own Exness demo** has the policy's 50 times at most. An ounce holds back about 75 USD of its roughly 100, so a second ounce is still refused, bought or sold.

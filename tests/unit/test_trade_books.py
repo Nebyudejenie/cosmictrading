@@ -120,6 +120,16 @@ def test_a_fee_taken_in_the_metal_is_counted_at_what_it_cost() -> None:
     assert own_result(trade, base="XAU", quote="USD") == won
 
 
+def test_an_exit_whose_id_sorts_before_its_entry_still_gives_the_trades_own_result() -> None:
+    """Qodo's review of PR #10: a fill's id comes from the clock of the process that booked it. After
+    a clock step the exit sorts first; the trade's own result is the same."""
+    for side, out, won in (("BUY", D(4101), D("0.94")), ("SELL", D(4099), D("0.94"))):
+        entry = Fill(side, "ENTRY", D(1), D(4100), D("0.03"))
+        exit_ = Fill("SELL" if side == "BUY" else "BUY", "EXIT", D(1), out, D("0.03"))
+        assert own_result([entry, exit_], base="XAU", quote="USD") == won
+        assert own_result([exit_, entry], base="XAU", quote="USD") == won
+
+
 def test_exits_that_do_not_fit_the_entry_leave_the_result_to_the_books() -> None:
     entry = Fill("BUY", "ENTRY", D(1), D(4100))
     for odd in (

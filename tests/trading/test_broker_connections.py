@@ -359,6 +359,71 @@ async def test_a_reconnecting_terminal_is_not_healthy_yet_and_is_not_told_again(
         quiet.discard(BRIDGE_2)
         assert await look() == ("OK", None, [])
         assert await told() == ["cent: DOWN"]
+        # Algo Trading off while it reloads: that warning is not hidden by the reload (S141b)
+        emus[BRIDGE_2].algo_trading = False
+        emus[BRIDGE_2].currency = ""
+        assert await look() == ("DEGRADED", "Algo Trading is off in MT5", ["WARNING"])
+        assert await told() == ["cent: DOWN", "cent: DEGRADED"]
+
+
+async def test_a_real_account_still_loading_after_two_minutes_is_told_once(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """Qodo's review of PR #10: the bridge's own alert about a reconnect that lasts is for demos. A
+    real account (read-only) that never finishes loading is told by this alarm, once; a short
+    reconnect is said in the portal only, as a demo's."""
+    emu = MT5Emulator()
+    h = await build(settings, db, emu)
+    emus = _emus(h, emu)
+    clock = h.env.clock
+    async with db.transaction() as conn:  # the owner's Telegram is linked
+        await conn.execute(update(users).values(telegram_user_id=777))
+    async with terminals(db, clock, settings, emus, tmp_path):
+        real = await _add(
+            db,
+            h,
+            settings,
+            login=66666666,
+            password=REAL_INVESTOR,
+            slot=BRIDGE_REAL,
+            declared="REAL",
+            nickname="real 100",
+            server=LIVE,
+        )
+        assert await verify_now(db, clock, real) == "DONE"
+        async with db.transaction() as conn:
+            await connections.save(conn, real, actor=OWNER, now=clock.now())
+
+        async def look() -> tuple[str, list[str], list[str]]:
+            await _settle(*emus.values())
+            await connections.check_health(db, clock.now())
+            open_ = [r.severity for r in await _open_incident(db, f"broker.connection:{real}")]
+            async with db.connect() as conn:
+                rows = await conn.execute(
+                    select(notifications.c.payload).where(notifications.c.channel == "TELEGRAM")
+                )
+            titles = [r.payload["alert"]["title"] for r in rows if "alert" in r.payload]
+            return (
+                (await _get(db, real)).health,
+                open_,
+                [t for t in titles if t.startswith("real 100: ")],
+            )
+
+        assert await look() == ("OK", [], [])
+        emus[BRIDGE_REAL].currency = ""  # a short one
+        assert await look() == ("DEGRADED", ["INFO"], [])
+        clock.advance(seconds=60)
+        emus[BRIDGE_REAL].currency = "USD"
+        assert await look() == ("OK", [], [])
+        emus[BRIDGE_REAL].currency = ""  # one that lasts
+        assert await look() == ("DEGRADED", ["INFO"], [])
+        clock.advance(seconds=119)
+        assert await look() == ("DEGRADED", ["INFO"], [])
+        clock.advance(seconds=1)
+        told = ("DEGRADED", ["WARNING"], ["real 100: DEGRADED"])
+        assert await look() == told
+        clock.advance(seconds=30)
+        assert await look() == told
 
 
 async def _settle(*emus: MT5Emulator, rounds: int = 8) -> None:

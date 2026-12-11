@@ -204,7 +204,7 @@ async def order_detail(conn: AsyncConnection, order_id: uuid.UUID) -> dict[str, 
 @dataclass
 class AccountView:
     account: Account
-    cash: Decimal
+    cash: Decimal | None
     equity: Decimal | None
     unrealized: Decimal | None
     realized_today: Decimal | None
@@ -300,7 +300,7 @@ async def portfolio(conn: AsyncConnection, now: datetime) -> list[AccountView]:
         views.append(
             AccountView(
                 account=acct,
-                cash=state.cash_available or ZERO,
+                cash=state.cash_available,
                 equity=state.equity,
                 unrealized=state.unrealized_pnl,
                 realized_today=state.realized_pnl_today,

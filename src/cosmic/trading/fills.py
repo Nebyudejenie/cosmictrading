@@ -84,7 +84,21 @@ def own_result(trade: Iterable[Any], *, base: str, quote: str) -> Decimal | None
     has the very result the books realized; with another open beside it, the books hold one
     average cost for both, and a part of one's result is written to the other.
 
+    The order comes from the fills' ids, and an id from the clock of the process that booked it:
+    after a clock step an exit may sort before its own entry (Qodo's review of PR #10). Its
+    entries are then taken first; a trade that is flat has the same result either way.
+
     None when its exits do not fit its own entry: the books' figure then stands."""
+    booked = list(trade)
+    got = _replay(booked, base=base, quote=quote)
+    if got is None:
+        entries_first = sorted(booked, key=lambda f: f.purpose != "ENTRY")  # stable: order kept
+        got = _replay(entries_first, base=base, quote=quote)
+    return got
+
+
+def _replay(trade: Iterable[Any], *, base: str, quote: str) -> Decimal | None:
+    """``own_result``'s arithmetic over the fills in this order."""
     held, avg, total = ZERO, None, ZERO
     for f in trade:
         entry = f.purpose == "ENTRY"

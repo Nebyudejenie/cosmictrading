@@ -236,14 +236,19 @@ async def _excursion(
     side: str,
     ounces: Decimal,
     entry: Decimal | None,
-    a: datetime,
-    b: datetime,
+    a: datetime | None,
+    b: datetime | None,
+    spread: Decimal | None,
 ) -> tuple[Decimal | None, Decimal | None]:
-    """MAE and MFE from the trade's own broker's 1-minute candles (bid) while it was open:
-    Exness's, or HFM's for the trades made there (S141b: they were HFM's alone, so every trade
-    at Exness had none)."""
+    """MAE and MFE from the trade's own broker's 1-minute candles between its first entry fill
+    and its last exit fill, the minutes of both included: Exness's, or HFM's for the trades made
+    there (S141b: they were HFM's alone, so every trade at Exness had none). The candles are the
+    bid's. A BUY closes at the bid; a SELL at the ask, so its figures are from the bid plus the
+    spread at its decision, and unknown without one (Qodo's review of PR #10)."""
     source = SOURCES.get(instrument)
-    if entry is None or source is None:
+    if entry is None or source is None or a is None or b is None:
+        return None, None
+    if side != "BUY" and spread is None:
         return None, None
     row = (
         await conn.execute(
@@ -264,6 +269,8 @@ async def _excursion(
     low, high = Decimal(str(row[0])), Decimal(str(row[1]))
     if side == "BUY":
         return min((low - entry) * ounces, ZERO), max((high - entry) * ounces, ZERO)
+    assert spread is not None
+    low, high = low + spread, high + spread  # the ask
     return min((entry - high) * ounces, ZERO), max((entry - low) * ounces, ZERO)
 
 
@@ -278,18 +285,21 @@ def _worse_than_limit(side: str, entry: Decimal | None, limit: Decimal | None) -
 async def trades(conn: AsyncConnection, limit: int = 500) -> list[Trade]:
     """The robots' closed trades at their brokers, newest last. The exit price is the average of
     the fills that closed the trade: a review written before S141b holds a SELL's entry price
-    there."""
-    closed_at_price = (
+    there. How far it went is taken between its fills, not between its proposal and its review."""
+    entered = orders.c.purpose == "ENTRY"
+    of_fills = (
         select(
             orders.c.intent_id,
-            (func.sum(fills.c.quantity * fills.c.price) / func.sum(fills.c.quantity)).label(
-                "exit_price"
-            ),
+            (
+                func.sum(fills.c.quantity * fills.c.price).filter(~entered)
+                / func.sum(fills.c.quantity).filter(~entered)
+            ).label("exit_price"),
+            func.min(fills.c.filled_at).filter(entered).label("first_fill"),
+            func.max(fills.c.filled_at).filter(~entered).label("last_fill"),
         )
         .join(fills, fills.c.order_id == orders.c.id)
-        .where(orders.c.purpose != "ENTRY")
         .group_by(orders.c.intent_id)
-        .subquery("closed_at_price")
+        .subquery("of_fills")
     )
     rows = list(
         await conn.execute(
@@ -303,11 +313,13 @@ async def trades(conn: AsyncConnection, limit: int = 500) -> list[Trade]:
                 trading_mandates.c.timeframe.label("tf"),
                 accounts.c.alias.label("account_alias"),
                 instruments.c.canonical_key,
-                closed_at_price.c.exit_price,
+                of_fills.c.exit_price,
+                of_fills.c.first_fill,
+                of_fills.c.last_fill,
             )
             .join(post_trade_reviews, post_trade_reviews.c.intent_id == trade_intents.c.id)
             .join(instruments, instruments.c.id == trade_intents.c.instrument_id)
-            .outerjoin(closed_at_price, closed_at_price.c.intent_id == trade_intents.c.id)
+            .outerjoin(of_fills, of_fills.c.intent_id == trade_intents.c.id)
             .join(accounts, accounts.c.id == trade_intents.c.account_id)
             .join(
                 trading_mandates,
@@ -336,8 +348,11 @@ async def trades(conn: AsyncConnection, limit: int = 500) -> list[Trade]:
         net = _d(r.realized_pnl) or ZERO
         risk = _d(sizing.get("planned_max_loss"))
         opened = r.created_at
+        bid = decision.bid if decision is not None else None
+        ask = decision.ask if decision is not None else None
+        spread = (ask - bid) if bid is not None and ask is not None else None
         mae, mfe = await _excursion(
-            conn, r.canonical_key, r.side, ounces, entry, opened, r.closed_at
+            conn, r.canonical_key, r.side, ounces, entry, r.first_fill, r.last_fill, spread
         )
         opinion = (
             await conn.execute(
@@ -348,8 +363,6 @@ async def trades(conn: AsyncConnection, limit: int = 500) -> list[Trade]:
             )
         ).first()
         reasons = list(decision.reasons) if decision is not None else []
-        bid = decision.bid if decision is not None else None
-        ask = decision.ask if decision is not None else None
         out.append(
             Trade(
                 intent_id=r.id,
@@ -362,7 +375,7 @@ async def trades(conn: AsyncConnection, limit: int = 500) -> list[Trade]:
                 ounces=ounces,
                 entry=entry,
                 exit=_d(r.exit_price),
-                spread=(ask - bid) if bid is not None and ask is not None else None,
+                spread=spread,
                 stop_distance=abs(entry - stop) if entry is not None and stop is not None else None,
                 take_profit_distance=abs(target - entry)
                 if entry is not None and target is not None

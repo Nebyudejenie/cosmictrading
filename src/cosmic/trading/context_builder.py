@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -23,7 +24,7 @@ from cosmic.trading import ledger, live
 from cosmic.trading.accounts import Account
 from cosmic.trading.brokers.base import VenueQuote
 from cosmic.trading.modes import SIMULATED_ACCOUNT_KINDS, Mode
-from cosmic.trading.orders import TERMINAL, OrderStatus, count_unknown, list_orders
+from cosmic.trading.orders import TERMINAL, OrderRow, OrderStatus, count_unknown, list_orders
 from cosmic.trading.policy import RiskPolicyParams, active_policy
 from cosmic.trading.risk.context import (
     AccountState,
@@ -172,6 +173,52 @@ async def drawdown_from(conn: AsyncConnection, account: Account) -> datetime | N
     return policy.drawdown_from(account.alias, account.kind)
 
 
+BOOK_READS = 3  # how often the books are read again when a fill was booked meanwhile
+
+
+@dataclass(frozen=True)
+class Books:
+    """What an account's books hold at one moment. ``cash`` and ``realized_today`` are None when
+    they kept changing while they were read."""
+
+    cash: Decimal | None
+    positions: list[Any]  # the positions row, with the instrument's key and lot size
+    orders: list[OrderRow]  # still open
+    realized_today: Decimal | None
+
+
+async def books_now(conn: AsyncConnection, account: Account, now: datetime) -> Books:
+    """The account's cash, positions, open orders and result of the day, as of one moment (S141b,
+    Qodo's review of PR #10). Each query sees what is committed when it runs: a fill booked between
+    the cash and the positions would show its ounces beside the cash from before they were paid
+    for, an equity too high by the whole trade; one between the positions and the day's result
+    would count a closed trade twice. The ledger's length tells: they are read again when it grew.
+    When fills keep coming, the cash and the result are unknown, and no check that needs them
+    passes."""
+    day_start = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    for _ in range(BOOK_READS):
+        cash, size = await ledger.cash_and_size(conn, account.id, account.base_currency)
+        held = list(
+            await conn.execute(
+                select(positions, instruments.c.canonical_key, instruments.c.lot_size)
+                .join(instruments, instruments.c.id == positions.c.instrument_id)
+                .where(
+                    positions.c.account_id == account.id, positions.c.quantity != 0
+                )  # shorts too
+            )
+        )
+        resting = await list_orders(conn, account_id=account.id, statuses=NON_TERMINAL)
+        realized = await conn.scalar(
+            select(func.coalesce(func.sum(fills.c.realized_pnl), 0))
+            .join(orders_t, orders_t.c.id == fills.c.order_id)
+            .where(orders_t.c.account_id == account.id, fills.c.filled_at >= day_start)
+        )
+        _, after = await ledger.cash_and_size(conn, account.id, account.base_currency)
+        if after == size:
+            return Books(cash, held, resting, Decimal(realized or 0))
+    return Books(None, held, resting, None)
+
+
 async def account_state(
     conn: AsyncConnection,
     account: Account,
@@ -184,14 +231,8 @@ async def account_state(
     """The account now. ``policy``: the risk policy a check judges it by, so R08's history window
     comes from the very policy its threshold does (S139a, Qodo's third review); without it, the
     active one."""
-    cash = await ledger.book_balance(conn, account.id, "CASH", account.base_currency)
-    pos_rows = list(
-        await conn.execute(
-            select(positions, instruments.c.canonical_key, instruments.c.lot_size)
-            .join(instruments, instruments.c.id == positions.c.instrument_id)
-            .where(positions.c.account_id == account.id, positions.c.quantity != 0)  # shorts too
-        )
-    )
+    books = await books_now(conn, account, now)
+    cash, pos_rows, open_rows = books.cash, books.positions, books.orders
     pos_states: list[PositionState] = []
     equity: Decimal | None = cash
     unrealized: Decimal | None = ZERO
@@ -206,7 +247,6 @@ async def account_state(
                 equity += p.quantity * mark
             if unrealized is not None and p.avg_cost is not None:
                 unrealized += p.quantity * (mark - p.avg_cost)
-    open_rows = await list_orders(conn, account_id=account.id, statuses=NON_TERMINAL)
     keys = {
         r.id: r.canonical_key
         for r in await conn.execute(select(instruments.c.id, instruments.c.canonical_key))
@@ -226,12 +266,6 @@ async def account_state(
             entry_stops.get(o.intent_id) if o.purpose == "ENTRY" else None,
         )
         for o in open_rows
-    )
-    day_start = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-    realized_today = await conn.scalar(
-        select(func.coalesce(func.sum(fills.c.realized_pnl), 0))
-        .join(orders_t, orders_t.c.id == fills.c.order_id)
-        .where(orders_t.c.account_id == account.id, fills.c.filled_at >= day_start)
     )
     since = (
         policy.drawdown_from(account.alias, account.kind)
@@ -271,7 +305,7 @@ async def account_state(
         unknown_orders=await count_unknown(conn, account.id),
         equity=equity,
         high_water_mark=high_water,
-        realized_pnl_today=Decimal(realized_today or 0),
+        realized_pnl_today=books.realized_today,
         unrealized_pnl=unrealized,
         loss_streak=streak,
         active_intents_same_instrument_side=pending,

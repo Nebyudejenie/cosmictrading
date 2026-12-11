@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import record
@@ -129,6 +129,15 @@ class EntryExecution(ExecutionBase):
             intent = await get_intent(conn, intent_id, lock=True)
             if intent.status != "APPROVED":
                 return Outcome("SKIPPED", f"intent is {intent.status}")
+            if intent.effect in ("OPEN", "INCREASE"):
+                # One entry at a time per account (S141b, Qodo's review of PR #10): the cycle and a
+                # robot's own sending (``execute_approved``) may each hold another approved entry
+                # of this account at the same moment. The second waits here until the first one's
+                # order is committed, so its checks see it (R12's direction, R07's margin).
+                await conn.execute(
+                    text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                    {"k": f"entry-authority:{intent.account_id}"},
+                )
             # A real-money check is timed after the locks: the book's age includes any wait.
             checked_at = self.clock.now() if venue_quote is not None else now
             approval = (
