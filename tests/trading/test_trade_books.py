@@ -162,8 +162,8 @@ async def test_two_trades_open_at_once_each_keep_their_own_result_and_exit(
             t = listed[pos.price_open]
             assert (t.side, t.exit, t.net) == (case.side, D(out), D(net))
             assert t.slippage_bps is not None and t.slippage_bps < 0
-        assert listed[first.price_open].mae is not None
-        assert listed[first.price_open].mfe is not None
+        # No whole clock minute inside it: how far it went is not known from 1-minute candles.
+        assert listed[first.price_open].mae is None and listed[first.price_open].mfe is None
         # The trade's own page: the parts of its result. A SELL reviewed before S141b had them
         # worked out as a BUY's: not shown, and said.
         app = create_app(settings, db=db, clock=h.env.clock)
@@ -256,14 +256,31 @@ async def test_how_far_a_trade_went_is_taken_while_it_was_open_at_the_price_it_c
                 {"l": D(low), "h": D(high), "t": minute[k]},
             )
             assert done.rowcount == 1, k
-    a, b = minute[3] + timedelta(seconds=5), minute[4] + timedelta(seconds=50)
+    # It entered in minute 3 and left in minute 5: their extremes may come from before it and
+    # after it (Qodo's second review). Minute 4 is all its own, and its own exit price is.
+    a, b = minute[3] + timedelta(seconds=5), minute[5] + timedelta(seconds=5)
+    short = minute[4] + timedelta(seconds=50)
     async with db.connect() as conn:
 
-        async def went(side: str, entry: str, spread: D | None, start: Any = a) -> Any:
-            return await gold_training._excursion(conn, key, side, D(1), D(entry), start, b, spread)
+        async def went(
+            side: str,
+            entry: str,
+            out: str,
+            spread: D | None,
+            start: Any = a,
+            end: Any = b,
+        ) -> Any:
+            return await gold_training._excursion(
+                conn, key, side, D(1), D(entry), D(out), start, end, spread
+            )
 
-        assert await went("BUY", "4100.30", D("0.30")) == (D("-3.30"), D("2.70"))
-        assert await went("SELL", "4100.00", D("0.30")) == (D("-3.30"), D("2.70"))
-        assert await went("SELL", "4100.00", None) == (None, None)  # the ask is not known
-        assert await went("BUY", "4100.30", None) == (D("-3.30"), D("2.70"))
-        assert await went("BUY", "4100.30", D("0.30"), None) == (None, None)  # no entry fill
+        assert await went("BUY", "4100.30", "4100.80", D("0.30")) == (D("-3.30"), D("0.70"))
+        # Closed at its stop in minute 5, beyond all of minute 4: that price was reached.
+        assert await went("BUY", "4100.30", "4096.00", D("0.30")) == (D("-4.30"), D("0.70"))
+        assert await went("SELL", "4100.00", "4100.20", D("0.30")) == (D("-1.30"), D("2.70"))
+        assert await went("SELL", "4100.00", "4102.00", D("0.30")) == (D("-2.00"), D("2.70"))
+        assert await went("SELL", "4100.00", "4100.20", None) == (None, None)  # the ask unknown
+        assert await went("BUY", "4100.30", "4100.80", None) == (D("-3.30"), D("0.70"))
+        # Less than a whole minute open, or no entry fill: unknown, never a minute not its own.
+        assert await went("BUY", "4100.30", "4100.80", D("0.30"), end=short) == (None, None)
+        assert await went("BUY", "4100.30", "4100.80", D("0.30"), None) == (None, None)

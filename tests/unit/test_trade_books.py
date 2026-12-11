@@ -130,6 +130,25 @@ def test_an_exit_whose_id_sorts_before_its_entry_still_gives_the_trades_own_resu
         assert own_result([exit_, entry], base="XAU", quote="USD") == won
 
 
+def test_a_trade_whose_ids_are_out_of_order_and_that_left_dust_is_left_to_the_books() -> None:
+    """Qodo's second review of PR #10: a fee taken in the metal leaves dust, and dust keeps a cost
+    that depends on the order of the fills. With its entries first it would read 33.24, not the
+    49.90 it was booked with: the books' figure stands."""
+    bought = Fill("BUY", "ENTRY", D(2), D(100), D("0.001"), "XAU")
+    first = Fill("SELL", "EXIT", D(1), D(100))
+    again = Fill("BUY", "ENTRY", D(1), D(200))
+    last = Fill("SELL", "EXIT", D(1), D(200))
+    booked = own_result([bought, first, again, last], base="XAU", quote="USD")
+    assert booked is not None and booked.quantize(D("0.01")) == D("49.90")
+    assert own_result([first, bought, again, last], base="XAU", quote="USD") is None
+    # With nothing left, the order of the fills changes nothing.
+    last_two = Fill("SELL", "EXIT", D(2), D(200))
+    for order in ([bought, first, again, last_two], [first, bought, again, last_two]):
+        whole = [Fill(f.side, f.purpose, f.quantity, f.price) for f in order]
+        result = own_result(whole, base="XAU", quote="USD")
+        assert result is not None and result.quantize(D("0.01")) == D("100.00")
+
+
 def test_exits_that_do_not_fit_the_entry_leave_the_result_to_the_books() -> None:
     entry = Fill("BUY", "ENTRY", D(1), D(4100))
     for odd in (

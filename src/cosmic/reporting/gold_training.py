@@ -64,6 +64,7 @@ ROBOT_RULES = tuple(RULE_VERSIONS)
 # The source of each broker's own gold candles, by the instrument the trade was in.
 SOURCES = {f.instrument: f.source for f in (hfm_candles.HFM, hfm_candles.EXNESS)}
 SHARPE_DAYS = 20  # fewer trading days than this: no Sharpe ratio (too little to mean much)
+MINUTE = timedelta(minutes=1)  # one of the candles a trade's excursion is read from
 
 
 def session_of(at: datetime) -> str:
@@ -236,15 +237,19 @@ async def _excursion(
     side: str,
     ounces: Decimal,
     entry: Decimal | None,
+    exit_price: Decimal | None,
     a: datetime | None,
     b: datetime | None,
     spread: Decimal | None,
 ) -> tuple[Decimal | None, Decimal | None]:
-    """MAE and MFE from the trade's own broker's 1-minute candles between its first entry fill
-    and its last exit fill, the minutes of both included: Exness's, or HFM's for the trades made
-    there (S141b: they were HFM's alone, so every trade at Exness had none). The candles are the
-    bid's. A BUY closes at the bid; a SELL at the ask, so its figures are from the bid plus the
-    spread at its decision, and unknown without one (Qodo's review of PR #10)."""
+    """MAE and MFE while the trade was open: from the whole 1-minute candles of its own broker
+    between its first entry fill and its last exit fill, and from its own exit price. The minutes
+    it entered and left in also hold prices from before and after it (Qodo's second review of PR
+    #10), so a trade with no whole clock minute inside it has none (unknown). Exness's candles, or
+    HFM's for the trades made there (S141b: they were HFM's alone, so every trade at Exness had
+    none). The candles are the bid's. A BUY closes at the bid; a SELL at the ask, so its figures
+    are from the bid plus the spread at its decision, and unknown without one (Qodo's review of
+    PR #10)."""
     source = SOURCES.get(instrument)
     if entry is None or source is None or a is None or b is None:
         return None, None
@@ -259,18 +264,21 @@ async def _excursion(
                 instruments.c.canonical_key == instrument,
                 sources.c.key == source,
                 bars.c.timeframe == "1m",
-                bars.c.open_time >= a.replace(second=0, microsecond=0),
-                bars.c.open_time <= b,
+                bars.c.open_time >= a,
+                bars.c.open_time <= b - MINUTE,
             )
         )
     ).first()
     if row is None or row[0] is None:
         return None, None
     low, high = Decimal(str(row[0])), Decimal(str(row[1]))
+    if side != "BUY":
+        assert spread is not None
+        low, high = low + spread, high + spread  # the ask
+    if exit_price is not None:  # reached for certain, and perhaps in a minute left out above
+        low, high = min(low, exit_price), max(high, exit_price)
     if side == "BUY":
         return min((low - entry) * ounces, ZERO), max((high - entry) * ounces, ZERO)
-    assert spread is not None
-    low, high = low + spread, high + spread  # the ask
     return min((entry - high) * ounces, ZERO), max((entry - low) * ounces, ZERO)
 
 
@@ -352,7 +360,15 @@ async def trades(conn: AsyncConnection, limit: int = 500) -> list[Trade]:
         ask = decision.ask if decision is not None else None
         spread = (ask - bid) if bid is not None and ask is not None else None
         mae, mfe = await _excursion(
-            conn, r.canonical_key, r.side, ounces, entry, r.first_fill, r.last_fill, spread
+            conn,
+            r.canonical_key,
+            r.side,
+            ounces,
+            entry,
+            _d(r.exit_price),
+            r.first_fill,
+            r.last_fill,
+            spread,
         )
         opinion = (
             await conn.execute(

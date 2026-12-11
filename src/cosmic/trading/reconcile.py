@@ -802,11 +802,6 @@ async def adopt_venue_close(
         await orders.transition(
             conn, o, S.FILLED, source=Source.RECONCILE, now=now, detail={"reason": why}
         )
-        # The trade's result, once nothing of it is open or on its way (S85): without it a trade
-        # HFM closed (its take-profit, or the owner by hand) never reached the robot's results.
-        # While its stop order is still being settled this does nothing; the order's own
-        # settlement then writes it.
-        await create_review_if_closed(conn, intent_id=entry.intent_id, now=now)
         for stop in await list_orders(conn, intent_id=entry.intent_id):
             if stop.purpose in ("STOP_LOSS", "TAKE_PROFIT"):
                 await resolve_by_key(
@@ -836,6 +831,13 @@ async def adopt_venue_close(
                 **account_fields(account.alias, account.kind, account.broker_adapter),
             },
         )
+        # The trade's result, once nothing of it is open or on its way (S85): without it a trade
+        # HFM closed (its take-profit, or the owner by hand) never reached the robot's results.
+        # While its stop order is still being settled this does nothing; the order's own
+        # settlement then writes it. After the audit record, as that settlement does (S141b's
+        # review): the audit chain lets one of the two in at a time, so the later sees the other's
+        # work, and the result is written once and never missed.
+        await create_review_if_closed(conn, intent_id=entry.intent_id, now=now)
         if at_tp:
             await notify_alert(
                 conn,

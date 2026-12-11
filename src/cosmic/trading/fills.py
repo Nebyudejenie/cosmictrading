@@ -86,19 +86,24 @@ def own_result(trade: Iterable[Any], *, base: str, quote: str) -> Decimal | None
 
     The order comes from the fills' ids, and an id from the clock of the process that booked it:
     after a clock step an exit may sort before its own entry (Qodo's review of PR #10). Its
-    entries are then taken first; a trade that is flat has the same result either way.
+    entries are then taken first, which is right for a trade that ended with nothing left: any
+    order gives it the same result. One that left dust (a fee taken in its own asset) keeps a cost
+    on it that depends on the order, so its result is not known this way (Qodo's second review).
 
-    None when its exits do not fit its own entry: the books' figure then stands."""
+    None when its exits do not fit its own entry, or when its ids show that their order is not the
+    true one and it left dust: the books' figure, booked in the true order, then stands."""
     booked = list(trade)
     got = _replay(booked, base=base, quote=quote)
     if got is None:
         entries_first = sorted(booked, key=lambda f: f.purpose != "ENTRY")  # stable: order kept
         got = _replay(entries_first, base=base, quote=quote)
-    return got
+        if got is not None and got[1] != ZERO:
+            return None
+    return None if got is None else got[0]
 
 
-def _replay(trade: Iterable[Any], *, base: str, quote: str) -> Decimal | None:
-    """``own_result``'s arithmetic over the fills in this order."""
+def _replay(trade: Iterable[Any], *, base: str, quote: str) -> tuple[Decimal, Decimal] | None:
+    """``own_result``'s arithmetic over the fills in this order: its result and what it left."""
     held, avg, total = ZERO, None, ZERO
     for f in trade:
         entry = f.purpose == "ENTRY"
@@ -121,7 +126,7 @@ def _replay(trade: Iterable[Any], *, base: str, quote: str) -> Decimal | None:
         avg = None if b.avg_cost is None else b.avg_cost.quantize(STORED, ROUND_HALF_UP)
         if b.realized is not None:
             total += b.realized.quantize(STORED, ROUND_HALF_UP)
-    return total
+    return total, held
 
 
 async def _account_ref(conn: AsyncConnection, order: OrderRow) -> str:

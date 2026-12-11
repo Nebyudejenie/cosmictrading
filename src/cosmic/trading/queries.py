@@ -209,7 +209,7 @@ class AccountView:
     unrealized: Decimal | None
     realized_today: Decimal | None
     positions: list[dict[str, Any]]
-    open_orders: int
+    open_orders: int | None  # None: they kept changing while they were read
     unknown_orders: int
     last_run: Any
     last_run_items: list[Any]
@@ -305,7 +305,7 @@ async def portfolio(conn: AsyncConnection, now: datetime) -> list[AccountView]:
                 unrealized=state.unrealized_pnl,
                 realized_today=state.realized_pnl_today,
                 positions=pos_list,
-                open_orders=len(state.open_orders or ()),
+                open_orders=None if state.open_orders is None else len(state.open_orders),
                 unknown_orders=state.unknown_orders or 0,
                 last_run=run,
                 last_run_items=items,

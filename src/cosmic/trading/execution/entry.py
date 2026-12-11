@@ -122,7 +122,6 @@ class EntryExecution(ExecutionBase):
 
     async def execute_intent(self, intent_id: uuid.UUID) -> Outcome:
         venue_quote = await self._venue_quote(intent_id)  # read first: the check's time is after
-        now = self.clock.now()
         # ---- Tx A: consume approval + revalidate + create order (AUTHORIZED) ----
         async with self.db.transaction() as conn:
             authority = await get_state(conn, lock="share")
@@ -138,8 +137,6 @@ class EntryExecution(ExecutionBase):
                     text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
                     {"k": f"entry-authority:{intent.account_id}"},
                 )
-            # A real-money check is timed after the locks: the book's age includes any wait.
-            checked_at = self.clock.now() if venue_quote is not None else now
             approval = (
                 await conn.execute(
                     select(approvals)
@@ -149,6 +146,10 @@ class EntryExecution(ExecutionBase):
                     .with_for_update()
                 )
             ).first()
+            # The check is timed after every wait above (Qodo's second review of PR #10): an
+            # approval or an intent that expired, or a news window that opened, while it waited
+            # for the other entry is judged as it is now; and a real book's age includes the wait.
+            now = self.clock.now()
             packet = await latest_packet(conn, intent_id)
             account = await get_account(conn, account_id=intent.account_id)
             inst = await md.instrument_by_id(conn, intent.instrument_id)
@@ -196,7 +197,7 @@ class EntryExecution(ExecutionBase):
                 mode=authority.mode,
                 policy_version=policy_version,
                 policy=policy,
-                now=checked_at,
+                now=now,
                 authorization=authz,
                 venue_quote=venue_quote,
             )
@@ -212,6 +213,11 @@ class EntryExecution(ExecutionBase):
             )
             if not decision.passed:
                 codes = {r.code for r in decision.blocking}
+                if codes == {"R17"} and ctx.account.positions is None:
+                    # An exit, and the account kept changing while it was read (``books_now``):
+                    # what it holds is not known for a moment. It keeps its approval, and the
+                    # next cycle tries it again, until that ends.
+                    return Outcome("SKIPPED", decision.plain_summary())
                 # Real money is never re-priced under an old approval: a refused send ends the
                 # proposal (the venue's price moved, say), and a new one is needed (ADR-034).
                 ended = codes & {"R01", "R15"} or account.kind not in SIMULATED_ACCOUNT_KINDS
@@ -237,15 +243,16 @@ class EntryExecution(ExecutionBase):
                         now,
                         account=account,
                     )
+            used_at = self.clock.now()  # reading the account may have taken several tries
             consumed = (
                 await conn.execute(
                     update(approvals)
                     .where(
                         approvals.c.id == approval.id,
                         approvals.c.status == "ACTIVE",
-                        approvals.c.expires_at > now,
+                        approvals.c.expires_at > used_at,
                     )
-                    .values(status="CONSUMED", consumed_at=now)
+                    .values(status="CONSUMED", consumed_at=used_at)
                     .returning(approvals.c.id)
                 )
             ).first()

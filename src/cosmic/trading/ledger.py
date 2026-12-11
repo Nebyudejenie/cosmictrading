@@ -160,24 +160,3 @@ async def book_balance(
         )
     )
     return ZERO if value is None else Decimal(value)
-
-
-async def cash_and_size(
-    conn: AsyncConnection, account_id: uuid.UUID, asset: str
-) -> tuple[Decimal, int]:
-    """The account's cash, and how many entries its ledger holds at that same moment (S141b): every
-    fill adds entries, so a reader that finds the same number later knows no fill came between."""
-    row = (
-        await conn.execute(
-            select(
-                func.coalesce(
-                    func.sum(ledger_entries.c.amount).filter(
-                        ledger_entries.c.book == "CASH", ledger_entries.c.asset == asset
-                    ),
-                    0,
-                ),
-                func.count(),
-            ).where(ledger_entries.c.account_id == account_id)
-        )
-    ).one()
-    return Decimal(row[0]), int(row[1])

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -173,31 +174,89 @@ async def drawdown_from(conn: AsyncConnection, account: Account) -> datetime | N
     return policy.drawdown_from(account.alias, account.kind)
 
 
-BOOK_READS = 3  # how often the books are read again when a fill was booked meanwhile
+BOOK_READS = 5  # how often an account's books are read again when they changed meanwhile
+BOOK_PAUSE = 0.02  # seconds before each new try: a burst of fills is booked one by one
 
 
 @dataclass(frozen=True)
 class Books:
-    """What an account's books hold at one moment. ``cash`` and ``realized_today`` are None when
-    they kept changing while they were read."""
+    """What an account's books hold at one moment, with the prices of what it holds. All of it is
+    None when the account kept changing while it was read: nothing it decides is known then."""
 
     cash: Decimal | None
-    positions: list[Any]  # the positions row, with the instrument's key and lot size
-    orders: list[OrderRow]  # still open
+    positions: list[Any] | None  # the positions row, with the instrument's key and lot size
+    orders: list[OrderRow] | None  # still open
     realized_today: Decimal | None
+    marks: dict[uuid.UUID, Decimal | None]
+
+
+UNSETTLED = Books(None, None, None, None, {})
+
+
+Stamp = tuple[int, int, int]
+
+
+def _moves(account_id: uuid.UUID) -> tuple[Any, Any, Any]:
+    """What every change to an account's books moves: how many entries its ledger holds (a fill
+    adds some), how many orders it has, and the sum of their versions (a fill, a cancellation, an
+    expiry or any new status raises one)."""
+    its_orders = orders_t.c.account_id == account_id
+    return (
+        select(func.count())
+        .select_from(ledger_entries)
+        .where(ledger_entries.c.account_id == account_id)
+        .scalar_subquery(),
+        select(func.count()).select_from(orders_t).where(its_orders).scalar_subquery(),
+        select(func.coalesce(func.sum(orders_t.c.status_version), 0))
+        .where(its_orders)
+        .scalar_subquery(),
+    )
+
+
+async def _stamp(conn: AsyncConnection, account_id: uuid.UUID) -> Stamp:
+    """``_moves`` now, in one statement (so of one moment)."""
+    row = (await conn.execute(select(*_moves(account_id)))).one()
+    return int(row[0]), int(row[1]), int(row[2])
+
+
+async def _opening(
+    conn: AsyncConnection, account: Account, day_start: datetime
+) -> tuple[Stamp, Decimal, Decimal]:
+    """The stamp, the cash and the day's realized result, in one statement: a robot's order must
+    leave within a second of its decision, so every statement saved counts (S87)."""
+    cash = (
+        select(func.coalesce(func.sum(ledger_entries.c.amount), 0))
+        .where(
+            ledger_entries.c.account_id == account.id,
+            ledger_entries.c.book == "CASH",
+            ledger_entries.c.asset == account.base_currency,
+        )
+        .scalar_subquery()
+    )
+    realized = (
+        select(func.coalesce(func.sum(fills.c.realized_pnl), 0))
+        .select_from(fills.join(orders_t, orders_t.c.id == fills.c.order_id))
+        .where(orders_t.c.account_id == account.id, fills.c.filled_at >= day_start)
+        .scalar_subquery()
+    )
+    row = (await conn.execute(select(*_moves(account.id), cash, realized))).one()
+    return (int(row[0]), int(row[1]), int(row[2])), Decimal(row[3]), Decimal(row[4])
 
 
 async def books_now(conn: AsyncConnection, account: Account, now: datetime) -> Books:
-    """The account's cash, positions, open orders and result of the day, as of one moment (S141b,
-    Qodo's review of PR #10). Each query sees what is committed when it runs: a fill booked between
-    the cash and the positions would show its ounces beside the cash from before they were paid
-    for, an equity too high by the whole trade; one between the positions and the day's result
-    would count a closed trade twice. The ledger's length tells: they are read again when it grew.
-    When fills keep coming, the cash and the result are unknown, and no check that needs them
-    passes."""
+    """The account's cash, positions with their prices, open orders and result of the day, as of
+    one moment (S141b, Qodo's reviews of PR #10). Each query sees what is committed when it runs:
+    a fill booked between the cash and the positions would show its ounces beside the cash from
+    before they were paid for, an equity too high by the whole trade; a stop cancelled between
+    the orders and the prices would still count as a protection; an exit filled between the
+    positions and the orders would leave more to close than is held. The stamp tells: all of it
+    is read again when anything moved. When the account keeps changing, all of it is unknown, and
+    no check that needs any of it passes, an exit's included: it is tried again."""
     day_start = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-    for _ in range(BOOK_READS):
-        cash, size = await ledger.cash_and_size(conn, account.id, account.base_currency)
+    for attempt in range(BOOK_READS):
+        if attempt:
+            await asyncio.sleep(BOOK_PAUSE)
+        stamp, cash, realized = await _opening(conn, account, day_start)
         held = list(
             await conn.execute(
                 select(positions, instruments.c.canonical_key, instruments.c.lot_size)
@@ -208,15 +267,10 @@ async def books_now(conn: AsyncConnection, account: Account, now: datetime) -> B
             )
         )
         resting = await list_orders(conn, account_id=account.id, statuses=NON_TERMINAL)
-        realized = await conn.scalar(
-            select(func.coalesce(func.sum(fills.c.realized_pnl), 0))
-            .join(orders_t, orders_t.c.id == fills.c.order_id)
-            .where(orders_t.c.account_id == account.id, fills.c.filled_at >= day_start)
-        )
-        _, after = await ledger.cash_and_size(conn, account.id, account.base_currency)
-        if after == size:
-            return Books(cash, held, resting, Decimal(realized or 0))
-    return Books(None, held, resting, None)
+        marks = {p.instrument_id: await mark_price(conn, p.instrument_id, now) for p in held}
+        if await _stamp(conn, account.id) == stamp:
+            return Books(cash, held, resting, realized, marks)
+    return UNSETTLED
 
 
 async def account_state(
@@ -232,12 +286,12 @@ async def account_state(
     comes from the very policy its threshold does (S139a, Qodo's third review); without it, the
     active one."""
     books = await books_now(conn, account, now)
-    cash, pos_rows, open_rows = books.cash, books.positions, books.orders
+    cash, open_rows = books.cash, books.orders or []
     pos_states: list[PositionState] = []
     equity: Decimal | None = cash
-    unrealized: Decimal | None = ZERO
-    for p in pos_rows:
-        mark = await mark_price(conn, p.instrument_id, now)
+    unrealized: Decimal | None = None if books.positions is None else ZERO
+    for p in books.positions or ():
+        mark = books.marks.get(p.instrument_id)
         pos_states.append(PositionState(p.canonical_key, p.quantity, mark, p.lot_size))
         if mark is None:
             equity = None
@@ -300,8 +354,8 @@ async def account_state(
         reconciliation_status=account.reconciliation_status,
         last_reconciled_at=account.last_reconciled_at,
         cash_available=cash,
-        positions=tuple(pos_states),
-        open_orders=open_states,
+        positions=None if books.positions is None else tuple(pos_states),
+        open_orders=None if books.orders is None else open_states,
         unknown_orders=await count_unknown(conn, account.id),
         equity=equity,
         high_water_mark=high_water,

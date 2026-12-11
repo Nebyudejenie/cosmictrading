@@ -83,7 +83,7 @@ from cosmic.trading.brokers.mt5_bridge import (
     SHORTS_VERSION,
     bridge_version,
 )
-from cosmic.trading.context_builder import books_now, mark_price
+from cosmic.trading.context_builder import books_now
 from cosmic.trading.policy import (
     MAX_ACCOUNT_DRAWDOWN_PCT,
     AccountLimits,
@@ -298,12 +298,12 @@ async def balance_base(conn: AsyncConnection, account: Account, now: datetime) -
     trade too. None while an open trade has no fresh price, or while fills are being booked: the
     cash and the trades are of one moment (S141b)."""
     books = await books_now(conn, account, now)
-    if books.cash is None:
+    if books.cash is None or books.positions is None:
         return None
     balance: Decimal = books.cash
     equity: Decimal = books.cash
     for p in books.positions:
-        mark = await mark_price(conn, p.instrument_id, now)
+        mark = books.marks.get(p.instrument_id)
         if mark is None or p.avg_cost is None:
             return None
         balance += p.quantity * p.avg_cost  # what the books paid (a short: received) for it
