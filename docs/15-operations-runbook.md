@@ -171,6 +171,7 @@ scripts/release.sh --production    # the same, then the same images to productio
 - The VM builds the images, so nothing large crosses the owner's line.
 - Each root runs `deploy.sh` (pre-deploy backup, migrations, smoke tests) and then `verify.sh`. Any failure stops the run before production.
 - With `--production`, it also checks `/readyz` through Cloudflare Access.
+- **When, while a robot runs:** 40 seconds to 3 minutes after a 15-minute close (UTC), with no order on its way and nothing open on any terminal. The robots have decided by then, and the worker's restart (about a minute) ends long before the next close. The same before a rollback (ADR-054: two trades open at once must be reviewed by one version).
 - `sudo` runs `deploy.sh` and `verify.sh` without a password: `/etc/sudoers.d/cosmic-deploy`, which `bootstrap.sh` installs and which the owner chose on 2026-10-20, allows those two scripts and nothing else. Without the rule, run the script in a terminal and type the password. Add `COSMIC_VM_SSH=cosmictrading-lan` at home.
 
 Manual equivalent for one root:
@@ -581,7 +582,7 @@ The home page opens with "Your HFM gold account" (`reporting/hfm_home.py`), for 
   - Starting one ends the other's mandate (REVOKED, with the reason). Rule `turtle_20_10` on hourly bars.
 - **The sizing:**
   - `auto.size_entry`, the auto-trader's own. A CFD mandate's open trades may be worth up to `CFD_EXPOSURE` (10) × its money (ADR-028 addendum).
-  - The account's cash check (R07) and the fully-paid books are unchanged.
+  - The fully-paid books are unchanged. The account's cash check (R07) reads their cash, but on a demo with CFDs on margin it reads the free margin (ADR-054).
 - **The preview's figures:**
   - The balance and free margin are HFM's report (demo) or the simulated cash.
   - The leverage is HFM's report; the margin is value ÷ leverage, shown only (HFM checks it).

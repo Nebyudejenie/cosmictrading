@@ -58,6 +58,7 @@ from cosmic.gold import (
 )
 from cosmic.market import hfm_candles
 from cosmic.notify.telegram import robots as telegram_robots
+from cosmic.reporting.daily import daily_report
 from cosmic.trading import approvals as approval_flow
 from cosmic.trading import killswitch, mandates, venue_balance
 from cosmic.trading.accounts import get_account
@@ -1092,6 +1093,10 @@ async def test_robot_a_s_learning_run_stops_for_good_30_percent_below_its_best_t
                 )
             ).one()
         assert "drawdown 31.03% reached limit 30" in why[-1]
+        # The portfolio and the morning report show that same limit, its own, not the policy's (S141b).
+        async with db.connect() as conn:
+            report = await daily_report(conn, h.env.clock.now())
+        assert "drawdown 31.03 of 30.00%" in report
         for _ in range(4):
             await h.env.svc.execution.run_cycle()
         assert not t2.positions and not t1.positions  # nothing reached either demo

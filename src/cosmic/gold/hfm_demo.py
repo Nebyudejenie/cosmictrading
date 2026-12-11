@@ -625,7 +625,7 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
             return await record()
     if m1_rule:
         decision, action, ounces, intent_id = await _decide_m1(
-            conn, m, account, inst, price, now, held, in_flight, res, reasons, home
+            conn, m, account, inst, price, now, longs, shorts, in_flight, res, reasons, home
         )
         return await record()
     if reading.decision == analysis.WAIT:
@@ -779,16 +779,18 @@ async def _decide_m1(
     inst: Any,
     price: sim.Price,
     now: datetime,
-    held: list[tuple[uuid.UUID, Decimal]],
+    longs: list[tuple[uuid.UUID, Decimal]],
+    shorts: list[tuple[uuid.UUID, Decimal]],
     in_flight: bool,
     res: controls.Results | None,
     reasons: list[str],
     home: Home | None = None,
 ) -> tuple[str, str, Decimal | None, uuid.UUID | None]:
     """The 1-minute rule at this candle: (decision, action, ounces, intent). Every reason is
-    appended to ``reasons``, in the owner's words. ``home``: its demo's broker and terminal
-    (S125: Robot B's own Exness demo on terminal 1)."""
+    appended to ``reasons``, in the owner's words. ``longs``, ``shorts``: its open trades.
+    ``home``: its demo's broker and terminal (S125: Robot B's own Exness demo on terminal 1)."""
     home = home or HFM_HOME
+    held = longs + shorts
     model = probability.MODEL
     pred = await predictions.ensure(conn, now, model)
     if pred.p_buy is None or pred.p_sell is None:
@@ -827,6 +829,11 @@ async def _decide_m1(
         return no("WAIT — a trade of this gold is already on its way")
     if len(held) >= m.max_open_positions:
         return no(f"WAIT — {len(held)} trade(s) open: the most at once is {m.max_open_positions}")
+    if longs if short else shorts:  # the risk check (R12) would refuse it: said plainly (S141b)
+        return no(
+            f"WAIT — a {analysis.BUY if short else analysis.SELL} is open: it holds one direction "
+            "at a time"
+        )
     learn = learning.on(account)
     opinion = await second_opinion.fresh(conn, now)
     if learn:  # S133: on the demo in learning mode the AI's view is a note, never a stop

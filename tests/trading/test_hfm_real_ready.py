@@ -167,6 +167,18 @@ async def test_recovery_is_shown_from_a_real_outage(
         checks = await _checks(h)
     assert _status(checks, "It recovers by itself") == "PASSED"
     assert _evidence(checks, "It recovers by itself")[0].startswith("2 warnings of HFM unreachable")
+    # MT5 signed in to another account is no such outage: somebody signs it back in (S141b)
+    own: list[str] = []
+    await _snapshot_until(h, lambda s: own.append(s["account"]["fingerprint"]) is None)
+    mine, emu.number = emu.number, 55443322
+    async with bridge_running(db, h.env.clock, emu, tmp_path):
+        await _snapshot_until(h, lambda s: s["account"]["fingerprint"] != own[0])
+        assert await h.reconcile() != ()
+        emu.number = mine
+        await _snapshot_until(h, lambda s: s["account"]["fingerprint"] == own[0])
+        assert await h.reconcile() == ()
+        checks = await _checks(h)
+    assert _evidence(checks, "It recovers by itself")[0].startswith("2 warnings of HFM unreachable")
 
 
 async def test_switching_to_a_real_account_sends_nothing(

@@ -276,6 +276,7 @@ async def portfolio(conn: AsyncConnection, now: datetime) -> list[AccountView]:
         if state.equity is not None and state.high_water_mark:
             dd = (state.high_water_mark - state.equity) / state.high_water_mark * 100
         if policy is not None:
+            own = policy.for_account(acct.alias, acct.kind)  # as the risk check judges it
             day_loss = (
                 None
                 if state.unrealized_pnl is None or state.realized_pnl_today is None
@@ -285,14 +286,14 @@ async def portfolio(conn: AsyncConnection, now: datetime) -> list[AccountView]:
                 {
                     "name": "Daily loss",
                     "value": day_loss,
-                    "limit": policy.max_daily_loss,
+                    "limit": own.max_daily_loss,
                     "unit": acct.base_currency,
                 },
-                {"name": "Drawdown", "value": dd, "limit": policy.max_drawdown_pct, "unit": "%"},
+                {"name": "Drawdown", "value": dd, "limit": own.max_drawdown_pct, "unit": "%"},
                 {
                     "name": "Loss streak",
                     "value": state.loss_streak,
-                    "limit": policy.max_loss_streak,
+                    "limit": own.max_loss_streak,
                     "unit": "trades",
                 },
             ]

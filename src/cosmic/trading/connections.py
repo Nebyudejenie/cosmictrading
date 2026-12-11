@@ -64,6 +64,7 @@ from cosmic.trading.brokers.mt5_bridge import (
     CONNECTION_COMMANDS,
     EXNESS_DEMOS,
     LOGIN_VERSION,
+    NOT_LOADED,
     SLOTS,
     Slot,
     account_fingerprint,
@@ -1514,6 +1515,8 @@ async def check_health(db: Database, now: datetime) -> list[str]:
                     f"MT5 has lost its link to {c.broker_name}'s server (network, or its "
                     "sign-in was refused)",
                 )
+            elif not t.account.get("currency"):  # S141a's reconnect: no trade passes it yet
+                health, reason = "DEGRADED", NOT_LOADED
             elif (
                 c.declared_type == "REAL"
                 and t.account.get("trade_allowed")
@@ -1549,13 +1552,21 @@ async def check_health(db: Database, now: datetime) -> list[str]:
                 await resolve_by_key(conn, dedup_key=key, now=now, resolution="healthy again")
             elif c.status == "CONNECTED":
                 running = await _robot_running_on(conn, c)
+                # MT5 reconnecting is said in the portal only (the bridge's own alert tells the
+                # owner once it lasts, S141a); an outage it is in the middle of stays open and is
+                # not told again (S141b).
+                loading = reason == NOT_LOADED
                 await raise_incident(
                     conn,
                     dedup_key=key,
                     category=Category.TRADING,
                     alert=Alert(
                         title=f"{c.nickname}: {health}",
-                        severity="CRITICAL" if running and health == "DOWN" else "WARNING",
+                        severity="INFO"
+                        if loading
+                        else "CRITICAL"
+                        if running and health == "DOWN"
+                        else "WARNING",
                         what_happened=reason or health,
                         verified="The terminal's own report through the bridge.",
                         uncertain="Whether it recovers by itself (MT5 reconnects on its own).",
@@ -1566,6 +1577,7 @@ async def check_health(db: Database, now: datetime) -> list[str]:
                         "Admin → Broker Connections and press Test.",
                     ),
                     now=now,
+                    telegram=not loading,
                 )
             # Restart recovery: a terminal that came back signed out is signed in again.
             if (

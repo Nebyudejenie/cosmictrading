@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from cosmic.core.config import Settings
 from cosmic.core.errors import ConflictError, ValidationFailedError
 from cosmic.db.engine import Database
-from cosmic.db.schema import audit_events, incidents
+from cosmic.db.schema import audit_events, incidents, notifications, users
 from cosmic.db.schema_execution import order_events, orders
 from cosmic.db.schema_trading import (
     bridge_commands,
@@ -292,6 +292,73 @@ async def test_4_5_6_a_closed_terminal_a_lost_network_and_the_reconnection(
         assert e.code == "NO_BRIDGE" and "did not take the request" in e.message
         await connections.check_health(db, clock.now())
         assert (await _get(db, cid)).health == "OK"  # reporting again: healthy
+
+
+async def test_a_reconnecting_terminal_is_not_healthy_yet_and_is_not_told_again(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """S141b: MT5 signed in again and still loading the account (no currency yet): no trade passes
+    it, so it is not "healthy again". An outage it is in the middle of is told once."""
+    emu = MT5Emulator()
+    h = await build(settings, db, emu)
+    emus = _emus(h, emu)
+    clock = h.env.clock
+    async with db.transaction() as conn:  # the owner's Telegram is linked
+        await conn.execute(update(users).values(telegram_user_id=777))
+
+    async def told() -> list[str]:
+        async with db.connect() as conn:
+            rows = await conn.execute(
+                select(notifications.c.payload)
+                .where(notifications.c.channel == "TELEGRAM", notifications.c.kind == "incident")
+                .order_by(notifications.c.created_at)
+            )
+        titles = [r.payload["alert"]["title"] for r in rows if "alert" in r.payload]
+        return [t for t in titles if t.startswith("cent: ")]
+
+    async with terminals(db, clock, settings, emus, tmp_path) as quiet:
+        cid = await connect(
+            db,
+            clock,
+            settings,
+            slot=BRIDGE_2,
+            login=55555555,
+            password=CENT_PASSWORD,
+            nickname="cent",
+        )
+        key = f"broker.connection:{cid}"
+
+        async def look() -> tuple[str, str | None, list[str]]:
+            await _settle(*emus.values())
+            await connections.check_health(db, clock.now())
+            c = await _get(db, cid)
+            return c.health, c.health_reason, [r.severity for r in await _open_incident(db, key)]
+
+        loading = "MT5 is reconnecting and has not loaded the account yet"
+        assert (await look())[0] == "OK"
+        # On its own: in the portal only, and over when the account is complete.
+        emus[BRIDGE_2].currency = ""
+        assert await look() == ("DEGRADED", loading, ["INFO"])
+        assert await told() == []
+        emus[BRIDGE_2].currency = "USD"
+        assert await look() == ("OK", None, [])
+        # Silence, reconnecting, silence: one outage, told once, open until it is complete.
+        quiet.add(BRIDGE_2)
+        clock.advance(minutes=2)
+        await connections.check_health(db, clock.now())
+        assert [r.severity for r in await _open_incident(db, key)] == ["WARNING"]
+        assert await told() == ["cent: DOWN"]
+        emus[BRIDGE_2].currency = ""
+        quiet.discard(BRIDGE_2)
+        assert await look() == ("DEGRADED", loading, ["WARNING"])
+        quiet.add(BRIDGE_2)
+        clock.advance(minutes=2)
+        await connections.check_health(db, clock.now())
+        assert (await _get(db, cid)).health == "DOWN" and await told() == ["cent: DOWN"]
+        emus[BRIDGE_2].currency = "USD"
+        quiet.discard(BRIDGE_2)
+        assert await look() == ("OK", None, [])
+        assert await told() == ["cent: DOWN"]
 
 
 async def _settle(*emus: MT5Emulator, rounds: int = 8) -> None:

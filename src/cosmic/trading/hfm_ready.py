@@ -44,7 +44,7 @@ from cosmic.trading.accounts import Account, get_account
 from cosmic.trading.authority import LIVE_ADAPTERS
 from cosmic.trading.brokers import mt5_bridge
 from cosmic.trading.brokers.hfm_trade_check import session_closed
-from cosmic.trading.reconcile import CAUSES, RECONNECTING
+from cosmic.trading.reconcile import RECONNECTING
 from cosmic.trading.rehearsal import REHEARSALS
 
 ACCOUNT = "hfm-demo"
@@ -56,10 +56,11 @@ RELIABLE = Decimal("99")  # % of the week's checks with HFM that passed
 ENOUGH_CHECKS = 288  # a day of five-minute checks: fewer is too short to judge
 PRICE_FRESH = timedelta(seconds=60)
 FORWARD_DAYS = 30
-# the bridge silent, and the reconciliation unable to read HFM, whatever its cause (S141a, Qodo's
-# review of PR #9: MT5 reconnecting is one of them)
+# the bridge silent, and the reconciliation unable to read HFM because MT5 is silent or reconnecting
+# (S141a, Qodo's review of PR #9). Not another account or another currency on it: somebody ends
+# those, so they show no recovery (S141b).
 UNREACHABLE = "accounting.venue_unreachable:" + ACCOUNT
-OUTAGES = ("data.bridge_offline:" + ACCOUNT, *(UNREACHABLE + cause for cause in CAUSES))
+OUTAGES = ("data.bridge_offline:" + ACCOUNT, UNREACHABLE, UNREACHABLE + RECONNECTING)
 
 
 @dataclass(frozen=True)

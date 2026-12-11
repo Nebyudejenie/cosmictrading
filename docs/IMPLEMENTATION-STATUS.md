@@ -3914,6 +3914,7 @@ The owner's decision of 2026-12-06: on the robots' demos, the governor's size la
   - **For a slice of its own** (the owner's OK first: both change what the robots count or may open):
     - **The recorded result.** The robots' own counts (losses in a row, won and lost, R) read that same review result. Of the robots' 17 closed trades up to 2026-12-10, two were open together (2026-12-08); each was recorded 0.021 USD off and no win or loss changed places.
     - **A second BUY beside an open one is always refused.** Robot B may have two trades open, but the books hold a demo CFD as if paid in full: with 1 oz bought, the free cash (R07) reads about -3,700 USD, so a second BUY is refused ("needs 7.56 … free cash is -3684.83"; three times since 2026-11-30: twice on 2026-12-08, once on 2026-12-09). Two SELLs are not (two were open together on 2026-12-08), because a sale adds its value to that cash. It refuses trades the owner's rule allows and opens none it should not; the open-risk and position limits hold either way.
+- **Released to production 2026-12-10 13:21 UTC (b131ac3, PR #8; full check 1,646 passed; VM VERIFIED; live trading disabled).** Read-only after: the three Exness bridges fresh, Robot A RUNNING, Robot B PAUSED by the owner, no incident. The governor on their real trades: Robot A (3 closed) at full size; Robot B (10 closed, 1 won) x0.5, so its 1 oz "would not trade". Its words said "after 3 losses in a row x0.5", while the step had been reached by six losses before a win: corrected in S141b.
 
 ## S141a — Robot B's PAUSE and RESUME on its own card, and an MT5 reconnect is no alarm (2026-12-10)
 
@@ -3945,3 +3946,40 @@ The owner could not find Robot B's PAUSE on 2026-12-10. The only one was on the 
   - `tests/e2e/test_bridge_sync.py::test_mt5_reconnecting_on_the_bridges_own_demo_is_no_alarm_unless_it_lasts`;
   - `tests/trading/test_robots_on_exness.py::test_robot_b_s_own_card_pauses_and_resumes_it_and_says_which_it_is` (as production ships, HFM's code dormant);
   - `tests/trading/test_morning_report.py`: the card stopped for today, and the report while terminal 1 reconnects and once it is silent.
+
+## S141b — A trade's own result, a SELL's review, and Robot B's second BUY (2026-12-10)
+
+Faults in how trades are recorded and allowed, three found while answering Qodo's review of PR #8 and one by this slice's own review (ADR-054). All are older than S141. The first two change what the robots count and what Robot B may open, so this goes live only with the owner's OK.
+- **A trade's result is its own.** A review took it from the account's average entry price, so with two trades open at once a part of one's result was written to the other. `fills.own_result` works it out from the trade's own fills, with the books' own arithmetic (`fills.book`, now one function for both). A trade that was alone in its market has the very figure it had before. What the books realized is kept beside it (`actual.realized_in_the_books`).
+- **A second BUY beside an open one is let in, as a second SELL already was.** R07 read the cash of books that hold a demo CFD as paid in full: about 3,700 USD below zero with 1 ounce bought, so Robot B's second BUY was refused three times since 2026-11-30. On a demo with CFDs on margin it now judges the free margin: equity less what the open positions and resting entries hold back at the policy's leverage. Robot B's other limits are unchanged. Real money and every fully-paid account are judged as before.
+- **A SELL's review is right.** Its exit price was its own entry price, and the parts of its result and its entry slippage had a BUY's signs. The result in USD was right. Past reviews are append-only: the training page takes the exit and the slippage from the fills instead, and the page of an old SELL says that its parts are not shown.
+- **The training page's "how far it went" columns** (MAE, MFE) read HFM's candles alone, so every trade at Exness had none. They read the trade's own broker's.
+- **The governor says why a step is held.** With a step reached by a longer losing streak and held through a win, it named the present, shorter streak beside it ("after 3 losses in a row x0.5"). It now says "after a losing streak x0.5 (until 2 wins or a new best)". Words only: the multiplier was right.
+- **R20, the real-money cap, counts a short as a long.** It was left out. Real trading stays off, and no account can reach this check today.
+- **No trade against an open one** (found by this slice's own review, before any release). Exness's demos would hold a SELL beside a BUY; the books hold one direction, so the second fill would stay out of them and its alarm would block every account. The old cash check refused a SELL beside a BUY by accident, and a BUY beside a SELL was let in. Now R12 refuses both, on every account, and Robot B says why it waits. It never happened on production.
+- **The portfolio and the morning report show each account's own limits** (`queries.portfolio`, `policy.for_account`). They showed the policy's 20 % drop for every account, while the risk check judged Robot A's demo at its own 30 % and Robot B's at 60 %.
+- **One outage is told once by the account's own alarm too** (found by a second review of S141a). A terminal that is back but still loading its account was "healthy again" in Broker Connections, so a silence after it rang the owner's phone a second time. It is now "MT5 is reconnecting" (DEGRADED): an open alarm stays open, and on its own it is said in the portal only (`connections.check_health`).
+- **HFM's recovery check counts only outages that can end by themselves:** a silence and a reconnect, not another account or another currency on the terminal, which somebody ends (S141a had counted all; the page is hidden while HFM is dormant).
+- **GitHub's own check runs to its end again.** Its limit was 30 minutes and the full suite takes over an hour, so every run was cancelled; the limit is now 3 hours (`.github/workflows/ci.yml`).
+- **Unchanged:** the books (position, average cost, cash), the reconciliation, the robots' rules, sizes, stops, daily limits and number of trades, and every order route.
+- **Tests:**
+  - `tests/unit/test_trade_books.py`: alone in its market, the very result of the books; two at once, each its own and together the books'; Qodo's own example; fees in the metal; exits that do not fit.
+  - `tests/trading/test_trade_books.py`: Robot B with two BUYs, then two SELLs, open at once through the real booking: both let in, each review with its own result and exit, and the training page. A setup the other way while one is open: Robot B waits; and if it did ask, the risk check refuses it.
+  - `tests/unit/test_risk_engine.py`: the margin left for a second trade, bought and sold; a resting entry; unknown equity; real money paid in full; R20 and a short; one direction at a time, both ways, on every account, exits untouched.
+  - `tests/unit/test_attribution.py`: the parts of a SELL add up.
+  - `tests/unit/test_governor.py`: a step held from a longer streak.
+  - `tests/trading/test_robots_on_exness.py`: the morning report names Robot A's own 30 %.
+  - `tests/trading/test_broker_connections.py`: a reconnect on its own, and one in the middle of an outage; `tests/trading/test_hfm_real_ready.py`: another account is no outage that ends by itself.
+
+## Development stopped by the owner (2026-12-10)
+
+The owner, after the summary of all strategy research: "I choose A: stop here. Finish the safety work in progress (S141a, S141b), then stop new development. Keep Robot A trading on its demo at probe size, Robot B paused, and the morning report running. Real money stays off."
+- **Why:** 41 pre-registered strategy trials (Runs 0 to 14, 2026-11-09 to 2026-12-10), none passed.
+  - The bar since Run 10: at least 300 trades; the lower bound of the mean net result (z 2.64) above 0; 3 of 4 periods positive; positive at higher costs; better than random entries on the same side with the same exits (p at most 0.0042); a random-entry control that loses its cost; positive on Exness's own prices.
+  - 33 tests were made under it. 13 of 17 BUY tests ended above 0 while gold rose, but random BUYs with the same exits often made more than half as much. 15 of 16 SELL tests ended below 0.
+  - The nearest: Robot A's rule in the sessions where its own record was best, BUY, +0.20 R in 320 trades, lower bound −0.007 R, with 80 % of it from 2025.
+- **Left running:** Robot A on its demo at its probe size (0.5 % a trade), the morning report, the alarms, the nightly backups, and the free AI second opinions.
+- **Left off:** real money (no live adapter; the real account's bridge refuses every order); Robot B (paused by the owner; its RESUME needs their code); the governor v3, which only records what it would do (S141).
+- **Not built:** the governor's enforcement (S142) and the rest of the Robot Brain plan (S143 to S150). Before S142, the owner decides what lifts a 30 % suspension, with the shadow records in hand.
+- **If it is taken up again:** another rule on the same price history is a new, counted trial (from 42 on) with little chance. A new round needs new information (the dollar, interest rates, positions), the same bar, and an end date set by the owner.
+- **Keeping it running:** §2 (daily), §5 (backups and the monthly drill) and §11 (the bridge computer) of `docs/15-operations-runbook.md`.
