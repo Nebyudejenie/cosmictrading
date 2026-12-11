@@ -32,7 +32,7 @@ from cosmic.db.schema_execution import order_events, orders, trade_intents
 from cosmic.db.schema_gold import ai_gold_opinions, gold_hfm_decisions
 from cosmic.db.schema_market import instruments
 from cosmic.db.schema_trading import accounts, bridge_fast, bridge_state
-from cosmic.gold import controls, hfm_demo, learning, predictions, probability, sim
+from cosmic.gold import controls, hfm_demo, learning, predictions, probability, robot_setup, sim
 from cosmic.gold.home import of as home_of
 from cosmic.market import data as md
 from cosmic.market import hfm_candles
@@ -102,6 +102,12 @@ class Robot:
     def short_name(self) -> str:
         """The robot's name on a button: Robot B."""
         return self.name.split(" (", 1)[0]
+
+    @property
+    def card(self) -> str:
+        """The anchor of its own card on My Gold Auto-Trader, by its account (Qodo's review of
+        PR #9), where its RESUME is."""
+        return robot_setup.card_of(self.account_alias)
 
     @property
     def at_risk(self) -> Decimal:

@@ -21,7 +21,7 @@ import bridge.cosmic_mt5_bridge as bridge_program
 import pytest
 from bridge.cosmic_mt5_bridge import VERSION as BRIDGE_VERSION
 from bridge.cosmic_mt5_bridge import Bridge, Config, Journal
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from cosmic.audit.service import Actor
@@ -29,7 +29,7 @@ from cosmic.core.clock import FrozenClock
 from cosmic.core.config import Settings
 from cosmic.core.ids import uuid7
 from cosmic.db.engine import Database
-from cosmic.db.schema import incidents
+from cosmic.db.schema import incidents, notifications, users
 from cosmic.db.schema_execution import fills, orders
 from cosmic.db.schema_market import fetch_runs, instruments, quotes, sources
 from cosmic.db.schema_trading import bridge_commands, bridge_fast, bridge_state, positions
@@ -1289,3 +1289,74 @@ async def test_a_new_reason_is_a_new_incident_with_its_own_advice(
     assert rows["accounting.venue_unreachable:hfm-demo"][0] == "RESOLVED"
     assert rows["accounting.venue_unreachable:hfm-demo:money"][0] == "OPEN"
     assert "money is in USC" in rows["accounting.venue_unreachable:hfm-demo:money"][1]["error"]
+
+
+async def test_a_reconnect_inside_an_outage_is_that_outage_and_is_told_once(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """S141a, Qodo's review of PR #9: a position held; the bridge silent, back with MT5
+    reconnecting (its account without its currency), silent again, then complete. One outage:
+    one incident, one message on Telegram, new trades blocked until it reconciles. A reconnect on
+    its own is said in the portal only (its advice is to wait); a silence after it is told, with
+    its own advice."""
+    emu = MT5Emulator()
+    h = await build(settings, db, emu)
+    async with db.transaction() as conn:  # the owner's Telegram is linked
+        await conn.execute(
+            update(users).where(users.c.id == h.env.owner.user_id).values(telegram_user_id=4242)
+        )
+    async with bridge_running(db, h.env.clock, emu, tmp_path):
+        await open_account(h)
+        await paxg(db, h.env.clock, "4100.10", "4100.40")
+        await buy_gold(h)  # a position held: what is at stake
+    base = "accounting.venue_unreachable:hfm-demo"
+
+    async def told() -> int:
+        async with db.connect() as conn:
+            rows = await conn.execute(
+                select(notifications.c.payload).where(notifications.c.channel == "TELEGRAM")
+            )
+            alerts = [(r.payload.get("alert") or {}).get("title", "") for r in rows]
+            return sum("venue unreachable" in title for title in alerts)
+
+    async def state() -> tuple[dict[str, tuple[str, str]], str]:
+        async with db.connect() as conn:
+            rows = await conn.execute(
+                select(incidents.c.dedup_key, incidents.c.severity, incidents.c.detail).where(
+                    incidents.c.status != "RESOLVED", incidents.c.dedup_key.like(base + "%")
+                )
+            )
+            open_ = {r.dedup_key: (r.severity, r.detail["alert"]["owner_action"][:7]) for r in rows}
+            account = await get_account(conn, account_id=h.env.account_id)
+        return open_, account.reconciliation_status
+
+    def silent() -> None:
+        h.env.clock.advance(seconds=200)
+        emu.now_ms += 200_000
+
+    async def reporting(currency: str) -> tuple[str, ...]:
+        emu.currency = currency
+        async with bridge_running(db, h.env.clock, emu, tmp_path):
+            await next_report(emu)
+            return await h.reconcile()
+
+    silent()
+    assert await h.reconcile() != ()
+    assert await state() == ({base: ("CRITICAL", "Restore")}, "FAILED")
+    assert await told() == 1
+    assert await reporting("") != ()  # back, MT5 reconnecting: the same outage, its words now
+    assert await state() == ({base: ("CRITICAL", "Nothing")}, "FAILED")
+    silent()
+    assert await h.reconcile() != ()  # silent again: still that outage, not told again
+    assert await state() == ({base: ("CRITICAL", "Restore")}, "FAILED")
+    assert await told() == 1
+    assert await reporting("USD") == ()  # complete: reconciled, over
+    assert await state() == ({}, "OK")
+    # A reconnect on its own: in the portal only. A silence after it: told, with its own advice.
+    assert await reporting("") != ()
+    assert await state() == ({base + ":reconnecting": ("WARNING", "Nothing")}, "FAILED")
+    assert await told() == 1
+    silent()
+    assert await h.reconcile() != ()
+    assert await state() == ({base: ("CRITICAL", "Restore")}, "FAILED")
+    assert await told() == 2

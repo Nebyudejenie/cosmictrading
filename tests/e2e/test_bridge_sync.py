@@ -375,6 +375,37 @@ async def test_mt5_reconnecting_on_the_bridges_own_demo_is_no_alarm_unless_it_la
         assert await alarms() == {}
         assert await bridge_sync.late_reconnects(db, clock.now()) == []  # over: nothing to tell
         told = len(await telegram())
+        # Qodo's review of PR #9: back between two runs of the health job, after two minutes:
+        # told once that it lasted and is over, never again.
+        await report(currency="")
+        later(119)
+        assert await bridge_sync.late_reconnects(db, clock.now()) == []
+        later(6)  # silent meanwhile, then complete at 125 seconds
+        assert await report() == []
+        assert await alarms() == {}
+        over = ["WARNING: Bridge hfm-demo: MT5 reconnected after 2 min 5 s"]
+        assert (await telegram())[told:] == over
+        later(25)
+        assert await bridge_sync.late_reconnects(db, clock.now()) == []
+        assert (await telegram())[told:] == over
+        told += 1
+        # Told while MT5 still reported, then silent: its words follow, with no new message.
+        await report(currency="")
+        for _ in range(12):
+            later(10)
+            await report(currency="")
+        assert await alarms() == {again: "WARNING"} and len(await telegram()) == told + 1
+        assert "so both robots wait for it" in (await said(again))["risk_now"]
+        later(16)  # its last report is older than the market data's freshness (15 s)
+        assert await bridge_sync.late_reconnects(db, clock.now()) == []
+        words = await said(again)
+        assert "went silent while MT5 was reconnecting" in words["what_happened"]
+        assert "Check that the bridge computer is on" in words["owner_action"]
+        assert "both robots wait" not in words["risk_now"]
+        assert len(await telegram()) == told + 1
+        await report()
+        assert await alarms() == {}
+        told = len(await telegram())
         # Not proven to be the account opened here, in DEMO mode: the CRITICAL alarm at once, which
         # stops every account, until that account's own complete report.
         other = "b" * 16
@@ -402,7 +433,10 @@ async def test_mt5_reconnecting_on_the_bridges_own_demo_is_no_alarm_unless_it_la
         here["fp"] = None  # no account opened here yet: nothing to recognise this one by
         await report(currency="", fingerprint=None)
         assert await alarms() == {alarm: "CRITICAL"}
-        assert mt5_bridge.NOT_LOADED in (await said(alarm))["what_happened"]
+        # never "reconnecting" there (Qodo's review of PR #9): said as before S141a
+        said_now = (await said(alarm))["what_happened"]
+        assert "the account's money is in an unknown currency" in said_now
+        assert mt5_bridge.NOT_LOADED not in said_now
 
 
 async def test_prices_are_stored_in_utc_and_not_without_an_offset(

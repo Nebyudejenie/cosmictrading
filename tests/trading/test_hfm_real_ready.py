@@ -151,6 +151,22 @@ async def test_recovery_is_shown_from_a_real_outage(
     )
     assert recovered[1].startswith("the longest: ") and "in the last 7 days" in recovered[1]
     assert "could not reach HFM" in _evidence(checks, "Checked against HFM, reliably")[0]
+    # S141a, Qodo's review of PR #9: MT5 reconnecting is an outage too, said as what it is
+    emu.currency = ""  # its account reported without its currency
+    async with bridge_running(db, h.env.clock, emu, tmp_path):
+        await _snapshot_until(h, lambda s: not s["account"]["currency"])
+        assert await h.reconcile() != ()
+        checks = await _checks(h)
+    assert _status(checks, "It recovers by itself") == "NOT MET"
+    (still,) = _evidence(checks, "It recovers by itself")
+    assert still.startswith("MT5 has been reconnecting since ")
+    emu.currency = "USD"
+    async with bridge_running(db, h.env.clock, emu, tmp_path):
+        await _snapshot_until(h, lambda s: s["account"]["currency"] == "USD")
+        assert await h.reconcile() == ()
+        checks = await _checks(h)
+    assert _status(checks, "It recovers by itself") == "PASSED"
+    assert _evidence(checks, "It recovers by itself")[0].startswith("2 warnings of HFM unreachable")
 
 
 async def test_switching_to_a_real_account_sends_nothing(

@@ -41,7 +41,8 @@ def test_only_the_demo_opened_here_without_its_currency_is_reconnecting() -> Non
     ("account", "expected", "words"),
     [
         (OWN, "f1", NOT_LOADED),
-        (OWN, None, NOT_LOADED),
+        # no login on record to recognise it by: never "reconnecting" (Qodo's review of PR #9)
+        (OWN, None, "the account's money is in an unknown currency;"),
         ({**OWN, "fingerprint": "f2"}, "f1", OTHER_ACCOUNT),
         ({**OWN, "trade_mode": "REAL"}, "f1", "the MT5 terminal is not on a demo account"),
         ({**OWN, "currency": "USC", "fingerprint": "f2"}, "f1", "the account's money is in USC;"),

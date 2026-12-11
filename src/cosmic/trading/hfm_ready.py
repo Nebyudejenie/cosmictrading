@@ -44,6 +44,7 @@ from cosmic.trading.accounts import Account, get_account
 from cosmic.trading.authority import LIVE_ADAPTERS
 from cosmic.trading.brokers import mt5_bridge
 from cosmic.trading.brokers.hfm_trade_check import session_closed
+from cosmic.trading.reconcile import CAUSES, RECONNECTING
 from cosmic.trading.rehearsal import REHEARSALS
 
 ACCOUNT = "hfm-demo"
@@ -55,7 +56,10 @@ RELIABLE = Decimal("99")  # % of the week's checks with HFM that passed
 ENOUGH_CHECKS = 288  # a day of five-minute checks: fewer is too short to judge
 PRICE_FRESH = timedelta(seconds=60)
 FORWARD_DAYS = 30
-OUTAGES = ("data.bridge_offline:" + ACCOUNT, "accounting.venue_unreachable:" + ACCOUNT)
+# the bridge silent, and the reconciliation unable to read HFM, whatever its cause (S141a, Qodo's
+# review of PR #9: MT5 reconnecting is one of them)
+UNREACHABLE = "accounting.venue_unreachable:" + ACCOUNT
+OUTAGES = ("data.bridge_offline:" + ACCOUNT, *(UNREACHABLE + cause for cause in CAUSES))
 
 
 @dataclass(frozen=True)
@@ -312,19 +316,29 @@ async def _recovers(conn: AsyncConnection, now: datetime) -> Check:
     title = "It recovers by itself when the bridge drops (the last 30 days)"
     rows = list(
         await conn.execute(
-            select(incidents.c.opened_at, incidents.c.resolved_at, incidents.c.resolved_by).where(
-                incidents.c.dedup_key.in_(OUTAGES), incidents.c.opened_at >= now - MONTH
+            select(
+                incidents.c.dedup_key,
+                incidents.c.opened_at,
+                incidents.c.resolved_at,
+                incidents.c.resolved_by,
             )
+            .where(incidents.c.dedup_key.in_(OUTAGES), incidents.c.opened_at >= now - MONTH)
+            .order_by(incidents.c.opened_at)
         )
     )
     still = [r for r in rows if r.resolved_at is None]
     itself = [r for r in rows if r.resolved_at is not None and r.resolved_by is None]
     by_hand = len(rows) - len(still) - len(itself)
     if still:
+        since = f"{still[0].opened_at:%d %b %H:%M} UTC"
         return Check(
             title,
             NOT_MET,
-            [f"the bridge has been offline since {still[0].opened_at:%d %b %H:%M} UTC"],
+            [
+                f"MT5 has been reconnecting since {since}: its account is not complete yet"
+                if still[0].dedup_key == UNREACHABLE + RECONNECTING
+                else f"the bridge has been offline since {since}"
+            ],
             "Check the Windows VM, MT5 and the bridge.",
         )
     if not itself:

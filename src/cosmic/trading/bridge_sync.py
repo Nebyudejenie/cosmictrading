@@ -251,12 +251,13 @@ def reconnecting(account: Mapping[str, Any], expected: str | None) -> bool:
 
 async def _tell_reconnect(
     conn: AsyncConnection, bridge: str, now: datetime, since: datetime | None
-) -> None:
+) -> bool:
     """The reconnect's incident, first noted at ``since`` (None: now): in the portal only, until
     it has lasted ``RECONNECT_LASTS``; then a WARNING on Telegram, once: this account cannot trade
     meanwhile. The other accounts may (no R15), but while this terminal reports and is the one
     whose prices make gold's candles (``feeds_market``), no candle is completed, so both robots
-    wait for it, and the owner is told that too."""
+    wait for it, and the owner is told that too. Its words follow what is known now (silent or
+    not), whenever it is raised again. True when the owner was told now."""
     lasting = since is not None and now - since >= RECONNECT_LASTS
     last = await conn.scalar(
         select(bridge_state.c.received_at).where(bridge_state.c.bridge == bridge)
@@ -285,7 +286,7 @@ async def _tell_reconnect(
             )
             uncertain = "Whether MT5 was closed or lost its sign-in, or the bridge computer is off."
             owner = "Check that the bridge computer is on, and MT5 on it open and signed in."
-    await raise_incident(
+    _, told = await raise_incident(
         conn,
         dedup_key=f"{RECONNECTING}{bridge}",
         category=Category.TRADING,
@@ -304,6 +305,59 @@ async def _tell_reconnect(
         detail={"bridge": bridge},
         telegram=lasting,
     )
+    return lasting and told
+
+
+def _lasted(d: timedelta) -> str:
+    seconds = int(d.total_seconds())
+    return f"{seconds // 60} min {seconds % 60} s" if seconds >= 60 else f"{seconds} s"
+
+
+async def _end_reconnect(conn: AsyncConnection, bridge: str, now: datetime, complete: bool) -> None:
+    """The reconnect is over (a report that is not one): resolved. When it is over because the
+    report is complete again, and it lasted ``RECONNECT_LASTS`` without the owner having been
+    told (it came back between two runs of the health job), they are told once that it lasted
+    and is over (S141a, Qodo's review of PR #9). Locked first: the health job may be telling
+    of it at this very moment, and the owner is told once either way."""
+    key = f"{RECONNECTING}{bridge}"
+    seen = (
+        await conn.execute(
+            select(incidents.c.severity, incidents.c.opened_at)
+            .where(incidents.c.dedup_key == key, incidents.c.status != "RESOLVED")
+            .with_for_update()
+        )
+    ).first()
+    if seen is None:
+        return
+    lasted = now - seen.opened_at
+    if complete and seen.severity == "INFO" and lasted >= RECONNECT_LASTS:
+        await raise_incident(
+            conn,
+            dedup_key=key,
+            category=Category.TRADING,
+            alert=Alert(
+                title=f"Bridge {bridge}: MT5 reconnected after {_lasted(lasted)}",
+                severity="WARNING",
+                what_happened="The MetaTrader 5 terminal behind the bridge reported its own demo "
+                f"account without its currency from {seen.opened_at:%H:%M:%S} UTC, and complete "
+                f"again at {now:%H:%M:%S} UTC.",
+                verified="Its report is complete again: the account opened on this bridge, in "
+                "DEMO mode.",
+                uncertain="Nothing: it is over.",
+                risk_now="None now. No new trade could be sent through this terminal meanwhile; "
+                "open trades kept the stop-loss and take-profit the broker holds.",
+                action_taken="Trading commands go to this bridge again.",
+                owner_action="Nothing.",
+            ),
+            now=now,
+            detail={"bridge": bridge},
+        )
+    await resolve_by_key(
+        conn,
+        dedup_key=key,
+        now=now,
+        resolution="reconnected" if complete else "its report no longer says so",
+    )
 
 
 async def _note_reconnect(conn: AsyncConnection, bridge: str, now: datetime) -> None:
@@ -321,26 +375,29 @@ async def _note_reconnect(conn: AsyncConnection, bridge: str, now: datetime) -> 
 async def late_reconnects(db: Database, now: datetime) -> list[str]:
     """The bridges whose reconnect was noted ``RECONNECT_LASTS`` ago and not told yet: told now,
     with or without another report. A terminal that went silent in the middle of it (MT5 closed,
-    its sign-in refused, the computer off) sends none, and would never have been told of. Asked
-    by the health job (``broker.health``, every 30 seconds)."""
+    its sign-in refused, the computer off) sends none, and would never have been told of. One
+    already told has its words brought up to date, with no new message: told while MT5 still
+    reported, then silent, it says so (Qodo's review of PR #9). Asked by the health job
+    (``broker.health``, every 30 seconds). Returns the bridges told of now."""
     async with db.transaction() as conn:
-        late = list(
+        open_ = list(
             await conn.execute(
                 select(incidents.c.dedup_key, incidents.c.opened_at)
                 .where(
                     incidents.c.dedup_key.startswith(RECONNECTING, autoescape=True),
                     incidents.c.status != "RESOLVED",
-                    incidents.c.severity == "INFO",
-                    incidents.c.opened_at <= now - RECONNECT_LASTS,
+                    incidents.c.opened_at <= now - RECONNECT_LASTS,  # told ones too
                 )
                 .order_by(incidents.c.dedup_key)
                 .with_for_update()  # a complete report arriving now ends it before or after this
             )
         )
-        bridges = [r.dedup_key.removeprefix(RECONNECTING) for r in late]
-        for bridge, r in zip(bridges, late, strict=True):
-            await _tell_reconnect(conn, bridge, now, r.opened_at)
-    return bridges
+        told = []
+        for r in open_:
+            bridge = r.dedup_key.removeprefix(RECONNECTING)
+            if await _tell_reconnect(conn, bridge, now, r.opened_at):
+                told.append(bridge)
+    return told
 
 
 async def apply_sync(
@@ -387,13 +444,11 @@ async def apply_sync(
         await _connection_results(conn, sync, now)
         key = f"trading.bridge_not_demo:{sync.bridge}"
         out_key = f"trading.bridge_signed_out:{sync.bridge}"
-        again_key = f"{RECONNECTING}{sync.bridge}"
         back = reconnecting(sync.account, expected)
         if not signed_out:
             await resolve_by_key(conn, dedup_key=out_key, now=now, resolution="signed in again")
         if not back:
-            ended = "reconnected" if demo else "its report no longer says so"
-            await resolve_by_key(conn, dedup_key=again_key, now=now, resolution=ended)
+            await _end_reconnect(conn, sync.bridge, now, demo)
         if demo:
             await resolve_by_key(conn, dedup_key=key, now=now, resolution="demo account again")
             if sync.bridge in PREDECESSOR:

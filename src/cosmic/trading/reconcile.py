@@ -21,6 +21,7 @@ from cosmic.core.ids import uuid7
 from cosmic.core.jsonutil import to_jsonable
 from cosmic.core.money import ZERO
 from cosmic.db.engine import Database
+from cosmic.db.schema import incidents
 from cosmic.db.schema_execution import fills, reconciliation_items, reconciliation_runs
 from cosmic.db.schema_execution import orders as orders_t
 from cosmic.db.schema_market import instruments
@@ -81,7 +82,15 @@ IN_FLIGHT = NOT_FOUND_GRACE  # an order created or sent this recently may still 
 
 
 # the venue-unreachable incident's own causes
-CAUSES = ("", ":money", ":other-account", ":reconnecting")
+RECONNECTING = ":reconnecting"
+CAUSES = ("", ":money", ":other-account", RECONNECTING)
+
+
+async def _open(conn: AsyncConnection, key: str) -> bool:
+    found = await conn.scalar(
+        select(incidents.c.id).where(incidents.c.dedup_key == key, incidents.c.status != "RESOLVED")
+    )
+    return found is not None
 
 
 def _cause(error: str) -> str:
@@ -90,7 +99,7 @@ def _cause(error: str) -> str:
     if mt5_bridge.OTHER_ACCOUNT in error:
         return ":other-account"
     if mt5_bridge.NOT_LOADED in error:  # its advice is to wait: a silence after it is told apart
-        return ":reconnecting"
+        return RECONNECTING
     return ""
 
 
@@ -554,6 +563,15 @@ class Reconciler:
             base = f"accounting.venue_unreachable:{account.alias}"
             cause = _cause(str(failed[0].detail.get("error", ""))) if failed else ""
             unreachable_key = base + cause
+            # S141a, Qodo's review of PR #9: MT5 reconnecting in the middle of an outage that
+            # began as a silence is that same outage: one incident, told once, its words the
+            # latest. A reconnect on its own is said in the portal only: its advice is to wait,
+            # and the bridge's own alert tells the owner once it lasts (``bridge_sync``).
+            waiting = cause == RECONNECTING
+            merged = waiting and await _open(conn, base)
+            if merged:
+                unreachable_key = base
+            quiet = waiting and not merged
             unreachable = bool(failed) and all(
                 i.step == "ACCOUNT_STATE"
                 and str(i.detail.get("error", "")).startswith("venue unreachable")
@@ -582,6 +600,7 @@ class Reconciler:
                             conn, dedup_key=base + c, now=now, resolution="the reason changed"
                         )
                 held, active = await _exposure(conn, account_id)
+                critical = bool(held or active) and not quiet
                 at_stake = (
                     f" It holds {held} position(s) and {active} active order(s)."
                     if held or active
@@ -593,7 +612,7 @@ class Reconciler:
                     category=Category.ACCOUNTING,
                     alert=Alert(
                         title="venue unreachable, account not reconciled",
-                        severity="CRITICAL" if held or active else "WARNING",
+                        severity="CRITICAL" if critical else "WARNING",
                         what_happened=f"Reconciliation could not reach the venue for "
                         f"{account.alias}: {failed[0].detail['error']}.",
                         verified="Nothing is known to disagree; the account could not be "
@@ -611,7 +630,7 @@ class Reconciler:
                     detail={"run_id": run_id, "error": failed[0].detail["error"]},
                     # A warning stays in the portal: the bridge's own "offline" alert already
                     # reaches Telegram; held positions make it critical, and it goes there too.
-                    telegram=bool(held or active),
+                    telegram=critical,
                 )
             else:
                 await set_reconciliation_status(

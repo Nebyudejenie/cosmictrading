@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import record as audit
 from cosmic.core import exness_only
@@ -626,12 +627,13 @@ async def gold_robot_rules(request: Request) -> Response:
     return RedirectResponse("/gold/sim?rules=saved", status_code=303)
 
 
-def _back(m: mandates.Mandate, done: str) -> str:
-    """Back to the robot's own card (S141a): Robot B's own, where its PAUSE and RESUME are,
-    while the market is Exness's; HFM's section otherwise."""
-    if m.strategy_key == mandates.GOLD_M1 and not exness_only.hfm():
-        return f"/gold/sim?robot={done}#robot-b-h"
-    return "/gold/sim"
+async def _back(conn: AsyncConnection, m: mandates.Mandate, done: str) -> str:
+    """Back to the robot's own card (S141a): Robot B's own, where its PAUSE and RESUME are, when
+    this is its run on its own account (Qodo's review of PR #9: by its account, not by whether
+    HFM's section is shown); HFM's section otherwise."""
+    account = await get_account(conn, account_id=m.account_id)
+    card = robot_setup.card_of(account.alias)
+    return f"/gold/sim?robot={done}#{card}" if card == "robot-b-h" else "/gold/sim"
 
 
 @router.post("/gold/robot/pause", include_in_schema=False)
@@ -654,7 +656,8 @@ async def gold_robot_pause(request: Request) -> Response:
             actor=principal.actor,
             only_from=controls.RUNNING,
         )
-    return RedirectResponse(_back(m, "paused"), status_code=303)
+        back = await _back(conn, m, "paused")
+    return RedirectResponse(back, status_code=303)
 
 
 @router.post("/gold/robot/approve-next", include_in_schema=False)
@@ -704,7 +707,8 @@ async def gold_robot_resume(request: Request) -> Response:
             actor=principal.actor,
             new_session=True,
         )
-    return RedirectResponse(_back(m, "resumed"), status_code=303)
+        back = await _back(conn, m, "resumed")
+    return RedirectResponse(back, status_code=303)
 
 
 @router.post("/gold/hundred", include_in_schema=False)

@@ -82,7 +82,7 @@
   {% if r.status == "RUNNING" %}
   <form method="post" action="/gold/robot/pause" class="hero-actions"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="mandate_id" value="{{ r.mandate.id }}"><button type="submit" class="secondary">PAUSE {{ r.short_name }}</button></form>
   {% else %}
-  <p><a href="/gold/sim#{{ 'robot-b-h' if r.m1 and not hfm_on else 'hfm-h' }}">RESUME {{ r.short_name }}</a> on My Gold Auto-Trader (it needs your code).</p>
+  <p><a href="/gold/sim#{{ r.card }}">RESUME {{ r.short_name }}</a> on My Gold Auto-Trader (it needs your code).</p>
   {% endif %}
   {% endif %}
   {% else %}

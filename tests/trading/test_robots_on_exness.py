@@ -538,9 +538,17 @@ def _card(page: str) -> str:
     return html.unescape(page.split('id="robot-b-h"', 1)[1].split("</section>", 1)[0])
 
 
-@pytest.mark.hfm_dormant  # as production ships: its RESUME used to be in HFM's hidden section
+@pytest.mark.parametrize(
+    "hfm",
+    [
+        # as production ships: its RESUME used to be in HFM's hidden section
+        pytest.param("dormant", marks=pytest.mark.hfm_dormant),
+        # Qodo's review of PR #9: HFM's section shown too, the card is still found by its account
+        "shown",
+    ],
+)
 async def test_robot_b_s_own_card_pauses_and_resumes_it_and_says_which_it_is(
-    settings: Settings, db: Database, tmp_path: Path
+    settings: Settings, db: Database, tmp_path: Path, hfm: str
 ) -> None:
     """S141a, 2026-12-10: the owner could not find Robot B's PAUSE (only the dashboard had one,
     under its account's name), its card on My Gold Auto-Trader said RUNNING while it was paused,

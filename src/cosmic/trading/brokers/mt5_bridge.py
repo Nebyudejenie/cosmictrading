@@ -411,6 +411,12 @@ def account_problem(snap: Mapping[str, Any], expected: str | None) -> str | None
     # Fail closed (S56 review): MT5 logged into another account would trade it, and its deals
     # would be read as this account's.
     other = expected is not None and account.get("fingerprint") != expected
+    if not money and expected is None:
+        # no login on record to recognise it by (Qodo's review of PR #9): never "reconnecting",
+        # as ``bridge_sync.reconnecting`` does not excuse it either; said as before S141a
+        return (
+            f"{MONEY_NOT_HANDLED} an unknown currency; only {QUOTE} accounts are handled here yet"
+        )
     if not money:
         return OTHER_ACCOUNT if other else NOT_LOADED
     if money != QUOTE:

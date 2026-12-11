@@ -196,6 +196,15 @@ def robots() -> tuple[Spec, ...]:
     return (ROBOT_A, ROBOT_B)
 
 
+def card_of(alias: str) -> str:
+    """The anchor of a robot's own card on My Gold Auto-Trader, by its account (S141a, Qodo's
+    review of PR #9): Robot B's own Exness card when the robot trades its account and the card is
+    shown (the market data is Exness's); HFM's section otherwise."""
+    if any(s.key == ROBOT_B.key and s.alias == alias for s in robots()):
+        return "robot-b-h"
+    return "hfm-h"
+
+
 def robot_a() -> Spec:
     return robots()[0]
 
