@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -59,7 +60,7 @@ from cosmic.trading.proposals import (
     record_risk_run,
     set_intent_status,
 )
-from cosmic.trading.risk.checks import live_price_too_old
+from cosmic.trading.risk.checks import Status, live_price_too_old, r13_blackout
 from cosmic.trading.risk.context import AuthorizationState, Effect, OrderRequest, Stage
 from cosmic.trading.risk.engine import evaluate
 
@@ -201,6 +202,9 @@ class EntryExecution(ExecutionBase):
                 authorization=authz,
                 venue_quote=venue_quote,
             )
+            # Judged as of after the account was read (Qodo's third review of PR #10): the read
+            # may take several tries, and a blackout that began meanwhile has begun.
+            ctx = replace(ctx, now=self.clock.now())
             decision = evaluate(ctx, policy)
             await record_risk_run(
                 conn,
@@ -244,6 +248,19 @@ class EntryExecution(ExecutionBase):
                         account=account,
                     )
             used_at = self.clock.now()  # reading the account may have taken several tries
+            if exit_plan is None:  # an entry: a blackout that began just now holds it too
+                late = r13_blackout(replace(ctx, now=used_at), policy)
+                if late.status is not Status.PASS:
+                    simulated = account.kind in SIMULATED_ACCOUNT_KINDS
+                    return await self._block(
+                        conn,
+                        intent,
+                        approval,
+                        f"Blocked: R13 {late.message}",
+                        "REQUIRES_REAPPROVAL" if simulated else "BLOCKED",
+                        now,
+                        account=account,
+                    )
             consumed = (
                 await conn.execute(
                     update(approvals)

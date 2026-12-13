@@ -12,11 +12,12 @@ from decimal import Decimal as D
 from typing import Any
 
 import pytest
-from sqlalchemy import text, update
+from sqlalchemy import func, select, text, update
 
 from cosmic.core.config import Settings
 from cosmic.db.engine import Database
 from cosmic.db.schema_execution import approvals, orders, trade_intents
+from cosmic.db.schema_trading import risk_check_runs
 from cosmic.gold import hfm_demo
 from cosmic.reporting.daily import daily_report
 from cosmic.trading import context_builder, queries
@@ -257,6 +258,53 @@ async def test_what_ended_or_began_while_an_entry_waited_counts_as_it_is_now(
     assert await env.count(orders) == 0
 
 
+@pytest.mark.parametrize("when", ["while the account is read", "as it is sent"])
+async def test_a_blackout_that_begins_during_the_check_holds_the_entry(
+    env: Env, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    """Qodo's third review of PR #10: the account may be read several times; a blackout that
+    began meanwhile, or just before the approval is used, was judged by the time before it."""
+    start = env.clock.now() + timedelta(seconds=5)
+    async with env.db.transaction() as conn:
+        _, policy = await active_policy(conn)
+        window = {"start": start, "end": start + timedelta(minutes=30), "reason": "FOMC"}
+        await change_policy(
+            conn,
+            principal=env.principal(),
+            new_params={**policy.model_dump(), "blackout_windows": [window]},
+            reason="a blackout for the test",
+            now=env.clock.now(),
+            settings=env.settings,
+        )
+    p = await env.propose()
+    await env.approve(p.intent_id)
+    name = "build_context" if when == "while the account is read" else "record_risk_run"
+    real = getattr(entry, name)
+
+    async def slowly(*args: Any, **kw: Any) -> Any:
+        got = await real(*args, **kw)
+        env.clock.advance(seconds=10)  # the blackout begins meanwhile
+        return got
+
+    monkeypatch.setattr(entry, name, slowly)
+    out = await env.svc.execution.execute_intent(p.intent_id)
+    assert out.code != "ACKNOWLEDGED", out
+    assert "inside blackout window: FOMC" in out.detail
+    assert await env.count(orders) == 0
+    if when == "while the account is read":  # the risk check itself refused it, as recorded
+        async with env.db.connect() as conn:
+            refused = await conn.scalar(
+                select(func.count())
+                .select_from(risk_check_runs)
+                .where(
+                    risk_check_runs.c.intent_id == p.intent_id,
+                    risk_check_runs.c.stage == "PRE_SUBMISSION",
+                    risk_check_runs.c.results.contains([{"code": "R13", "status": "FAIL"}]),
+                )
+            )
+        assert refused == 1
+
+
 async def test_an_approval_that_ends_while_the_account_is_read_is_not_used(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -279,7 +327,7 @@ async def test_an_approval_that_ends_while_the_account_is_read_is_not_used(
 
     monkeypatch.setattr(entry, "build_context", slowly)
     out = await env.svc.execution.execute_intent(p.intent_id)
-    assert (out.code, out.detail) == ("RACE_LOST", "approval no longer active")
+    assert out.code != "ACKNOWLEDGED" and "approval has expired" in out.detail, out
     assert await env.count(orders) == 0
 
 
