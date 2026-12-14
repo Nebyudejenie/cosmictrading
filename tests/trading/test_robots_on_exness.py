@@ -1304,6 +1304,9 @@ async def test_a_stop_and_the_sending_of_the_same_entry_never_deadlock(
             waits = 0
             for _ in range(200):  # until the stop waits for the entry's lock
                 if stop_pid:
+                    # pg_stat_activity is read once per transaction unless cleared: each poll
+                    # must see now, or a first poll before the wait hides it for good
+                    await sending.execute(text("SELECT pg_stat_clear_snapshot()"))
                     waits = int(
                         await sending.scalar(
                             text(
@@ -1380,6 +1383,10 @@ async def test_robot_b_s_stop_for_good_never_deadlocks_with_a_send_of_its_entry(
             stopping = asyncio.create_task(hfm_demo.decide(db, now))
             waits = 0
             for _ in range(400):  # until its stop waits for the entry
+                # read afresh each time: pg_stat_activity is a snapshot per transaction, and a
+                # first poll before the stop waits would hide its wait for good (the full check
+                # of 2026-12-13)
+                await sending.execute(text("SELECT pg_stat_clear_snapshot()"))
                 waits = int(
                     await sending.scalar(
                         text(
@@ -1480,6 +1487,8 @@ async def _waits_for_a_lock(conn: Any, pid: list[int]) -> bool:
     """Whether the other transaction (its backend ``pid``) waits for a lock now; counted, never
     a fixed sleep."""
     for _ in range(200):
+        if pid:
+            await conn.execute(text("SELECT pg_stat_clear_snapshot()"))  # read afresh each time
         if pid and await conn.scalar(
             text(
                 "SELECT count(*) FROM pg_stat_activity WHERE pid = :p AND wait_event_type = 'Lock'"

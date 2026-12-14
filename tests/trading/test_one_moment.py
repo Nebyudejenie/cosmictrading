@@ -12,7 +12,7 @@ from decimal import Decimal as D
 from typing import Any
 
 import pytest
-from sqlalchemy import func, select, text, update
+from sqlalchemy import select, text, update
 
 from cosmic.core.config import Settings
 from cosmic.db.engine import Database
@@ -258,12 +258,14 @@ async def test_what_ended_or_began_while_an_entry_waited_counts_as_it_is_now(
     assert await env.count(orders) == 0
 
 
-@pytest.mark.parametrize("when", ["while the account is read", "as it is sent"])
+@pytest.mark.parametrize("when", ["while the account is read", "as it is sent", "at the broker"])
 async def test_a_blackout_that_begins_during_the_check_holds_the_entry(
     env: Env, monkeypatch: pytest.MonkeyPatch, when: str
 ) -> None:
-    """Qodo's third review of PR #10: the account may be read several times; a blackout that
-    began meanwhile, or just before the approval is used, was judged by the time before it."""
+    """Qodo's third and fourth reviews of PR #10: the account may be read several times; a
+    blackout that began meanwhile, just before the approval is used, or after it, at the hand-off
+    to the broker, holds the entry. Each refusal is kept as it was found: the risk-check history
+    dated at the moment it was judged, and an order refused at the broker never transmitted."""
     start = env.clock.now() + timedelta(seconds=5)
     async with env.db.transaction() as conn:
         _, policy = await active_policy(conn)
@@ -278,31 +280,77 @@ async def test_a_blackout_that_begins_during_the_check_holds_the_entry(
         )
     p = await env.propose()
     await env.approve(p.intent_id)
-    name = "build_context" if when == "while the account is read" else "record_risk_run"
+    name = {
+        "while the account is read": "build_context",
+        "as it is sent": "record_risk_run",
+        "at the broker": "mode_permits",  # asked only in the hand-off's own transaction
+    }[when]
     real = getattr(entry, name)
+    advanced = False
 
-    async def slowly(*args: Any, **kw: Any) -> Any:
-        got = await real(*args, **kw)
-        env.clock.advance(seconds=10)  # the blackout begins meanwhile
-        return got
+    def advance() -> None:
+        nonlocal advanced
+        if not advanced:  # the blackout begins meanwhile, once
+            env.clock.advance(seconds=10)
+            advanced = True
 
-    monkeypatch.setattr(entry, name, slowly)
+    if name == "mode_permits":
+
+        def slowly_sync(*args: Any, **kw: Any) -> Any:
+            got = real(*args, **kw)
+            advance()
+            return got
+
+        monkeypatch.setattr(entry, name, slowly_sync)
+    else:
+
+        async def slowly(*args: Any, **kw: Any) -> Any:
+            got = await real(*args, **kw)
+            advance()
+            return got
+
+        monkeypatch.setattr(entry, name, slowly)
     out = await env.svc.execution.execute_intent(p.intent_id)
     assert out.code != "ACKNOWLEDGED", out
     assert "inside blackout window: FOMC" in out.detail
-    assert await env.count(orders) == 0
-    if when == "while the account is read":  # the risk check itself refused it, as recorded
-        async with env.db.connect() as conn:
-            refused = await conn.scalar(
-                select(func.count())
-                .select_from(risk_check_runs)
+    async with env.db.connect() as conn:
+        runs = list(
+            await conn.execute(
+                select(
+                    risk_check_runs.c.decision,
+                    risk_check_runs.c.results,
+                    risk_check_runs.c.created_at,
+                )
                 .where(
                     risk_check_runs.c.intent_id == p.intent_id,
                     risk_check_runs.c.stage == "PRE_SUBMISSION",
-                    risk_check_runs.c.results.contains([{"code": "R13", "status": "FAIL"}]),
+                )
+                .order_by(risk_check_runs.c.created_at)
+            )
+        )
+        sent = list(
+            await conn.execute(
+                select(orders.c.status, orders.c.submitted_at).where(
+                    orders.c.intent_id == p.intent_id
                 )
             )
-        assert refused == 1
+        )
+    if when == "at the broker":  # authorised, then refused at the hand-off: never transmitted
+        assert out.code == "BLOCKED", out
+        assert [(o.status, o.submitted_at) for o in sent] == [("REJECTED", None)]
+        assert [r.decision for r in runs] == ["PASS"]  # it passed when the approval was used
+        return
+    assert sent == []  # no order at all
+    last = runs[-1]  # the refusal is the last pre-submission run, dated when it was found
+    assert last.decision == "FAIL"
+    assert {"code": "R13", "status": "FAIL"}.items() <= next(
+        r for r in last.results if r["code"] == "R13"
+    ).items()
+    assert last.created_at >= start
+    if when == "while the account is read":  # the risk check itself refused it, once
+        assert [r.decision for r in runs] == ["FAIL"]
+    else:  # passed as judged, then refused at use: both kept
+        assert [r.decision for r in runs] == ["PASS", "FAIL"]
 
 
 async def test_an_approval_that_ends_while_the_account_is_read_is_not_used(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -206,14 +207,14 @@ class EntryExecution(ExecutionBase):
             # may take several tries, and a blackout that began meanwhile has begun.
             ctx = replace(ctx, now=self.clock.now())
             decision = evaluate(ctx, policy)
-            await record_risk_run(
+            await record_risk_run(  # dated as judged (Qodo's fourth review of PR #10)
                 conn,
                 ctx=ctx,
                 decision=decision,
                 account_id=account.id,
                 intent_id=intent_id,
                 order_id=None,
-                now=now,
+                now=ctx.now,
             )
             if not decision.passed:
                 codes = {r.code for r in decision.blocking}
@@ -227,7 +228,13 @@ class EntryExecution(ExecutionBase):
                 ended = codes & {"R01", "R15"} or account.kind not in SIMULATED_ACCOUNT_KINDS
                 status = "BLOCKED" if ended else "REQUIRES_REAPPROVAL"
                 return await self._block(
-                    conn, intent, approval, decision.plain_summary(), status, now, account=account
+                    conn,
+                    intent,
+                    approval,
+                    decision.plain_summary(),
+                    status,
+                    ctx.now,
+                    account=account,
                 )
             if approval is None:  # unreachable while R15 holds; never rely on that
                 return await self._block(
@@ -251,6 +258,18 @@ class EntryExecution(ExecutionBase):
             if exit_plan is None:  # an entry: a blackout that began just now holds it too
                 late = r13_blackout(replace(ctx, now=used_at), policy)
                 if late.status is not Status.PASS:
+                    # kept in the risk-check history as the last pre-submission run, at the
+                    # moment it was found (Qodo's fourth review of PR #10)
+                    at_use = replace(ctx, now=used_at)
+                    await record_risk_run(
+                        conn,
+                        ctx=at_use,
+                        decision=evaluate(at_use, policy),
+                        account_id=account.id,
+                        intent_id=intent_id,
+                        order_id=None,
+                        now=used_at,
+                    )
                     simulated = account.kind in SIMULATED_ACCOUNT_KINDS
                     return await self._block(
                         conn,
@@ -258,7 +277,7 @@ class EntryExecution(ExecutionBase):
                         approval,
                         f"Blocked: R13 {late.message}",
                         "REQUIRES_REAPPROVAL" if simulated else "BLOCKED",
-                        now,
+                        used_at,
                         account=account,
                     )
             consumed = (
@@ -341,11 +360,19 @@ class EntryExecution(ExecutionBase):
         if exit_plan is not None:
             await self.release_exits(intent_id)
             return Outcome("AUTHORIZED", "exit authorised; sent once its protection is replaced")
+
+        def blackout_at(t: datetime) -> str | None:
+            """R13 at the hand-off to the broker (Qodo's fourth review of PR #10): a blackout
+            that began after the approval was used still holds the entry, never an exit."""
+            late = r13_blackout(replace(ctx, now=t), policy)
+            return None if late.status is Status.PASS else f"R13 {late.message}"
+
         return await self._transmit(
             order_id,
             account,
             intent_operation=Operation.OPEN_EXPOSURE,
             quote_at=None if venue_quote is None else venue_quote.received_at,
+            blackout=blackout_at,
         )
 
     async def _exit_allocation(
@@ -608,9 +635,12 @@ class EntryExecution(ExecutionBase):
         *,
         intent_operation: Operation,
         quote_at: datetime | None = None,
+        blackout: Callable[[datetime], str | None] | None = None,
     ) -> Outcome:
         """``quote_at``: when the venue's book a real-money entry was checked on arrived; the
-        entry is not sent once that price is more than 5 s old (ADR-034)."""
+        entry is not sent once that price is more than 5 s old (ADR-034). ``blackout``: why an
+        entry may not be sent at a moment (R13), asked under the order's lock just before the
+        broker is called; an entry refused then is never transmitted."""
         now = self.clock.now()
         broker = self.brokers.for_account(account)
         # ---- Tx B: authority re-read under lock, persist SUBMITTING before sending ----
@@ -624,6 +654,10 @@ class EntryExecution(ExecutionBase):
                 stale = live_price_too_old(quote_at, self.clock.now())
                 if stale is not None:
                     allowed, why = False, stale
+            if allowed and blackout is not None and o.purpose == "ENTRY":
+                held = blackout(self.clock.now())
+                if held is not None:
+                    allowed, why = False, held
             if not allowed:
                 await orders.transition(
                     conn,
