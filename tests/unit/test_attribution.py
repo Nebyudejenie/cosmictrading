@@ -12,12 +12,16 @@ qty = st.decimals(min_value=Decimal("0.0001"), max_value=Decimal("10"), places=4
 fee = st.decimals(min_value=Decimal("0"), max_value=Decimal("100"), places=2)
 
 
-@given(q=qty, d=price, a=price, x=price, ef=price, xf=price, f=fee)
+side = st.sampled_from(["BUY", "SELL"])
+
+
+@given(s=side, q=qty, d=price, a=price, x=price, ef=price, xf=price, f=fee)
 def test_parts_always_add_up_to_the_realised_result(
-    q: Decimal, d: Decimal, a: Decimal, x: Decimal, ef: Decimal, xf: Decimal, f: Decimal
+    s: str, q: Decimal, d: Decimal, a: Decimal, x: Decimal, ef: Decimal, xf: Decimal, f: Decimal
 ) -> None:
-    realized = q * (xf - ef) - f
+    realized = q * (xf - ef if s == "BUY" else ef - xf) - f
     r = attribute(
+        side=s,
         quantity=q,
         decision_mid=d,
         arrival_mid=a,
@@ -27,6 +31,25 @@ def test_parts_always_add_up_to_the_realised_result(
         fees=f,
         realized=realized,
     )
+    assert r.complete and r.residual == 0
+
+
+def test_a_fall_is_a_sells_gain_and_a_worse_fill_its_cost() -> None:
+    """S141b: 1 ounce sold at 99.5 when the middle was 100, bought back at 90.5 when it was 90:
+    the fall won 10, each fill cost 0.5."""
+    r = attribute(
+        side="SELL",
+        quantity=Decimal(1),
+        decision_mid=Decimal(100),
+        arrival_mid=Decimal(100),
+        exit_mid=Decimal(90),
+        entry_fill=Decimal("99.5"),
+        exit_fill=Decimal("90.5"),
+        fees=Decimal(0),
+        realized=Decimal(9),
+    )
+    assert (r.market_move, r.delay) == (Decimal(10), Decimal(0))
+    assert (r.entry_execution, r.exit_execution) == (Decimal("-0.5"), Decimal("-0.5"))
     assert r.complete and r.residual == 0
 
 

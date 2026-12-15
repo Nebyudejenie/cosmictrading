@@ -1,5 +1,6 @@
 """What the governor's shadow (S141) is rebuilt from: each trade's own result, on the UTC day it
-closed, in the order the trades closed (Qodo's review of PR #8)."""
+closed, in the order the trades closed (Qodo's review of PR #8), whatever its review says: one
+written before S141b holds what the books realized, at the average entry price."""
 
 from __future__ import annotations
 
@@ -76,7 +77,19 @@ async def test_two_trades_open_at_once_are_each_counted_by_their_own_fills_on_th
         t1.by_hand("BUY", "0.01", position=first.ticket)  # the owner closes it from the phone
         await _later(h, emus, 1)
         lost, won = await reviews(2)
-        assert [D(str(r.realized_pnl)) for r in (lost, won)] == [D("-0.16"), D("-1.16")]
+
+        async def rewrite(review_id: uuid.UUID, **values: Any) -> None:
+            async with db.transaction() as conn:
+                await conn.execute(
+                    update(post_trade_reviews)
+                    .where(post_trade_reviews.c.id == review_id)
+                    .values(**values)
+                )
+
+        books = [D(r.actual["realized_in_the_books"]) for r in (lost, won)]
+        assert books == [D("-0.16"), D("-1.16")]
+        for review, net in zip((lost, won), books, strict=True):  # as before S141b
+            await rewrite(review.id, realized_pnl=net)
 
         async def results(at: Any) -> controls.Results:
             async with db.connect() as conn:
@@ -92,14 +105,6 @@ async def test_two_trades_open_at_once_are_each_counted_by_their_own_fills_on_th
         assert "today's loss reached the breaker (now 5.28 % of the day's" in r.governor.halted
 
         # Reviewed after midnight: the loss stays on the day it was made, and the new day trades.
-        async def rewrite(review_id: uuid.UUID, **values: Any) -> None:
-            async with db.transaction() as conn:
-                await conn.execute(
-                    update(post_trade_reviews)
-                    .where(post_trade_reviews.c.id == review_id)
-                    .values(**values)
-                )
-
         tomorrow = now + timedelta(days=1)
         for review in (lost, won):
             await rewrite(review.id, created_at=tomorrow)

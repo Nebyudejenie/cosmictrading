@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import record
@@ -59,8 +60,14 @@ from cosmic.trading.proposals import (
     record_risk_run,
     set_intent_status,
 )
-from cosmic.trading.risk.checks import live_price_too_old
-from cosmic.trading.risk.context import AuthorizationState, Effect, OrderRequest, Stage
+from cosmic.trading.risk.checks import Status, live_price_too_old, next_blackout, r13_blackout
+from cosmic.trading.risk.context import (
+    AuthorizationState,
+    Effect,
+    OrderRequest,
+    RiskContext,
+    Stage,
+)
 from cosmic.trading.risk.engine import evaluate
 
 
@@ -122,15 +129,21 @@ class EntryExecution(ExecutionBase):
 
     async def execute_intent(self, intent_id: uuid.UUID) -> Outcome:
         venue_quote = await self._venue_quote(intent_id)  # read first: the check's time is after
-        now = self.clock.now()
         # ---- Tx A: consume approval + revalidate + create order (AUTHORIZED) ----
         async with self.db.transaction() as conn:
             authority = await get_state(conn, lock="share")
             intent = await get_intent(conn, intent_id, lock=True)
             if intent.status != "APPROVED":
                 return Outcome("SKIPPED", f"intent is {intent.status}")
-            # A real-money check is timed after the locks: the book's age includes any wait.
-            checked_at = self.clock.now() if venue_quote is not None else now
+            if intent.effect in ("OPEN", "INCREASE"):
+                # One entry at a time per account (S141b, Qodo's review of PR #10): the cycle and a
+                # robot's own sending (``execute_approved``) may each hold another approved entry
+                # of this account at the same moment. The second waits here until the first one's
+                # order is committed, so its checks see it (R12's direction, R07's margin).
+                await conn.execute(
+                    text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                    {"k": f"entry-authority:{intent.account_id}"},
+                )
             approval = (
                 await conn.execute(
                     select(approvals)
@@ -140,6 +153,10 @@ class EntryExecution(ExecutionBase):
                     .with_for_update()
                 )
             ).first()
+            # The check is timed after every wait above (Qodo's second review of PR #10): an
+            # approval or an intent that expired, or a news window that opened, while it waited
+            # for the other entry is judged as it is now; and a real book's age includes the wait.
+            now = self.clock.now()
             packet = await latest_packet(conn, intent_id)
             account = await get_account(conn, account_id=intent.account_id)
             inst = await md.instrument_by_id(conn, intent.instrument_id)
@@ -187,28 +204,42 @@ class EntryExecution(ExecutionBase):
                 mode=authority.mode,
                 policy_version=policy_version,
                 policy=policy,
-                now=checked_at,
+                now=now,
                 authorization=authz,
                 venue_quote=venue_quote,
             )
+            # Judged as of after the account was read (Qodo's third review of PR #10): the read
+            # may take several tries, and a blackout that began meanwhile has begun.
+            ctx = replace(ctx, now=self.clock.now())
             decision = evaluate(ctx, policy)
-            await record_risk_run(
+            await record_risk_run(  # dated as judged (Qodo's fourth review of PR #10)
                 conn,
                 ctx=ctx,
                 decision=decision,
                 account_id=account.id,
                 intent_id=intent_id,
                 order_id=None,
-                now=now,
+                now=ctx.now,
             )
             if not decision.passed:
                 codes = {r.code for r in decision.blocking}
+                if codes == {"R17"} and ctx.account.positions is None:
+                    # An exit, and the account kept changing while it was read (``books_now``):
+                    # what it holds is not known for a moment. It keeps its approval, and the
+                    # next cycle tries it again, until that ends.
+                    return Outcome("SKIPPED", decision.plain_summary())
                 # Real money is never re-priced under an old approval: a refused send ends the
                 # proposal (the venue's price moved, say), and a new one is needed (ADR-034).
                 ended = codes & {"R01", "R15"} or account.kind not in SIMULATED_ACCOUNT_KINDS
                 status = "BLOCKED" if ended else "REQUIRES_REAPPROVAL"
                 return await self._block(
-                    conn, intent, approval, decision.plain_summary(), status, now, account=account
+                    conn,
+                    intent,
+                    approval,
+                    decision.plain_summary(),
+                    status,
+                    ctx.now,
+                    account=account,
                 )
             if approval is None:  # unreachable while R15 holds; never rely on that
                 return await self._block(
@@ -228,15 +259,41 @@ class EntryExecution(ExecutionBase):
                         now,
                         account=account,
                     )
+            used_at = self.clock.now()  # reading the account may have taken several tries
+            if exit_plan is None:  # an entry: a blackout that began just now holds it too
+                late = r13_blackout(replace(ctx, now=used_at), policy)
+                if late.status is not Status.PASS:
+                    # kept in the risk-check history as the last pre-submission run, at the
+                    # moment it was found (Qodo's fourth review of PR #10)
+                    at_use = replace(ctx, now=used_at)
+                    await record_risk_run(
+                        conn,
+                        ctx=at_use,
+                        decision=evaluate(at_use, policy),
+                        account_id=account.id,
+                        intent_id=intent_id,
+                        order_id=None,
+                        now=used_at,
+                    )
+                    simulated = account.kind in SIMULATED_ACCOUNT_KINDS
+                    return await self._block(
+                        conn,
+                        intent,
+                        approval,
+                        f"Blocked: R13 {late.message}",
+                        "REQUIRES_REAPPROVAL" if simulated else "BLOCKED",
+                        used_at,
+                        account=account,
+                    )
             consumed = (
                 await conn.execute(
                     update(approvals)
                     .where(
                         approvals.c.id == approval.id,
                         approvals.c.status == "ACTIVE",
-                        approvals.c.expires_at > now,
+                        approvals.c.expires_at > used_at,
                     )
-                    .values(status="CONSUMED", consumed_at=now)
+                    .values(status="CONSUMED", consumed_at=used_at)
                     .returning(approvals.c.id)
                 )
             ).first()
@@ -247,6 +304,9 @@ class EntryExecution(ExecutionBase):
                     conn, intent, approval, account, exit_plan, policy_version, now
                 )
             else:
+                # Stamped when its approval was used: after the check that allowed it, so the
+                # fill reports find that check's quote (Qodo's fifth review of PR #10).
+                now = used_at
                 order_id = await orders.create(
                     conn,
                     now=now,
@@ -308,11 +368,13 @@ class EntryExecution(ExecutionBase):
         if exit_plan is not None:
             await self.release_exits(intent_id)
             return Outcome("AUTHORIZED", "exit authorised; sent once its protection is replaced")
+
         return await self._transmit(
             order_id,
             account,
             intent_operation=Operation.OPEN_EXPOSURE,
             quote_at=None if venue_quote is None else venue_quote.received_at,
+            held_by=(ctx, policy),
         )
 
     async def _exit_allocation(
@@ -575,9 +637,14 @@ class EntryExecution(ExecutionBase):
         *,
         intent_operation: Operation,
         quote_at: datetime | None = None,
+        held_by: tuple[RiskContext, RiskPolicyParams] | None = None,
     ) -> Outcome:
         """``quote_at``: when the venue's book a real-money entry was checked on arrived; the
-        entry is not sent once that price is more than 5 s old (ADR-034)."""
+        entry is not sent once that price is more than 5 s old (ADR-034). ``held_by``: the
+        entry's own risk check and policy. Its blackouts (R13) are asked again under the order's
+        lock just before the broker is called: an entry refused then is never transmitted, its
+        refusal kept as the last risk run, dated then; an entry let through must be sent before
+        the next blackout begins, or not at all (Qodo's fourth and fifth reviews of PR #10)."""
         now = self.clock.now()
         broker = self.brokers.for_account(account)
         # ---- Tx B: authority re-read under lock, persist SUBMITTING before sending ----
@@ -591,6 +658,23 @@ class EntryExecution(ExecutionBase):
                 stale = live_price_too_old(quote_at, self.clock.now())
                 if stale is not None:
                     allowed, why = False, stale
+            blackout_starts: datetime | None = None
+            if allowed and held_by is not None and o.purpose == "ENTRY":
+                at_hand = replace(held_by[0], now=self.clock.now())
+                late = r13_blackout(at_hand, held_by[1])
+                if late.status is not Status.PASS:
+                    allowed, why, now = False, f"R13 {late.message}", at_hand.now
+                    await record_risk_run(
+                        conn,
+                        ctx=at_hand,
+                        decision=evaluate(at_hand, held_by[1]),
+                        account_id=o.account_id,
+                        intent_id=o.intent_id,
+                        order_id=o.id,
+                        now=at_hand.now,
+                    )
+                else:
+                    blackout_starts = next_blackout(at_hand, held_by[1])
             if not allowed:
                 await orders.transition(
                     conn,
@@ -630,6 +714,8 @@ class EntryExecution(ExecutionBase):
             decided_at, send_by = (
                 await self._send_by(conn, o) if o.purpose == "ENTRY" else (None, None)
             )
+        if blackout_starts is not None:  # sent before the next blackout, or not at all
+            send_by = blackout_starts if send_by is None else min(send_by, blackout_starts)
         req = SubmitRequest(
             client_order_id=o.client_order_id,
             instrument_key=await self._key(o),

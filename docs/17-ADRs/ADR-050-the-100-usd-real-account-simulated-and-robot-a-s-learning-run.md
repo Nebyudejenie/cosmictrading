@@ -66,4 +66,7 @@
   - the counterfactual labels and EdgeStats per regime from them;
   - Robot N;
   - the goal tracker;
-  - the READY light.
+  - the READY light, and the owner's "Switch to REAL".
+    - **The owner's requirement for it (2026-12-14):** the switch page shows each robot's daily loss limit and stop-for-good level, in USD and as % of the real account's balance. The owner must confirm them, or type new USD values, before the switch completes. The robots' limits are in USD (Robot A 100 a day, Robot B 30), and Robot A's 100 would be all of a 100 USD account in one day.
+    - **Its acceptance test, when it is built:** the switch does not complete without that confirmation; the values shown match the account's balance; a value typed is the one used.
+    - **Until it exists:** no robot can start on a real account (`tests/trading/test_robot_b_cap.py::test_a_robot_never_sets_itself_up_on_a_real_account`).

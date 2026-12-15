@@ -55,11 +55,12 @@ def _ounces(budget: Decimal) -> Decimal:
 def test_robot_bs_start_grants_10_percent_of_the_balance_its_demo_holds() -> None:
     full = hfm_demo.robot_b_terms("exness-demo-1", GOLD)
     assert (full.capital, full.risk_pct, full.max_loss_per_trade) == (D(100), D(10), D(10))
+    # its day is 30 USD, its rule's own (the owner's decision of 2026-12-14)
     assert (full.daily_loss_limit, full.total_limit, full.max_open_positions) == (D(30), D(60), 2)
     now = hfm_demo.robot_b_terms("exness-demo-1", GOLD, D("98.11"))  # its balance today
     assert (now.max_loss_per_trade, now.daily_loss_limit, now.total_limit) == (
         D("9.81"),
-        D("29.43"),
+        D(30),
         D("58.86"),
     )
     assert mandates.max_risk(mandates.GOLD_M1) == 10

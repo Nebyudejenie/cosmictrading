@@ -135,7 +135,10 @@ class Spec:
             "account": self.alias,
             "amount": str(terms.capital),
             "max_loss_per_trade": str(terms.max_loss_per_trade),
-            "daily_loss_limit": str(terms.daily_loss_limit),
+            # its rule's own day where it has one (the owner, 2026-12-14)
+            "daily_loss_limit": str(
+                mandates.RULE_DAILY_LOSS_LIMIT.get(terms.strategy_key, terms.daily_loss_limit)
+            ),
             "total_loss_limit": str(terms.total_limit),
         }
         if self.rule == mandates.GOLD_M1:  # S134: a share of its balance at each trade
@@ -415,7 +418,8 @@ async def arm(
         f"itself on its own {spec.broker} demo ({spec.terminal}) the moment it is ready (its "
         "safety check passed and its account opened, as soon as gold's market is open), with "
         f"{spec.size_words(terms.risk_pct)}, at most {terms.max_loss_per_trade:,.2f} USD at risk, "
-        f"{terms.daily_loss_limit:,.2f} a day and a stop after {terms.total_limit:,.2f} lost. "
+        f"{mandates.RULE_DAILY_LOSS_LIMIT.get(terms.strategy_key, terms.daily_loss_limit):,.2f} "
+        f"a day and a stop after {terms.total_limit:,.2f} lost. "
         f"It lapses on {now + LIFE:%d %b %H:%M} UTC; you can cancel it on the gold page.",
         now,
     )

@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from decimal import Decimal as D
 from pathlib import Path
+from typing import Any
 
+import pytest
 from sqlalchemy import func, select
 
 from cosmic.audit.service import Actor
@@ -24,10 +26,13 @@ from cosmic.notify.alerts import Alert
 from cosmic.ops.incidents import Category, raise_incident
 from cosmic.reporting import hfm_home
 from cosmic.reporting.daily import daily_report
-from cosmic.trading import hfm_test_trade
+from cosmic.trading import hfm_test_trade, reconcile
+from cosmic.trading import orders as order_book
 from cosmic.trading.accounts import get_account
 from cosmic.trading.brokers.mt5_bridge import by_hand
+from cosmic.trading.context_builder import NON_TERMINAL
 from cosmic.trading.exits import propose_close
+from cosmic.trading.review import create_review_if_closed
 from cosmic.web.app import create_app
 from tests.helpers import client_for, full_login
 from tests.mt5_emulator import MT5Emulator
@@ -245,6 +250,57 @@ async def test_a_hand_close_is_booked_at_once_and_raises_no_false_alarm(
         assert reviews == 1 and told == 1  # the trade has its result; the owner is told once
         assert await h.reconcile() == ()  # and the reconciliation finds nothing left to book
         assert await h.book("CASH", "USD") + await h.book("UNMANAGED", "USD") == emu.balance
+
+
+async def test_a_hand_close_booked_while_its_stop_is_settled_still_gets_its_result(
+    settings: Settings, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S141b's review: one job books the owner's close while another settles that trade's stop.
+    Each saw the other's half unfinished and left the result to it, so the trade had none: it
+    never counted in the losses in a row, nor in the robot's day."""
+    emu = MT5Emulator()
+    h = await build(settings, db, emu)
+    async with bridge_running(db, h.env.clock, emu, tmp_path):
+        await open_account(h)
+        await _weekday(h)
+        ticket = await _system_buy(h)
+        emu.by_hand("SELL", "0.01", position=ticket)
+        await _settled(h)
+        real = reconcile.record
+        left: list[bool] = []
+
+        async def then_the_stop_is_settled(conn: Any, **kw: Any) -> Any:
+            if kw["action"] == "trade.closed_by_hand" and not left:
+                async with db.transaction() as other:
+                    (stop,) = [
+                        o
+                        for o in await order_book.list_orders(
+                            other, account_id=h.env.account_id, statuses=NON_TERMINAL
+                        )
+                        if o.purpose == "STOP_LOSS"
+                    ]
+                    now = h.env.clock.now()
+                    await order_book.transition(
+                        other,
+                        stop,
+                        order_book.S.CANCELLED,
+                        source=order_book.Source.BROKER,
+                        now=now,
+                    )
+                    assert stop.intent_id is not None
+                    left.append(
+                        await create_review_if_closed(other, intent_id=stop.intent_id, now=now)
+                    )
+            return await real(conn, **kw)
+
+        monkeypatch.setattr(reconcile, "record", then_the_stop_is_settled)
+        (closed,) = await h.adapter.hand_closes(h.env.account_id)  # the stop still open here
+        async with db.connect() as conn:
+            account = await get_account(conn, account_id=h.env.account_id)
+        assert await reconcile.adopt_venue_close(db, h.env.clock, account, closed)
+        assert left == [False]  # the close was not booked yet when its stop was settled
+        async with db.connect() as conn:
+            assert await conn.scalar(select(func.count()).select_from(post_trade_reviews)) == 1
 
 
 async def _stop_alarm(db: Database, h: Hfm, key: str) -> None:

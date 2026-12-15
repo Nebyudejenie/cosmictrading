@@ -208,7 +208,7 @@ async def renewal_money(
     trade over. ``Wait`` while an entry is on its way or the open trade has no fresh price."""
     state = await account_state(conn, acct, now)
     if state.equity is None:
-        raise Wait("its money is not known yet (no fresh price)")
+        raise Wait("its money is not known yet (no fresh price, or a trade is being booked)")
     if await _entry_in_flight(conn, acct.id):
         raise Wait("an entry is on its way; it renews once that has filled or ended")
     reserve = rooms.open_risk(state)

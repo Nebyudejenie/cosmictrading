@@ -364,9 +364,10 @@ async def results(
 def _by_its_own_fills(m: mandates.Mandate) -> Any:
     """Each trade of this run by its own fills: its net result (its exits less its entry, less
     its fees), when its last exit filled, and the ounces it opened with (S141, Qodo's review of
-    PR #8). A review's ``realized_pnl`` is worked out from the account's average entry price
-    (``fills.apply_fill``): right for the account, but with two trades open at once a part of
-    one's result is written to the other, and a win can read as a loss."""
+    PR #8). A review written before S141b holds what the books realized, at the account's
+    average entry price (``fills.apply_fill``): right for the account, but with two trades open
+    at once a part of one's result is written to the other, and a win can read as a loss. A
+    later one holds this same result (``fills.own_result``)."""
     money = fills.c.quantity * fills.c.price
     entry = orders.c.purpose == "ENTRY"
     paid = case((orders.c.side == "SELL", money), else_=-money) - fills.c.fee
@@ -507,10 +508,23 @@ def governor_beside_entry(
     }
 
 
+def robots_day(m: mandates.Mandate) -> bool:
+    """Whether this is one of the two robots, whose day is the owner's of 2026-12-14 on any
+    account (``mandates.ROBOT_RULES``): the daily loss limit stops it for that day only (never for
+    good), and losses in a row never stop it."""
+    return getattr(m, "strategy_key", None) in mandates.ROBOT_RULES
+
+
+def streak_stops(m: mandates.Mandate) -> bool:
+    """Whether losses in a row may stop or pause this robot (never the two robots': the owner's
+    decision of 2026-12-14; the account's lock after 10 in a row stays)."""
+    return getattr(m, "strategy_key", None) not in mandates.NO_LOSS_STREAK_STOP
+
+
 def losses_stop(m: mandates.Mandate, c: Controls, r: Results) -> bool:
     """Whether today's stop is the losing trades in a row (``day_stop``), the stop the governor
     replaces on a demo, and not the daily loss limit, which stays."""
-    return r.today > -m.daily_loss_limit and r.losses_today >= c.pause_after_losses
+    return streak_stops(m) and r.today > -m.day_limit and r.losses_today >= c.pause_after_losses
 
 
 def judge(
@@ -525,10 +539,10 @@ def judge(
     floating = r.floating if c.measure == WITH_FLOATING else ZERO
     # Realized only: each open trade's stop caps the rest, and the day ceiling (day_room) never
     # lets one more full loss pass the limit.
-    if r.today <= -m.daily_loss_limit and not learning:
+    if r.today <= -m.day_limit and not learning and not robots_day(m):
         return LOSS_LIMIT, (
             f"today's net realized result {r.today:,.2f} reached the daily loss limit of "
-            f"{m.daily_loss_limit:,.2f}"
+            f"{m.day_limit:,.2f}"
         )
     if c.status != RUNNING:
         return None
@@ -543,7 +557,7 @@ def judge(
                 f"the {label} profit goal of {target:,.2f} is reached ({how}: "
                 f"{value + floating:,.2f})"
             )
-    if r.losses_in_a_row >= c.pause_after_losses and not learning:
+    if r.losses_in_a_row >= c.pause_after_losses and not learning and streak_stops(m):
         return PAUSED, (
             f"{r.losses_in_a_row} losing trades in a row: paused until you resume it "
             f"(your limit is {c.pause_after_losses})"
@@ -552,6 +566,7 @@ def judge(
 
 
 AGAIN = "it starts again by itself at 00:00 UTC (learning mode on the demo)"
+AGAIN_ROBOT = "it starts again by itself at 00:00 UTC"
 
 
 def day_stop(m: mandates.Mandate, c: Controls, r: Results) -> str | None:
@@ -559,12 +574,13 @@ def day_stop(m: mandates.Mandate, c: Controls, r: Results) -> str | None:
     why this robot opens nothing more today, or None. The daily loss limit, or as many losing
     trades in a row today as the owner's pause allows, stop it until the day (UTC) ends; its
     status stays RUNNING, so with the next day it trades again by itself."""
-    if r.today <= -m.daily_loss_limit:
+    again = AGAIN_ROBOT if robots_day(m) else AGAIN
+    if r.today <= -m.day_limit:
         return (
             f"WAIT — stopped for today: today's net realized result {r.today:,.2f} reached the "
-            f"daily loss limit of {m.daily_loss_limit:,.2f}; {AGAIN}"
+            f"daily loss limit of {m.day_limit:,.2f}; {again}"
         )
-    if r.losses_today >= c.pause_after_losses:
+    if streak_stops(m) and r.losses_today >= c.pause_after_losses:
         return (
             f"WAIT — stopped for today: {r.losses_today} losing trades in a row today (your "
             f"limit is {c.pause_after_losses}); {AGAIN}"
@@ -576,10 +592,10 @@ def day_room(m: mandates.Mandate, r: Results, risk: Decimal) -> str | None:
     """Why this entry may not open: a full loss on it would take the robot's day past the
     mandate's daily loss (the owner's 6 USD is a ceiling, never passed by one more trade)."""
     lost = max(-r.today, ZERO)
-    if lost + risk > m.daily_loss_limit:
+    if lost + risk > m.day_limit:
         return (
             f"WAIT — a full loss on this trade ({risk:,.2f}) would take today past the daily "
-            f"limit of {m.daily_loss_limit:,.2f} (lost so far {lost:,.2f})"
+            f"limit of {m.day_limit:,.2f} (lost so far {lost:,.2f})"
         )
     return None
 

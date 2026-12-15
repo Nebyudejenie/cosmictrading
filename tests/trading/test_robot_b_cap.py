@@ -1,8 +1,10 @@
-"""Robot B's daily cap counts only its filled trades (S139c, the owner's choice (b) of 2026-12-07:
-"unfilled, expired and requoted entries never count toward the cap; a filled trade does"). On
-2026-12-07 one real trade had used all five of its approvals, the others requoted or expired at
-Exness, and it was blocked from 09:03 UTC. Its daily loss limit is unchanged; every other rule's
-cap still counts its approved entries."""
+"""Robot B's day of trades counts only its filled trades (S139c, the owner's choice (b) of
+2026-12-07: "unfilled, expired and requoted entries never count toward the cap; a filled trade
+does"). On 2026-12-07 one real trade had used all five of its approvals, the others requoted or
+expired at Exness, and it was blocked from 09:03 UTC. Since 2026-12-14 Robot B has no daily cap
+at all (the owner's decision): the count is still kept and shown, and its sixth trade of a day
+goes like the first. Its daily loss limit is unchanged; every other rule's cap still counts its
+approved entries."""
 
 from __future__ import annotations
 
@@ -12,16 +14,19 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from cosmic.core.config import Settings
 from cosmic.db.engine import Database
 from cosmic.db.schema_execution import orders, trade_intents
 from cosmic.db.schema_gold import gold_hfm_decisions
-from cosmic.db.schema_trading import positions
+from cosmic.db.schema_trading import bridge_state, positions
 from cosmic.gold import hfm_demo, robot_setup
 from cosmic.trading import mandates
 from cosmic.trading.brokers.base import BrokerAmbiguousError, SubmitRequest, SubmitResult
 from cosmic.trading.brokers.mt5_bridge import BRIDGE_EXNESS_1, BRIDGE_EXNESS_2, HfmBridgeAdapter
+from cosmic.web.app import create_app
+from tests.helpers import client_for, full_login, principal_for
 from tests.mt5_emulator import POSITION_TYPE_BUY, MT5Emulator
 from tests.trading.test_gold_m1 import _setup
 from tests.trading.test_gold_sim import World
@@ -91,7 +96,8 @@ async def test_unfilled_expired_and_requoted_entries_never_count_toward_robot_b_
     async with _terminals(h, emus, tmp_path):
         m = await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
         assert m.strategy_key in mandates.CAP_COUNTS_FILLS
-        assert (m.max_trades_per_day, m.daily_loss_limit) == (5, D(30))  # both unchanged
+        # the cap term as granted (no cap is read for Robot B), its day its rule's 30 USD
+        assert (m.max_trades_per_day, m.daily_loss_limit) == (5, D(30))
         outcomes: list[str] = []
         # Requoted, five times: Exness's price moves past the order's deviation as it arrives.
         for _ in range(5):
@@ -189,13 +195,13 @@ async def _fill_and_take_profit(
     raise AssertionError("the books never saw the trade closed")
 
 
-async def test_robot_b_s_fifth_place_is_held_while_its_entry_may_fill_and_a_sixth_is_refused(
+async def test_robot_b_s_fifth_place_is_held_while_its_entry_may_fill_and_a_sixth_is_taken(
     settings: Settings, db: Database, tmp_path: Path
 ) -> None:
-    """Both sides of the cap of five, on one day (Qodo's review of S139c): an approved entry
-    that may still fill holds a place; one never handed on for sending and past its time to
-    leave frees it at once (no expiry sweep needed); a replacement fill takes it; then the next
-    setup is refused for the cap, and no order leaves."""
+    """The day's count (Qodo's review of S139c): an approved entry that may still fill counts;
+    one never handed on for sending and past its time to leave frees its place at once (no expiry
+    sweep needed); a replacement fill takes it. Then, with no daily cap (the owner's decision of
+    2026-12-14), the sixth trade of the day is taken like the first."""
     h, emus, adapters, w = await _exness_world(settings, db)
     t1 = emus[BRIDGE_EXNESS_1]
     async with _terminals(h, emus, tmp_path):
@@ -216,11 +222,9 @@ async def test_robot_b_s_fifth_place_is_held_while_its_entry_may_fill_and_a_sixt
         # a replacement fills and takes the fifth place
         await _fill_and_take_profit(h, w, emus, m)
         assert await _used(h, m) == 5
-        sent = await _entry_orders(db, m)
-        (said,) = await _decide(h, w, emus)
-        assert said.startswith(f"{m.id}:") and not said.endswith(":PROPOSED")
-        assert "today's 5 auto trades are used" in said
-        assert await _entry_orders(db, m) == sent and not t1.positions  # nothing left
+        # no daily cap for Robot B (the owner, 2026-12-14): its sixth trade of the day is taken
+        await _fill_and_take_profit(h, w, emus, m)
+        assert await _used(h, m) == 6
 
 
 async def test_an_entry_whose_sending_is_uncertain_keeps_its_place_past_its_time(
@@ -263,3 +267,69 @@ def test_an_entry_s_time_to_leave_is_read_as_the_execution_reads_it() -> None:
     assert not mandates.too_late({}, at + timedelta(days=1))  # no time set: never too late
     assert not mandates.too_late(None, at)
     assert not mandates.too_late({"decided_at": "soon", "send_within_ms": 1000}, at)
+
+
+async def test_each_robot_s_card_shows_its_own_day(
+    settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    """The owner's decisions of 2026-12-14, on each robot's card: its daily loss limit (Robot A
+    100 USD, on its section of the gold page; Robot B 30 USD, on its card on the dashboard), no
+    daily trade cap, and that losses in a row never stop it."""
+    h, emus, adapters, _w = await _exness_world(settings, db)
+    async with _terminals(h, emus, tmp_path):
+        a = await _start(h, robot_setup.ROBOT_A, adapters[BRIDGE_EXNESS_2], settings)
+        b = await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
+        assert (a.day_limit, b.day_limit) == (D(100), D(30))
+        app = create_app(settings, db=db, clock=h.env.clock)
+        async with client_for(app) as c:
+            await full_login(c, h.env.owner, h.env.clock)
+            home = (await c.get("/")).text
+            gold = (await c.get("/gold/sim")).text
+    assert (
+        "loss limit 30.00" in home
+        and (
+            "no daily trade cap; no new trade for the rest of the day after 30.00 USD lost, again "
+            "from 00:00 UTC; losses in a row never stop it (the account stops after 10 in a row)"
+        )
+        in home
+    )
+    assert (
+        '<span class="k">A day may lose</span><span class="v">100.00</span><span class="s">then '
+        "no new trade until 00:00 UTC; no daily trade cap; losses in a row never stop it (the "
+        "account stops after 10 in a row)</span>"
+    ) in gold
+
+
+@pytest.mark.parametrize("spec", [robot_setup.ROBOT_A, robot_setup.ROBOT_B], ids=["A", "B"])
+async def test_a_robot_never_sets_itself_up_on_a_real_account(
+    settings: Settings, db: Database, spec: robot_setup.Spec
+) -> None:
+    """The owner's requirement of 2026-12-14 for the switch to real (Directive v3 Addendum A, not
+    built yet): each robot's daily loss limit and stop for good are shown in USD and as % of the
+    real account's balance, and the owner confirms them or types new USD values before the switch
+    completes. Until that switch exists, a robot's own limits (Robot A's 100 USD a day would be a
+    whole 100 USD account) never reach a real account. Two locks: its bridge, bound to the
+    robot's own demo, reports nothing from any other account
+    (``test_a_terminal_signed_in_to_another_account_reports_nothing_and_trades_nothing``); and,
+    were a fresh report of a REAL account to arrive anyway, the robot's setup refuses it and no
+    run starts (this test)."""
+    h, _emus, adapters, _w = await _exness_world(settings, db)
+    bridge = BRIDGE_EXNESS_2 if spec is robot_setup.ROBOT_A else BRIDGE_EXNESS_1
+    real = {"trade_mode": "REAL", "currency": "USD", "fingerprint": "a-real-account"}
+    async with h.env.db.transaction() as conn:
+        await conn.execute(
+            pg_insert(bridge_state)
+            .values(bridge=bridge, received_at=h.env.clock.now(), snapshot={"account": real})
+            .on_conflict_do_update(
+                index_elements=[bridge_state.c.bridge],
+                set_={"received_at": h.env.clock.now(), "snapshot": {"account": real}},
+            )
+        )
+        p = principal_for(h.env.owner, h.env.clock)
+        await robot_setup.arm(conn, principal=p, now=h.env.clock.now(), spec=spec)
+    done = await robot_setup.tick(h.env.db, h.env.clock, settings, adapters[bridge], spec)
+    async with h.env.db.connect() as conn:
+        setup = await robot_setup.status(conn, h.env.clock.now(), spec)
+        running = await robot_setup.running(conn, h.env.clock.now(), spec)
+    assert done != "started" and running == [] and setup.stage != "RUNNING"
+    assert "is not signed in to a demo account in US dollars" in setup.text

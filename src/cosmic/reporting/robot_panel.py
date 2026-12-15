@@ -75,6 +75,13 @@ class Robot:
     ticket: Any | None = None  # the owner's approval waiting for its next trade (S85)
     last_decision: Any | None = None
     learning: learning.Card | None = None  # S124: a demo in learning mode, its card
+
+    @property
+    def own_day(self) -> bool:
+        """The robots' own day (the owner's decisions of 2026-12-14): no daily cap, the daily
+        loss limit its only daily stop, losses in a row never a stop."""
+        return self.mandate.own_day
+
     broker: str = "Exness"  # S139: its own broker's name, as the owner reads it
 
     @property
@@ -86,7 +93,7 @@ class Robot:
     def budget(self) -> Decimal:
         """What today may still lose before the day's limit."""
         lost = max(-self.outcome.today, ZERO) if self.outcome is not None else ZERO
-        return max(self.mandate.daily_loss_limit - lost, ZERO)
+        return max(self.mandate.day_limit - lost, ZERO)
 
     @property
     def status(self) -> str:
@@ -132,10 +139,10 @@ class Robot:
     @property
     def loss_used(self) -> Decimal:
         """How much of today's loss limit is used, in %."""
-        if self.outcome is None or not self.mandate.daily_loss_limit:
+        if self.outcome is None or not self.mandate.day_limit:
             return ZERO
         lost = max(-self.outcome.today, ZERO)
-        return (lost / self.mandate.daily_loss_limit * 100).quantize(Decimal("0.1"))
+        return (lost / self.mandate.day_limit * 100).quantize(Decimal("0.1"))
 
 
 @dataclass(frozen=True)

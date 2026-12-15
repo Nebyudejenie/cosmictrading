@@ -11,6 +11,8 @@ from decimal import Decimal as D
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from cosmic.gold import controls, trend_test
 from cosmic.trading import flags, governor
 
@@ -23,6 +25,7 @@ def _m(capital: str | None = "100", rule: str = "gold_m1", limit: str = "6") -> 
         capital=None if capital is None else D(capital),
         strategy_key=rule,
         daily_loss_limit=D(limit),
+        day_limit=D(limit),  # the day's limit as the controls read it (``Mandate.day_limit``)
     )
 
 
@@ -110,38 +113,47 @@ def test_the_governor_only_ever_shrinks_a_trade_down_to_its_volume_step() -> Non
     )
 
 
-def test_the_shadow_is_recorded_beside_a_3_loss_stop_never_beside_the_daily_loss_limit() -> None:
+def test_the_shadow_is_recorded_beside_a_3_loss_stop_never_beside_the_daily_loss_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S141. Since the owner's decisions of 2026-12-14 losses in a row never stop either robot,
+    so nothing is recorded beside such a stop for them. A governed rule that still stops after
+    losses in a row keeps it (here one set to SHADOW for this test only)."""
     c = controls.Controls(mandate_id=uuid.uuid4(), pause_after_losses=3)
     three = governor.Verdict(D("0.75"), None, "after 3 losses in a row x0.75")
     stopped = controls.Results(D("-4.5"), D("-4.5"), D("-4.5"), D(0), 3, 3, three, D(4))
-    assert controls.governor_beside_stop(_m(), c, stopped, *OUNCE) == (
+    for robot in ("gold_m1", "gold_trend_buy"):  # no stop after losses in a row: nothing beside
+        assert controls.governor_beside_stop(_m(rule=robot), c, stopped, *OUNCE) is None
+    monkeypatch.setitem(flags.GOVERNOR, "gold_reading", flags.Mode.SHADOW)
+    streak = _m(rule="gold_reading")
+    assert controls.governor_beside_stop(streak, c, stopped, *OUNCE) == (
         "SHADOW — governor v3, not acting: instead of stopping for the day, its next trade, at "
         "its last closed trade's size (4 oz): x0.75 (after 3 losses in a row x0.75): 3 oz "
         "instead of 4"
     )
     # Robot B's 1 oz is the smallest trade: a smaller one is never promised (Qodo, PR #8)
     ounce = controls.Results(D("-4.5"), D("-4.5"), D("-4.5"), D(0), 3, 3, three, D(1))
-    assert controls.governor_beside_stop(_m(), c, ounce, *OUNCE) == (
+    assert controls.governor_beside_stop(streak, c, ounce, *OUNCE) == (
         "SHADOW — governor v3, not acting: instead of stopping for the day, its next trade, at "
         "its last closed trade's size (1 oz): x0.75 (after 3 losses in a row x0.75): 0.75 oz is "
         "under the smallest trade (1 oz): it would not trade"
     )
     one = governor.Verdict(D(1), None, "full size")  # its 3 losses in a row reached no step
     won = controls.Results(D("-4.5"), D("-4.5"), D("-4.5"), D(0), 3, 3, one, D(1))
-    assert controls.governor_beside_stop(_m(), c, won, *OUNCE) == (
+    assert controls.governor_beside_stop(streak, c, won, *OUNCE) == (
         "SHADOW — governor v3, not acting: instead of stopping for the day it would trade on at "
         "full size"
     )
     # the daily loss limit stays on the demos: no shadow beside its stop
     lost = controls.Results(D("-6"), D("-6"), D("-6"), D(0), 3, 3, three)
-    assert controls.governor_beside_stop(_m(), c, lost, *OUNCE) is None
-    # a robot not governed, or one whose governor is not known: nothing recorded
-    assert controls.governor_beside_stop(_m(rule="gold_reading"), c, stopped, *OUNCE) is None
+    assert controls.governor_beside_stop(streak, c, lost, *OUNCE) is None
+    # a rule not governed, or one whose governor is not known: nothing recorded
+    assert controls.governor_beside_stop(_m(rule="gold_daily"), c, stopped, *OUNCE) is None
     unknown = controls.Results(D("-4.5"), D("-4.5"), D("-4.5"), D(0), 3, 3)
-    assert controls.governor_beside_stop(_m(), c, unknown, *OUNCE) is None
+    assert controls.governor_beside_stop(streak, c, unknown, *OUNCE) is None
     halted = governor.Verdict(D(0), "the breaker", "day breaker")
     assert controls.governor_beside_stop(
-        _m(), c, controls.Results(D("-4.5"), D("-4.5"), D("-4.5"), D(0), 3, 3, halted), *OUNCE
+        streak, c, controls.Results(D("-4.5"), D("-4.5"), D("-4.5"), D(0), 3, 3, halted), *OUNCE
     ) == ("SHADOW — governor v3, not acting: it would open nothing either: the breaker")
 
 

@@ -47,6 +47,7 @@ from cosmic.core.ids import uuid7
 from cosmic.core.redaction import SECRETS
 from cosmic.core.sealing import Sealer
 from cosmic.db.engine import Database
+from cosmic.db.schema import incidents
 from cosmic.db.schema_execution import orders as orders_t
 from cosmic.db.schema_execution import trading_mandates
 from cosmic.db.schema_trading import (
@@ -64,6 +65,7 @@ from cosmic.trading.brokers.mt5_bridge import (
     CONNECTION_COMMANDS,
     EXNESS_DEMOS,
     LOGIN_VERSION,
+    NOT_LOADED,
     SLOTS,
     Slot,
     account_fingerprint,
@@ -83,6 +85,7 @@ DORMANT = "HFM's code is dormant: CosmicTrading uses Exness only (S139)"
 _BROKER_NAMES = {"HFM": HFM.name, "EXNESS": EXNESS.name}  # the column value → as pages say it
 SERVER_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{1,63}")
 FRESH = timedelta(seconds=60)  # a terminal's report older than this: the bridge is not running
+LOADING_LASTS = timedelta(minutes=2)  # a reconnect longer than this is told (as for the demos)
 LOGIN_TTL = timedelta(seconds=90)  # a sign-in the bridge has not taken by then never runs
 WAIT_SECONDS = 75.0  # MT5 gives a sign-in up to 60 s
 AUTO_LOGIN_AFTER = timedelta(minutes=2)
@@ -1522,6 +1525,8 @@ async def check_health(db: Database, now: datetime) -> list[str]:
                 health, reason = "DEGRADED", advice("TRADING_PASSWORD", "", label)
             elif c.declared_type == "DEMO" and not t.terminal.get("trade_allowed"):
                 health, reason = "DEGRADED", "Algo Trading is off in MT5"
+            elif not t.account.get("currency"):  # S141a's reconnect: no trade passes it yet
+                health, reason = "DEGRADED", NOT_LOADED
             values: dict[str, Any] = {}
             if health != c.health or reason != c.health_reason:
                 values |= {"health": health, "health_reason": reason}
@@ -1549,13 +1554,28 @@ async def check_health(db: Database, now: datetime) -> list[str]:
                 await resolve_by_key(conn, dedup_key=key, now=now, resolution="healthy again")
             elif c.status == "CONNECTED":
                 running = await _robot_running_on(conn, c)
+                # MT5 reconnecting is said in the portal only; an outage it is in the middle of
+                # stays open and is not told again (S141b). Once it lasts, the bridge's own alert
+                # tells the owner of a demo (S141a). A real account has none: told here, once.
+                loading = reason == NOT_LOADED
+                if loading and c.declared_type != "DEMO":
+                    since = await conn.scalar(
+                        select(incidents.c.opened_at).where(
+                            incidents.c.dedup_key == key, incidents.c.status != "RESOLVED"
+                        )
+                    )
+                    loading = since is None or now - since < LOADING_LASTS
                 await raise_incident(
                     conn,
                     dedup_key=key,
                     category=Category.TRADING,
                     alert=Alert(
                         title=f"{c.nickname}: {health}",
-                        severity="CRITICAL" if running and health == "DOWN" else "WARNING",
+                        severity="INFO"
+                        if loading
+                        else "CRITICAL"
+                        if running and health == "DOWN"
+                        else "WARNING",
                         what_happened=reason or health,
                         verified="The terminal's own report through the bridge.",
                         uncertain="Whether it recovers by itself (MT5 reconnects on its own).",
@@ -1566,6 +1586,7 @@ async def check_health(db: Database, now: datetime) -> list[str]:
                         "Admin → Broker Connections and press Test.",
                     ),
                     now=now,
+                    telegram=not loading,
                 )
             # Restart recovery: a terminal that came back signed out is signed in again.
             if (

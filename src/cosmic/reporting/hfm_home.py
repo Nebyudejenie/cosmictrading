@@ -879,7 +879,7 @@ async def build(conn: AsyncConnection, now: datetime, *, unread: int = 0) -> Hfm
         )
         limits = (
             f"; each new trade risks at most {m.max_loss_per_trade:,.2f} at its stop, after a "
-            f"day's loss of {m.daily_loss_limit:,.2f} it opens nothing new that day, and it "
+            f"day's loss of {m.day_limit:,.2f} it opens nothing new that day, and it "
             f"stops for good after losing {m.total_limit:,.2f}"
             if m is not None
             else ""

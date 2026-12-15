@@ -58,6 +58,7 @@ from cosmic.gold import (
 )
 from cosmic.market import hfm_candles
 from cosmic.notify.telegram import robots as telegram_robots
+from cosmic.reporting.daily import daily_report
 from cosmic.trading import approvals as approval_flow
 from cosmic.trading import killswitch, mandates, venue_balance
 from cosmic.trading.accounts import get_account
@@ -410,7 +411,8 @@ async def test_robot_b_sets_up_its_own_exness_demo_and_takes_a_setup_there_by_it
             setup = await robot_setup.status(conn, h.env.clock.now(), robot_setup.ROBOT_B)
         assert setup.stage == "CHECKING"
         m = await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
-        # S134: 10 % of its balance a trade, three trades' worth a day, a stop after 60 % lost
+        # S134: 10 % of its balance a trade, a stop after 60 % lost; its day: 30 USD, its rule's
+        # own (the owner's decision of 2026-12-14, in place of three trades' worth)
         assert (m.capital, m.risk_pct, m.max_loss_per_trade) == (D(100), D(10), D(10))
         assert (m.daily_loss_limit, m.total_limit, m.max_open_positions) == (D(30), D(60), 2)
         # A 1-minute setup at about 27 %: learning mode on the demo takes it by itself.
@@ -1092,6 +1094,10 @@ async def test_robot_a_s_learning_run_stops_for_good_30_percent_below_its_best_t
                 )
             ).one()
         assert "drawdown 31.03% reached limit 30" in why[-1]
+        # The portfolio and the morning report show that same limit, its own, not the policy's (S141b).
+        async with db.connect() as conn:
+            report = await daily_report(conn, h.env.clock.now())
+        assert "drawdown 31.03 of 30.00%" in report
         for _ in range(4):
             await h.env.svc.execution.run_cycle()
         assert not t2.positions and not t1.positions  # nothing reached either demo
@@ -1299,6 +1305,9 @@ async def test_a_stop_and_the_sending_of_the_same_entry_never_deadlock(
             waits = 0
             for _ in range(200):  # until the stop waits for the entry's lock
                 if stop_pid:
+                    # pg_stat_activity is read once per transaction unless cleared: each poll
+                    # must see now, or a first poll before the wait hides it for good
+                    await sending.execute(text("SELECT pg_stat_clear_snapshot()"))
                     waits = int(
                         await sending.scalar(
                             text(
@@ -1339,6 +1348,82 @@ async def test_a_stop_and_the_sending_of_the_same_entry_never_deadlock(
                 )
             }
         assert status == "EXECUTING" and states == {"CONSUMED"}
+
+
+async def test_robot_b_s_stop_for_good_never_deadlocks_with_a_send_of_its_entry(
+    settings: Settings, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S141b: a send holds its entry and writes its audit record last. Robot B's stop takes its
+    entries back before it writes its own record: holding the audit chain while it waited for that
+    entry, it would have been undone, or have undone the send."""
+    h, emus, adapters, w = await _exness_world(settings, db)
+    async with _terminals(h, emus, tmp_path):
+        m = await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
+        await _setup(w)
+        await _later(h, emus, 1)
+        assert await hfm_demo.decide(db, h.env.clock.now()) == [f"{m.id}:PROPOSED"]
+        async with db.connect() as conn:
+            intent_id = await conn.scalar(
+                select(trade_intents.c.id).where(
+                    trade_intents.c.details["mandate_id"].astext == str(m.id),
+                    trade_intents.c.status == "APPROVED",
+                )
+            )
+        assert intent_id is not None
+        monkeypatch.setattr(
+            controls, "judge", lambda *_a, **_k: (controls.SHUT[0], "its goal is reached")
+        )
+        await _setup(w)
+        await _later(h, emus, 60)
+        now = h.env.clock.now()
+        async with db.transaction() as sending:
+            await sending.execute(text("SET LOCAL lock_timeout = '10s'"))
+            await sending.execute(
+                select(trade_intents.c.id).where(trade_intents.c.id == intent_id).with_for_update()
+            )
+            stopping = asyncio.create_task(hfm_demo.decide(db, now))
+            waits = 0
+            for _ in range(400):  # until its stop waits for the entry
+                # read afresh each time: pg_stat_activity is a snapshot per transaction, and a
+                # first poll before the stop waits would hide its wait for good (the full check
+                # of 2026-12-13)
+                await sending.execute(text("SELECT pg_stat_clear_snapshot()"))
+                waits = int(
+                    await sending.scalar(
+                        text(
+                            "SELECT count(*) FROM pg_stat_activity WHERE "
+                            "datname = current_database() AND wait_event_type = 'Lock'"
+                        )
+                    )
+                )
+                if waits:
+                    break
+                await asyncio.sleep(0.05)
+            assert waits == 1
+            await sending.execute(
+                update(approvals)
+                .where(approvals.c.intent_id == intent_id, approvals.c.status == "ACTIVE")
+                .values(status="CONSUMED", consumed_at=now)
+            )
+            await sending.execute(
+                update(trade_intents)
+                .where(trade_intents.c.id == intent_id)
+                .values(status="EXECUTING", updated_at=now)
+            )
+            await audit_record(  # the send's own record: the audit chain is free
+                sending,
+                action="trade.order_authorized",
+                actor=principal_for(h.env.owner, h.env.clock).actor,
+                occurred_at=now,
+                entity_type="trade_intent",
+                entity_id=intent_id,
+                payload={},
+            )
+        (done,) = await asyncio.wait_for(stopping, 30)
+        async with db.connect() as conn:
+            ctl = await controls.get(conn, m.id)
+        assert done.startswith(f"{m.id}:") and ctl is not None
+        assert (ctl.status, ctl.status_reason) == (controls.SHUT[0], "its goal is reached")
 
 
 async def _own_limits(h: Hfm, settings: Settings, alias: str, own: Any) -> None:
@@ -1403,6 +1488,8 @@ async def _waits_for_a_lock(conn: Any, pid: list[int]) -> bool:
     """Whether the other transaction (its backend ``pid``) waits for a lock now; counted, never
     a fixed sleep."""
     for _ in range(200):
+        if pid:
+            await conn.execute(text("SELECT pg_stat_clear_snapshot()"))  # read afresh each time
         if pid and await conn.scalar(
             text(
                 "SELECT count(*) FROM pg_stat_activity WHERE pid = :p AND wait_event_type = 'Lock'"
@@ -1602,7 +1689,7 @@ async def test_robot_b_s_profit_goal_never_deadlocks_with_the_emergency_stop(
         withdraw = controls.withdraw_entries
 
         async def at_the_barrier(conn: Any, *args: Any) -> int:
-            reached.set()  # its status and audit record are written; its withdrawal is next
+            reached.set()  # its stop has begun: its entries first (S141b), then its record
             await go.wait()
             return await withdraw(conn, *args)
 

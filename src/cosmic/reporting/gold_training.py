@@ -9,8 +9,8 @@ Per closed robot trade at HFM:
 - the stop and take-profit distances;
 - the planned risk and the result;
 - the entry slippage;
-- the outcome, R multiple, MAE and MFE (from HFM's 1-minute candles while it was open) and the
-  holding time;
+- the outcome, R multiple, MAE and MFE (from its own broker's 1-minute candles while it was
+  open) and the holding time;
 - the rule and AI versions in force.
 
 The report gives:
@@ -39,11 +39,18 @@ from typing import Any
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from cosmic.core.money import ZERO
-from cosmic.db.schema_execution import post_trade_reviews, trade_intents, trading_mandates
+from cosmic.core.money import BPS, ZERO
+from cosmic.db.schema_execution import (
+    fills,
+    orders,
+    post_trade_reviews,
+    trade_intents,
+    trading_mandates,
+)
 from cosmic.db.schema_gold import ai_gold_opinions, gold_hfm_decisions
 from cosmic.db.schema_market import bars, instruments, sources
 from cosmic.db.schema_trading import accounts
+from cosmic.market import hfm_candles
 
 RULE_VERSIONS = {  # the rules' versions; a change of rule is a new version (never in place)
     "gold_reading": "gold_reading v1 (S64–S79: M1 RSI-50 turn in the H1/D1 trend, 1.5×H1 ATR)",
@@ -54,7 +61,10 @@ RULE_VERSIONS = {  # the rules' versions; a change of rule is a new version (nev
     ),
 }
 ROBOT_RULES = tuple(RULE_VERSIONS)
+# The source of each broker's own gold candles, by the instrument the trade was in.
+SOURCES = {f.instrument: f.source for f in (hfm_candles.HFM, hfm_candles.EXNESS)}
 SHARPE_DAYS = 20  # fewer trading days than this: no Sharpe ratio (too little to mean much)
+MINUTE = timedelta(minutes=1)  # one of the candles a trade's excursion is read from
 
 
 def session_of(at: datetime) -> str:
@@ -100,7 +110,7 @@ class Trade:
     planned_risk: Decimal | None
     net: Decimal  # after commission and swap
     r_multiple: Decimal | None
-    slippage_bps: Decimal | None
+    slippage_bps: Decimal | None  # above 0: worse than its limit price
     mae: Decimal | None  # the worst floating result while open (≤ 0)
     mfe: Decimal | None  # the best floating result while open (≥ 0)
     signal: str
@@ -223,14 +233,27 @@ def report(trades: list[Trade], rejected: list[tuple[str, int]]) -> Report:
 
 async def _excursion(
     conn: AsyncConnection,
+    instrument: str,
     side: str,
     ounces: Decimal,
     entry: Decimal | None,
-    a: datetime,
-    b: datetime,
+    exit_price: Decimal | None,
+    a: datetime | None,
+    b: datetime | None,
+    spread: Decimal | None,
 ) -> tuple[Decimal | None, Decimal | None]:
-    """MAE and MFE from HFM's own 1-minute candles (bid) while the trade was open."""
-    if entry is None:
+    """MAE and MFE while the trade was open: from the whole 1-minute candles of its own broker
+    between its first entry fill and its last exit fill, and from its own exit price. The minutes
+    it entered and left in also hold prices from before and after it (Qodo's second review of PR
+    #10), so a trade with no whole clock minute inside it has none (unknown). Exness's candles, or
+    HFM's for the trades made there (S141b: they were HFM's alone, so every trade at Exness had
+    none). The candles are the bid's. A BUY closes at the bid; a SELL at the ask, so its figures
+    are from the bid plus the spread at its decision, and unknown without one (Qodo's review of
+    PR #10)."""
+    source = SOURCES.get(instrument)
+    if entry is None or source is None or a is None or b is None:
+        return None, None
+    if side != "BUY" and spread is None:
         return None, None
     row = (
         await conn.execute(
@@ -238,24 +261,54 @@ async def _excursion(
             .join(instruments, instruments.c.id == bars.c.instrument_id)
             .join(sources, sources.c.id == bars.c.source_id)
             .where(
-                instruments.c.canonical_key == "CFD:XAU/USD@HFM",
-                sources.c.key == "hfm_mt5_bridge",
+                instruments.c.canonical_key == instrument,
+                sources.c.key == source,
                 bars.c.timeframe == "1m",
-                bars.c.open_time >= a.replace(second=0, microsecond=0),
-                bars.c.open_time <= b,
+                bars.c.open_time >= a,
+                bars.c.open_time <= b - MINUTE,
             )
         )
     ).first()
     if row is None or row[0] is None:
         return None, None
     low, high = Decimal(str(row[0])), Decimal(str(row[1]))
+    if side != "BUY":
+        assert spread is not None
+        low, high = low + spread, high + spread  # the ask
+    if exit_price is not None:  # reached for certain, and perhaps in a minute left out above
+        low, high = min(low, exit_price), max(high, exit_price)
     if side == "BUY":
         return min((low - entry) * ounces, ZERO), max((high - entry) * ounces, ZERO)
     return min((entry - high) * ounces, ZERO), max((entry - low) * ounces, ZERO)
 
 
+def _worse_than_limit(side: str, entry: Decimal | None, limit: Decimal | None) -> Decimal | None:
+    """The entry's slippage against its limit price, in bps: above 0 is worse for the trade, a
+    BUY filled higher or a SELL filled lower."""
+    if entry is None or not limit:
+        return None
+    return (entry - limit if side == "BUY" else limit - entry) / limit * BPS
+
+
 async def trades(conn: AsyncConnection, limit: int = 500) -> list[Trade]:
-    """The robots' closed trades at HFM, newest last."""
+    """The robots' closed trades at their brokers, newest last. The exit price is the average of
+    the fills that closed the trade: a review written before S141b holds a SELL's entry price
+    there. How far it went is taken between its fills, not between its proposal and its review."""
+    entered = orders.c.purpose == "ENTRY"
+    of_fills = (
+        select(
+            orders.c.intent_id,
+            (
+                func.sum(fills.c.quantity * fills.c.price).filter(~entered)
+                / func.sum(fills.c.quantity).filter(~entered)
+            ).label("exit_price"),
+            func.min(fills.c.filled_at).filter(entered).label("first_fill"),
+            func.max(fills.c.filled_at).filter(~entered).label("last_fill"),
+        )
+        .join(fills, fills.c.order_id == orders.c.id)
+        .group_by(orders.c.intent_id)
+        .subquery("of_fills")
+    )
     rows = list(
         await conn.execute(
             select(
@@ -267,8 +320,14 @@ async def trades(conn: AsyncConnection, limit: int = 500) -> list[Trade]:
                 trading_mandates.c.strategy_key,
                 trading_mandates.c.timeframe.label("tf"),
                 accounts.c.alias.label("account_alias"),
+                instruments.c.canonical_key,
+                of_fills.c.exit_price,
+                of_fills.c.first_fill,
+                of_fills.c.last_fill,
             )
             .join(post_trade_reviews, post_trade_reviews.c.intent_id == trade_intents.c.id)
+            .join(instruments, instruments.c.id == trade_intents.c.instrument_id)
+            .outerjoin(of_fills, of_fills.c.intent_id == trade_intents.c.id)
             .join(accounts, accounts.c.id == trade_intents.c.account_id)
             .join(
                 trading_mandates,
@@ -297,7 +356,20 @@ async def trades(conn: AsyncConnection, limit: int = 500) -> list[Trade]:
         net = _d(r.realized_pnl) or ZERO
         risk = _d(sizing.get("planned_max_loss"))
         opened = r.created_at
-        mae, mfe = await _excursion(conn, r.side, ounces, entry, opened, r.closed_at)
+        bid = decision.bid if decision is not None else None
+        ask = decision.ask if decision is not None else None
+        spread = (ask - bid) if bid is not None and ask is not None else None
+        mae, mfe = await _excursion(
+            conn,
+            r.canonical_key,
+            r.side,
+            ounces,
+            entry,
+            _d(r.exit_price),
+            r.first_fill,
+            r.last_fill,
+            spread,
+        )
         opinion = (
             await conn.execute(
                 select(ai_gold_opinions.c.provider_key, ai_gold_opinions.c.model_id)
@@ -307,8 +379,6 @@ async def trades(conn: AsyncConnection, limit: int = 500) -> list[Trade]:
             )
         ).first()
         reasons = list(decision.reasons) if decision is not None else []
-        bid = decision.bid if decision is not None else None
-        ask = decision.ask if decision is not None else None
         out.append(
             Trade(
                 intent_id=r.id,
@@ -320,8 +390,8 @@ async def trades(conn: AsyncConnection, limit: int = 500) -> list[Trade]:
                 closed_at=r.closed_at,
                 ounces=ounces,
                 entry=entry,
-                exit=_d(actual.get("exit_avg_price")),
-                spread=(ask - bid) if bid is not None and ask is not None else None,
+                exit=_d(r.exit_price),
+                spread=spread,
                 stop_distance=abs(entry - stop) if entry is not None and stop is not None else None,
                 take_profit_distance=abs(target - entry)
                 if entry is not None and target is not None
@@ -329,7 +399,7 @@ async def trades(conn: AsyncConnection, limit: int = 500) -> list[Trade]:
                 planned_risk=risk,
                 net=net,
                 r_multiple=(net / risk).quantize(Decimal("0.01")) if risk else None,
-                slippage_bps=_d(actual.get("entry_slippage_vs_limit_bps")),
+                slippage_bps=_worse_than_limit(r.side, entry, _d(r.limit_price)),
                 mae=mae,
                 mfe=mfe,
                 signal="; ".join(reasons[:-1])[:300] if reasons else "",

@@ -111,7 +111,9 @@
 <section class="card">
   <h2>Post-trade review {% if r.is_simulated %}{{ label("SIMULATED") }}{% endif %}</h2>
   <p>Outcome: <strong>{{ r.assessment.outcome }}</strong> · realised P&amp;L after fees {{ r.realized_pnl|dec }} · stayed within authorisation: {{ "yes" if r.assessment.stayed_within_authorisation else "NO" }}</p>
-  {% if a %}
+  {% if a and i.side != "BUY" and "realized_in_the_books" not in r.actual %}
+  <p class="muted">Where the result came from is not shown: for a SELL reviewed before S141b its parts were worked out as a BUY's. The result is what the books realized on it; if another trade was open beside it, a part of one's result may stand in the other's.</p>
+  {% elif a %}
   <table><caption>Where the result came from (parts add up to the result)</caption><tbody>
     <tr><th scope="row">Market move while held (thesis and luck)</th><td>{{ a.market_move_thesis_and_luck if a.market_move_thesis_and_luck is not none else "unknown" }}</td></tr>
     <tr><th scope="row">Delay from proposal to fill</th><td>{{ a.delay_proposal_to_fill if a.delay_proposal_to_fill is not none else "unknown" }}</td></tr>

@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from hypothesis import given, settings
@@ -14,7 +15,13 @@ from cosmic.trading.modes import Mode
 from cosmic.trading.policy import BlackoutWindow, VenueFee, VenueMargin
 from cosmic.trading.risk import checks
 from cosmic.trading.risk.checks import Status
-from cosmic.trading.risk.context import Effect, OpenOrderState, PositionState, Stage
+from cosmic.trading.risk.context import (
+    Effect,
+    LiveActivationState,
+    OpenOrderState,
+    PositionState,
+    Stage,
+)
 from cosmic.trading.risk.engine import evaluate
 from tests.risk_factory import (
     KEY,
@@ -541,6 +548,113 @@ def test_robot_bs_ten_percent_trade_fits_its_own_demos_limits_and_no_other_accou
     for other in (_robot_b_gold(alias="exness-demo-2"), _robot_b_gold(kind="LIVE")):
         assert status("R05", other, own) is Status.FAIL
         assert status("R06", other, own) is Status.FAIL
+
+
+def _beside(side: str, open_oz: str, *, alias: str = "exness-demo-1", kind: str = "SANDBOX") -> Any:
+    """1 ounce more of ``side`` on Robot B's demo, beside ``open_oz`` ounces (below 0: sold), the
+    books' cash as they hold a CFD, paid in full: 1 ounce bought takes its whole value from it,
+    1 ounce sold adds it."""
+    base: Any = _robot_b_gold("1", alias=alias, kind=kind)
+    mark = D("3728.40")
+    stop = D("3726.48") if side == "BUY" else D("3730.48")
+    return replace(
+        base,
+        request=replace(base.request, side=side, stop_limit_price=stop),
+        account=replace(
+            base.account,
+            cash_available=D("98.11") - D(open_oz) * mark,
+            positions=(PositionState("CFD:XAU/USD@EXNESS", D(open_oz), mark, D("1")),),
+        ),
+    )
+
+
+def _on_margin() -> Any:
+    """Exness's demos on margin at 50 x at most, Robot B's own at 500 x."""
+    return POLICY.model_copy(
+        update={
+            "allowed_venues": (*POLICY.allowed_venues, "EXNESS"),
+            "max_gross_exposure": D(20000),
+            "venue_fees": (VenueFee(venue="EXNESS", bps=D(0)),),
+            "margin_venues": (VenueMargin(venue="EXNESS", max_leverage=D(50)),),
+            "account_limits": (robot_b_limits("exness-demo-1"),),
+        }
+    )
+
+
+def test_a_second_trade_beside_an_open_one_is_judged_by_the_margin_left_bought_or_sold() -> None:
+    """S141b: on 2026-12-08 Robot B's second BUY beside an open one was refused twice ("free cash
+    is -3684.83"), while two SELLs were open at once the same evening. On a demo with CFDs on
+    margin, what is free is its equity less the margin its trades hold: the same for both."""
+    policy = _on_margin()
+
+    def r07(ctx: Any) -> Any:
+        return _result("R07", ctx, policy)
+
+    # Its own demo, at most 500 x: 7.46 held by the open ounce, 90.65 free, 7.46 needed.
+    for side, open_oz in (("BUY", "1"), ("SELL", "-1")):
+        got = r07(_beside(side, open_oz))
+        assert got.status is Status.PASS and "free margin 90.65" in got.message, (side, got)
+    # At 50 x (a demo without limits of its own) an ounce holds 74.57: no room for a second one,
+    # sold either (its sale's value used to count as free cash).
+    for side, open_oz in (("BUY", "1"), ("SELL", "-1")):
+        got = r07(_beside(side, open_oz, alias="exness-demo"))
+        assert got.status is Status.FAIL, side
+        assert got.message == "needs 74.57 incl. estimated fees; free margin is 23.54"
+    # A resting entry holds back its margin too.
+    resting = _beside("BUY", "1")
+    order = OpenOrderState("CFD:XAU/USD@EXNESS", "BUY", D("1"), D("3700"), False)
+    got = r07(replace(resting, account=replace(resting.account, open_orders=(order,))))
+    assert got.status is Status.PASS and "free margin 83.25" in got.message
+    # Its equity unknown: never assumed.
+    unknown = _beside("BUY", "1")
+    got = r07(replace(unknown, account=replace(unknown.account, equity=None)))
+    assert got.status is Status.UNKNOWN
+    # Real money stays paid in full, whatever the policy lists.
+    got = r07(_beside("BUY", "1", kind="LIVE"))
+    assert got.status is Status.FAIL and "free cash is -3630.29" in got.message
+
+
+def test_an_account_holds_one_direction_at_a_time() -> None:
+    """S141b: a hedging MT5 account would open a SELL beside a BUY (or a BUY beside a SELL). The
+    books hold one direction: the second fill could not be booked, and every account would be
+    blocked. The margin left (R07) would let both in."""
+    policy = _on_margin()
+
+    def r12(ctx: Any) -> Any:
+        return _result("R12", ctx, policy)
+
+    for side, open_oz, word in (("SELL", "1", "bought"), ("BUY", "-1", "sold")):
+        against: Any = _beside(side, open_oz)
+        assert _result("R07", against, policy).status is Status.PASS, side  # type: ignore[attr-defined]
+        got = r12(against)
+        assert got.status is Status.FAIL, side
+        assert got.message == (
+            f"a {word} position in this instrument is open: an account holds one direction at a time"
+        )
+        assert not evaluate(against, policy).passed
+        # Any account: the owner's demo, real money.
+        for other in ({"alias": "exness-demo"}, {"kind": "LIVE"}):
+            assert r12(_beside(side, open_oz, **other)).status is Status.FAIL, (side, other)
+        # Closing what is open is no new direction: an exit is not judged by this check.
+        exit_ = replace(against, request=replace(against.request, effect=Effect.CLOSE))
+        assert "R12" not in [r.code for r in evaluate(exit_, policy).results]
+        # What it holds is unknown: never assumed.
+        unknown = replace(against, account=replace(against.account, positions=None))
+        assert r12(unknown).status is Status.UNKNOWN
+    # The same direction, or nothing open.
+    for side, open_oz in (("BUY", "1"), ("SELL", "-1"), ("BUY", "0"), ("SELL", "0")):
+        assert r12(_beside(side, open_oz)).status is Status.PASS, (side, open_oz)
+
+
+def test_a_short_counts_against_the_real_money_cap_as_a_long_does() -> None:
+    """S141b: R20's cap is on the money committed, bought or sold (real trading stays off)."""
+    act = LiveActivationState(
+        cap=D("5000"), expires_at=NOW + timedelta(hours=1), contract_current=True
+    )
+    for side, open_oz in (("BUY", "1"), ("SELL", "-1")):
+        ctx = replace(_beside(side, open_oz, kind="LIVE"), live_activation=act)
+        got: Any = _result("R20", ctx)
+        assert got.status is Status.FAIL and "holdings 3728.40" in got.message, (side, got)
 
 
 def test_r10_says_when_a_reference_was_compared_after_its_usual_gap() -> None:

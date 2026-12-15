@@ -416,6 +416,9 @@ async def test_start_finds_the_balance_accepted_by_a_press_that_committed_while_
             await asyncio.wait_for(waiting.wait(), 10)
             async with db.connect() as watch:  # START waits for the account's lock
                 for _ in range(200):
+                    await watch.execute(
+                        text("SELECT pg_stat_clear_snapshot()")
+                    )  # read afresh each time
                     if await watch.scalar(
                         text(
                             "SELECT count(*) FROM pg_stat_activity "
@@ -485,6 +488,9 @@ async def test_start_that_waited_past_its_terminal_s_report_moves_no_money(
         await asyncio.wait_for(waiting.wait(), 10)
         async with db.connect() as watch:  # START waits for the account's lock
             for _ in range(200):
+                await watch.execute(
+                    text("SELECT pg_stat_clear_snapshot()")
+                )  # read afresh each time
                 if await watch.scalar(
                     text(
                         "SELECT count(*) FROM pg_stat_activity "

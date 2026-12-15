@@ -1,6 +1,7 @@
-"""Performance attribution for a closed long spot trade (QNT-11).
+"""Performance attribution for a closed trade (QNT-11).
 
-Realised P&L is split into parts that add up exactly (before rounding):
+Realised P&L is split into parts that add up exactly (before rounding), for a BUY as below and
+for a SELL (S66) with each price part's sign turned (a fall is its gain, S141b):
 
     market_move      qty × (exit_mid − decision_mid)    thesis and luck together
     delay            qty × (decision_mid − arrival_mid) proposal → approval → fill
@@ -54,6 +55,7 @@ class Attribution:
 
 def attribute(
     *,
+    side: str = "BUY",
     quantity: Decimal,
     decision_mid: Decimal | None,
     arrival_mid: Decimal | None,
@@ -63,8 +65,10 @@ def attribute(
     fees: Decimal,
     realized: Decimal,
 ) -> Attribution:
+    signed = quantity if side == "BUY" else -quantity
+
     def part(a: Decimal | None, b: Decimal | None) -> Decimal | None:
-        return None if a is None or b is None else quantity * (a - b)
+        return None if a is None or b is None else signed * (a - b)
 
     market = part(exit_mid, decision_mid)
     delay = part(decision_mid, arrival_mid)
