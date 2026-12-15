@@ -3985,6 +3985,19 @@ Faults in how trades are recorded and allowed, three found while answering Qodo'
   - a refusal found as the approval is used is kept in the risk-check history as the last pre-submission run;
   - each run and its refusal are dated at the moment they were judged.
   - Tests: the same test, with a third case (at the broker: authorised, refused, never sent) and the history checked in each case.
+- **Qodo's fifth review of PR #10 (1 high, 2 medium, 1 low), fixed:**
+  - an entry let through at the hand-off could still wait in the terminal's queue into a blackout: it now carries the next blackout's start as the time it must leave by (`send_by`), and the bridge refuses a command past it;
+  - a refusal at the hand-off is kept as the last risk run, and the refusal is dated after the lock wait;
+  - an entry order is stamped when its approval was used, after the check that allowed it, so the fill reports find that check's quote.
+  - Tests: `test_an_entry_is_sent_before_the_next_blackout_or_not_at_all`, `test_an_entry_order_is_stamped_after_the_check_that_allowed_it`, and the hand-off case's history and date. Each fix undone fails its test.
+- **The robots' own day (the owner's decisions of 2026-12-14, final; both robots, demo and real, settings of each robot's rule):**
+  - no daily trade cap;
+  - the only daily stop is the money lost in the day, Robot A 100 USD and Robot B 30 USD. Until 00:00 UTC, on any account, never a stop for good; an open trade keeps its stop and target;
+  - losses in a row never stop or pause them; the account's lock after 10 in a row stays.
+  - Code: `mandates.ROBOT_RULES`, `NO_DAILY_TRADE_CAP`, `RULE_DAILY_LOSS_LIMIT` (`Mandate.day_limit`), `NO_LOSS_STREAK_STOP`, and `controls.robots_day` and `streak_stops`. Each robot's card shows its day.
+  - Before: Robot B had 5 trades a day, 29.43 USD a day and a stop after 3 losses in a row; Robot A had 5 trades a day, 100 USD (by its account) and a stop after 3 losses in a row.
+  - Tests: `tests/unit/test_robots_own_day.py`, and `test_robot_b_cap.py` (the sixth trade fills; both cards). Tests that stated the old figures were updated. ADR-053 and ADR-045 amended.
+- **The switch to real, the owner's requirement (2026-12-14), for the READY/switch work (not built):** each robot's daily loss limit and stop for good shown in USD and as % of the real balance, confirmed by the owner or replaced with new USD values before the switch completes (ADR-050). Until then no robot can start on a real account: `test_a_robot_never_sets_itself_up_on_a_real_account`, both robots.
 - **A test that failed one run in three (found by the full check of 2026-12-13):** `test_robot_b_s_stop_for_good_never_deadlocks_with_a_send_of_its_entry` waited for Robot B's stop to queue behind a held entry by polling `pg_stat_activity` inside one transaction. Postgres reads that view once per transaction, so a first poll before the stop queued hid its wait for good. The stop always queued, as the code intends; the test could not see it. Every such poll (5, in `test_robots_on_exness.py` and `test_hfm_balance.py`) now clears the snapshot first (`pg_stat_clear_snapshot()`). Passed 8 runs in a row; it had failed 2 of 6 on the commit before.
 - **GitHub's own check runs to its end again.** Its limit was 30 minutes and the full suite takes over an hour, so every run was cancelled; the limit is now 3 hours (`.github/workflows/ci.yml`).
 - **Unchanged:** the books (position, average cost, cash), the reconciliation, the robots' rules, sizes, stops, daily limits and number of trades, and every order route.

@@ -23,6 +23,7 @@ from cosmic.reporting.daily import daily_report
 from cosmic.trading import context_builder, queries
 from cosmic.trading import orders as order_book
 from cosmic.trading.accounts import get_account
+from cosmic.trading.brokers.paper import PaperBroker
 from cosmic.trading.execution import entry
 from cosmic.trading.policy import active_policy, change_policy
 from cosmic.web.app import create_app
@@ -338,7 +339,18 @@ async def test_a_blackout_that_begins_during_the_check_holds_the_entry(
     if when == "at the broker":  # authorised, then refused at the hand-off: never transmitted
         assert out.code == "BLOCKED", out
         assert [(o.status, o.submitted_at) for o in sent] == [("REJECTED", None)]
-        assert [r.decision for r in runs] == ["PASS"]  # it passed when the approval was used
+        # passed when the approval was used; the hand-off's refusal kept after it, dated then
+        # (Qodo's fifth review of PR #10)
+        assert [r.decision for r in runs] == ["PASS", "FAIL"]
+        assert runs[-1].created_at >= start
+        assert {"code": "R13", "status": "FAIL"}.items() <= next(
+            r for r in runs[-1].results if r["code"] == "R13"
+        ).items()
+        async with env.db.connect() as conn:
+            refused_at = await conn.scalar(
+                select(trade_intents.c.updated_at).where(trade_intents.c.id == p.intent_id)
+            )
+        assert refused_at is not None and refused_at >= start  # dated when it was refused
         return
     assert sent == []  # no order at all
     last = runs[-1]  # the refusal is the last pre-submission run, dated when it was found
@@ -351,6 +363,74 @@ async def test_a_blackout_that_begins_during_the_check_holds_the_entry(
         assert [r.decision for r in runs] == ["FAIL"]
     else:  # passed as judged, then refused at use: both kept
         assert [r.decision for r in runs] == ["PASS", "FAIL"]
+
+
+async def test_an_entry_is_sent_before_the_next_blackout_or_not_at_all(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Qodo's fifth review of PR #10: an entry let through at the hand-off may still wait in
+    the terminal's queue; it carries the next blackout's start as the time it must leave by, so
+    past it nothing is sent (the bridge refuses a command past its ``send_by``)."""
+    start = env.clock.now() + timedelta(seconds=30)
+    async with env.db.transaction() as conn:
+        _, policy = await active_policy(conn)
+        window = {"start": start, "end": start + timedelta(minutes=30), "reason": "CPI"}
+        await change_policy(
+            conn,
+            principal=env.principal(),
+            new_params={**policy.model_dump(), "blackout_windows": [window]},
+            reason="a blackout ahead, for the test",
+            now=env.clock.now(),
+            settings=env.settings,
+        )
+    p = await env.propose()
+    await env.approve(p.intent_id)
+    seen: list[Any] = []
+    real = PaperBroker.submit_order
+
+    async def watching(self: PaperBroker, account_ref: Any, req: Any) -> Any:
+        seen.append(req)
+        return await real(self, account_ref, req)
+
+    monkeypatch.setattr(PaperBroker, "submit_order", watching)
+    out = await env.svc.execution.execute_intent(p.intent_id)
+    assert out.code == "ACKNOWLEDGED", out  # outside the window: sent
+    (req,) = seen
+    assert req.send_by == start  # but only until the blackout begins
+
+
+async def test_an_entry_order_is_stamped_after_the_check_that_allowed_it(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Qodo's fifth review of PR #10: the check is dated after the account was read; an order
+    stamped before it lost that check's quote in the fill reports (``measured.fill_slips``
+    takes the last check at or before the order)."""
+    p = await env.propose()
+    await env.approve(p.intent_id)
+    real = entry.build_context
+
+    async def slowly(*args: Any, **kw: Any) -> Any:
+        got = await real(*args, **kw)
+        env.clock.advance(seconds=3)  # the account read takes a while
+        return got
+
+    monkeypatch.setattr(entry, "build_context", slowly)
+    out = await env.svc.execution.execute_intent(p.intent_id)
+    assert out.code == "ACKNOWLEDGED", out
+    async with env.db.connect() as conn:
+        checked = await conn.scalar(
+            select(risk_check_runs.c.created_at).where(
+                risk_check_runs.c.intent_id == p.intent_id,
+                risk_check_runs.c.stage == "PRE_SUBMISSION",
+                risk_check_runs.c.decision == "PASS",
+            )
+        )
+        stamped = await conn.scalar(
+            select(orders.c.created_at).where(
+                orders.c.intent_id == p.intent_id, orders.c.purpose == "ENTRY"
+            )
+        )
+    assert checked is not None and stamped is not None and checked <= stamped
 
 
 async def test_an_approval_that_ends_while_the_account_is_read_is_not_used(

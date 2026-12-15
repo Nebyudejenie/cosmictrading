@@ -70,7 +70,7 @@ from cosmic.trading.proposals import entry_available, entry_held
 log = get_logger(__name__)
 
 DAY = timedelta(hours=24)
-TRADES_SHOWN = 12  # closed trades listed one by one, a robot (its cap allows 5 a day)
+TRADES_SHOWN = 12  # closed trades listed one by one, a robot; the rest are counted
 REASONS_SHOWN = 4  # the commonest reasons an entry was not traded
 REASON_WIDTH = 70  # one reason, in characters: a long one never crowds out the lines after it
 STATUS_WIDTH = 160

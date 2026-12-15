@@ -1111,9 +1111,10 @@ async def mandate_expectation(
         board.account,
         m.instruments,
         per_trade=m.max_loss_per_trade,
-        daily_stop=m.daily_loss_limit,
+        daily_stop=m.day_limit,
         money=m.capital,
-        trades_per_day=m.max_trades_per_day,
+        # no daily cap (Robot B's rule): one trade a minute is the most it can make
+        trades_per_day=m.daily_cap if m.daily_cap is not None else 24 * 60,
         open_positions=m.max_open_positions,
         total_stop=m.total_limit,
         strategy_key=m.strategy_key,
@@ -1163,7 +1164,7 @@ def telegram_lines(b: Board, now: datetime, e: Expectation | None = None) -> lis
         lost = b.lost_total
         lines.append(
             f"Money: {money} · loss per trade ≤ {m.max_loss_per_trade:,.2f} · daily stop "
-            f"{m.daily_loss_limit:,.2f} · stops for good after losing {m.total_limit:,.2f} "
+            f"{m.day_limit:,.2f} · stops for good after losing {m.total_limit:,.2f} "
             f"(lost so far {lost:,.2f}) · until {m.expires_at:%Y-%m-%d}"
         )
         if b.sizing is not None and b.sizing.half:

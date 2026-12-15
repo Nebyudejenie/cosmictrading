@@ -1,6 +1,6 @@
 # ADR-053: Robot B's daily cap counts its filled trades
 
-- **Status:** accepted, 2026-12-07 (S139c).
+- **Status:** accepted, 2026-12-07 (S139c). **Superseded 2026-12-14** by the owner's decision that Robot B has no daily trade cap at all (S141b; see the end of this ADR).
 - **Context:**
   - Robot B's demo mandate allows 5 trades a day (`MONEY_TRADES_PER_DAY`). `mandates.usage` counted each entry approved under the mandate that day, filled or not.
   - On Exness most of Robot B's approved entries do not fill. In the 7 days to 2026-12-07, 48 of its proposals ended as follows:
@@ -39,3 +39,39 @@
     4. A replacement fill takes the place.
     5. The next setup is refused for the cap, and no order leaves.
   - An entry whose answer was lost keeps its place past its time.
+
+## Superseded: the robots' own day (the owner's decisions of 2026-12-14, final)
+
+The owner, after Robot B's 5 trades on 2026-12-14 had filled before 01:10 UTC and its cap held 15 SELL setups for the rest of that day, decided in three steps that day. Their final word, for both robots, on demo and real, as one setting of each robot's rule:
+
+> "1. NO daily trade cap for Robot A and Robot B. They take every valid setup, all day. 2. The ONLY daily stop is money lost in the day: Robot A: stops new trades for the day after 100 USD lost. Robot B: stops new trades for the day after 30 USD lost. A trade already open keeps its stop and target at Exness. They start again at 00:00 UTC. 3. REMOVE the 'stop for the day after 3 losses in a row' for both robots. Losses in a row must not stop them; the daily loss limit does that job."
+
+- **Settings of the rules, never of an account kind:** `mandates.ROBOT_RULES` (`gold_m1`, `gold_trend_buy`) with:
+  - `NO_DAILY_TRADE_CAP`: read through `Mandate.daily_cap`, which is None;
+  - `RULE_DAILY_LOSS_LIMIT` (`{gold_m1: 30, gold_trend_buy: 100}`): read through `Mandate.day_limit` by every reader: the mandate's check, the robot's day (`controls`), its card, the pages, the reports and `/robots`;
+  - `NO_LOSS_STREAK_STOP`: `controls.streak_stops`.
+
+  The terms stored with a mandate are kept. A switch to real needs no change.
+- **The daily loss stops the day on any account** (`controls.robots_day`): until 00:00 UTC, never the robot for good, on a real account as on a demo. Before, a real account's daily loss would have stopped it for good.
+  - No new entry whose full loss at its stop would pass the limit.
+  - An open trade keeps its stop and target at Exness.
+- **Losses in a row** neither pause nor stop either robot, on any account. The account's own lock after 10 in a row (R08, the risk policy) stays, the last safety lock. With no streak stop there is nothing for the governor's shadow to be recorded beside; the governor stays in SHADOW beside each entry.
+- **Before:**
+  - Robot B: 5 trades a day; three trades' worth a day (29.43 USD); a stop for the day after 3 losses in a row.
+  - Robot A: 5 trades a day; 600 USD a day in its terms (the account's 100 USD stopped it first); a stop for the day after 3 losses in a row.
+- **Unchanged:**
+  - their own sizing (Robot A's 0.5 % probe), their open trades at most, their stop for good below their best (Robot A 30 %);
+  - one direction at a time, the news guard, the broker-held stop and target, and every risk check;
+  - READY and the owner's switch with their code.
+  - Every other rule keeps its cap, its loss stop and its pause after losses.
+- **Shown:**
+  - each robot's card gives its daily loss limit, "no daily trade cap", and that losses in a row never stop it;
+  - its mandate and start texts say the rule's figure.
+- **Tests:**
+  - `tests/unit/test_robots_own_day.py`:
+    - no cap for either robot;
+    - each limit, refused at it and not 0.01 under it, with no entry that would pass it;
+    - no stop after 3, 5 or 9 losses in a row, on demo and real;
+    - on a real account, the day stops and the robot is never shut;
+    - other rules unchanged; the account's lock at 10; Robot B granted 30 on any account.
+  - `tests/trading/test_robot_b_cap.py`: Robot B's sixth trade of a day fills at Exness, and each robot's card shows its own day.

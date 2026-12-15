@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -61,8 +60,14 @@ from cosmic.trading.proposals import (
     record_risk_run,
     set_intent_status,
 )
-from cosmic.trading.risk.checks import Status, live_price_too_old, r13_blackout
-from cosmic.trading.risk.context import AuthorizationState, Effect, OrderRequest, Stage
+from cosmic.trading.risk.checks import Status, live_price_too_old, next_blackout, r13_blackout
+from cosmic.trading.risk.context import (
+    AuthorizationState,
+    Effect,
+    OrderRequest,
+    RiskContext,
+    Stage,
+)
 from cosmic.trading.risk.engine import evaluate
 
 
@@ -299,6 +304,9 @@ class EntryExecution(ExecutionBase):
                     conn, intent, approval, account, exit_plan, policy_version, now
                 )
             else:
+                # Stamped when its approval was used: after the check that allowed it, so the
+                # fill reports find that check's quote (Qodo's fifth review of PR #10).
+                now = used_at
                 order_id = await orders.create(
                     conn,
                     now=now,
@@ -361,18 +369,12 @@ class EntryExecution(ExecutionBase):
             await self.release_exits(intent_id)
             return Outcome("AUTHORIZED", "exit authorised; sent once its protection is replaced")
 
-        def blackout_at(t: datetime) -> str | None:
-            """R13 at the hand-off to the broker (Qodo's fourth review of PR #10): a blackout
-            that began after the approval was used still holds the entry, never an exit."""
-            late = r13_blackout(replace(ctx, now=t), policy)
-            return None if late.status is Status.PASS else f"R13 {late.message}"
-
         return await self._transmit(
             order_id,
             account,
             intent_operation=Operation.OPEN_EXPOSURE,
             quote_at=None if venue_quote is None else venue_quote.received_at,
-            blackout=blackout_at,
+            held_by=(ctx, policy),
         )
 
     async def _exit_allocation(
@@ -635,12 +637,14 @@ class EntryExecution(ExecutionBase):
         *,
         intent_operation: Operation,
         quote_at: datetime | None = None,
-        blackout: Callable[[datetime], str | None] | None = None,
+        held_by: tuple[RiskContext, RiskPolicyParams] | None = None,
     ) -> Outcome:
         """``quote_at``: when the venue's book a real-money entry was checked on arrived; the
-        entry is not sent once that price is more than 5 s old (ADR-034). ``blackout``: why an
-        entry may not be sent at a moment (R13), asked under the order's lock just before the
-        broker is called; an entry refused then is never transmitted."""
+        entry is not sent once that price is more than 5 s old (ADR-034). ``held_by``: the
+        entry's own risk check and policy. Its blackouts (R13) are asked again under the order's
+        lock just before the broker is called: an entry refused then is never transmitted, its
+        refusal kept as the last risk run, dated then; an entry let through must be sent before
+        the next blackout begins, or not at all (Qodo's fourth and fifth reviews of PR #10)."""
         now = self.clock.now()
         broker = self.brokers.for_account(account)
         # ---- Tx B: authority re-read under lock, persist SUBMITTING before sending ----
@@ -654,10 +658,23 @@ class EntryExecution(ExecutionBase):
                 stale = live_price_too_old(quote_at, self.clock.now())
                 if stale is not None:
                     allowed, why = False, stale
-            if allowed and blackout is not None and o.purpose == "ENTRY":
-                held = blackout(self.clock.now())
-                if held is not None:
-                    allowed, why = False, held
+            blackout_starts: datetime | None = None
+            if allowed and held_by is not None and o.purpose == "ENTRY":
+                at_hand = replace(held_by[0], now=self.clock.now())
+                late = r13_blackout(at_hand, held_by[1])
+                if late.status is not Status.PASS:
+                    allowed, why, now = False, f"R13 {late.message}", at_hand.now
+                    await record_risk_run(
+                        conn,
+                        ctx=at_hand,
+                        decision=evaluate(at_hand, held_by[1]),
+                        account_id=o.account_id,
+                        intent_id=o.intent_id,
+                        order_id=o.id,
+                        now=at_hand.now,
+                    )
+                else:
+                    blackout_starts = next_blackout(at_hand, held_by[1])
             if not allowed:
                 await orders.transition(
                     conn,
@@ -697,6 +714,8 @@ class EntryExecution(ExecutionBase):
             decided_at, send_by = (
                 await self._send_by(conn, o) if o.purpose == "ENTRY" else (None, None)
             )
+        if blackout_starts is not None:  # sent before the next blackout, or not at all
+            send_by = blackout_starts if send_by is None else min(send_by, blackout_starts)
         req = SubmitRequest(
             client_order_id=o.client_order_id,
             instrument_key=await self._key(o),

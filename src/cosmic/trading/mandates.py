@@ -200,6 +200,20 @@ MONEY_TRADES_PER_DAY = 5
 # counts until it is known not to fill, so the cap is never passed. Every other rule counts its
 # approved entries, as before.
 CAP_COUNTS_FILLS = frozenset({GOLD_M1})
+# The robots' own day (the owner's decisions of 2026-12-14, final), for both robots, on demo and
+# on real alike: settings of each robot's rule, never of an account kind, so a switch to real
+# money needs no change here.
+# - No daily trade cap: they take every valid setup, all day.
+# - The only daily stop is money lost in the day: Robot A 100 USD, Robot B 30 USD. After it, no
+#   new trade until 00:00 UTC; a trade already open keeps its stop and target at the broker.
+# - Losses in a row never stop them (the daily loss limit does that job). The account's own lock
+#   after 10 losses in a row (the risk policy) stays, the last safety lock.
+# Their sizing, their open trades at most, their stop for good below their best, one direction at
+# a time, the news guard, the broker-held stop and target and every risk check are unchanged.
+ROBOT_RULES = frozenset({GOLD_M1, GOLD_TREND_BUY})
+NO_DAILY_TRADE_CAP = ROBOT_RULES
+RULE_DAILY_LOSS_LIMIT: dict[str, Decimal] = {GOLD_M1: Decimal(30), GOLD_TREND_BUY: Decimal(100)}
+NO_LOSS_STREAK_STOP = ROBOT_RULES
 MONEY_OPEN_POSITIONS = 2
 # A CFD is held on margin, not paid in full (S60, the owner's choice of 2026-11-04): the
 # auto-trader may hold up to this many times its money in a CFD (HFM asks 1/1,000 of the value as
@@ -392,6 +406,25 @@ class Mandate:
     def total_limit(self) -> Decimal:
         """The most it may lose in total; ten trades' worth for mandates granted before 0013."""
         return self.total_loss_limit or self.max_loss_per_trade * TOTAL_STOP_TRADES
+
+    @property
+    def day_limit(self) -> Decimal:
+        """Its daily loss limit: its rule's own (``RULE_DAILY_LOSS_LIMIT``: Robot A 100 USD,
+        Robot B 30 USD, the owner's decisions of 2026-12-14), else the term as granted. The
+        stored term is kept."""
+        return RULE_DAILY_LOSS_LIMIT.get(self.strategy_key, self.daily_loss_limit)
+
+    @property
+    def own_day(self) -> bool:
+        """One of the two robots (``ROBOT_RULES``): no daily cap, its daily loss limit its only
+        daily stop, losses in a row never a stop (the owner's decisions of 2026-12-14)."""
+        return self.strategy_key in ROBOT_RULES
+
+    @property
+    def daily_cap(self) -> int | None:
+        """Its trades a day at most; None for a rule without a daily cap (``NO_DAILY_TRADE_CAP``,
+        both robots': the owner's decision of 2026-12-14). The stored term is kept as granted."""
+        return None if self.strategy_key in NO_DAILY_TRADE_CAP else self.max_trades_per_day
 
     @property
     def money_cap(self) -> Decimal | None:
@@ -791,9 +824,15 @@ async def _insert(
                 + ("" if terms.strategy_key == GOLD_M1 else f" on {TIMEFRAMES[terms.timeframe]}")
                 + ", "
                 f"{', '.join(friendly(k) for k in terms.instruments)}; at most "
-                f"{terms.max_loss_per_trade:,.2f} loss per trade, {terms.max_trades_per_day} "
-                f"trades a day, {terms.max_open_positions} open positions; no new trades after a "
-                f"{terms.daily_loss_limit:,.2f} loss in a day; it stops for good after losing "
+                f"{terms.max_loss_per_trade:,.2f} loss per trade, "
+                + (
+                    "no daily trade cap"
+                    if terms.strategy_key in NO_DAILY_TRADE_CAP
+                    else f"{terms.max_trades_per_day} trades a day"
+                )
+                + f", {terms.max_open_positions} open positions; no new trades after a "
+                f"{RULE_DAILY_LOSS_LIMIT.get(terms.strategy_key, terms.daily_loss_limit):,.2f} "
+                "loss in a day; it stops for good after losing "
                 f"{terms.total_limit:,.2f} in total."
                 + (" It renews itself when it ends." if terms.auto_renew else "")
             ),
@@ -1359,15 +1398,15 @@ def entry_refusal(
         return "the trade has no protective stop, so its loss is not bounded"
     if est_max_loss > m.max_loss_per_trade:
         return f"its loss at the stop ({est_max_loss:.2f}) exceeds {m.max_loss_per_trade:.2f}"
-    if u.trades_today >= m.max_trades_per_day:
-        return f"today's {m.max_trades_per_day} auto trades are used"
+    if m.daily_cap is not None and u.trades_today >= m.daily_cap:
+        return f"today's {m.daily_cap} auto trades are used"
     if u.open_positions >= m.max_open_positions:
         return (
             f"{u.open_positions} position(s) are open or waiting to fill "
             f"(at most {m.max_open_positions})"
         )
-    if u.realized_today <= -m.daily_loss_limit:
-        return f"today's loss ({u.realized_today:.2f}) reached the {m.daily_loss_limit:.2f} limit"
+    if u.realized_today <= -m.day_limit:
+        return f"today's loss ({u.realized_today:.2f}) reached the {m.day_limit:.2f} limit"
     worst = -u.realized_total + swap_kept + (u.open_positions + 1) * m.max_loss_per_trade
     if worst > m.total_limit:
         return (

@@ -591,6 +591,13 @@ def r13_blackout(ctx: RiskContext, p: RiskPolicyParams) -> CheckResult:
     return _r("R13", "Event blackout", Status.PASS, "no blackout window active")
 
 
+def next_blackout(ctx: RiskContext, p: RiskPolicyParams) -> datetime | None:
+    """When the next window R13 holds new trades in begins after ``ctx.now``, or None: an entry
+    handed to the broker before it must be sent by then or not at all (Qodo's fifth review of
+    PR #10: an order may wait in the terminal's queue)."""
+    return min((w.start for w in p.blackout_windows if w.start > ctx.now), default=None)
+
+
 def r14_authorization(ctx: RiskContext, _p: RiskPolicyParams) -> CheckResult:
     if ctx.stage is Stage.PRE_APPROVAL:
         return _r(

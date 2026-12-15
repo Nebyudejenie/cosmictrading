@@ -332,8 +332,8 @@ async def current(conn: AsyncConnection, now: datetime) -> tuple[Choice, mandate
                     risk_pct=m.risk_pct or Decimal(1),
                     # None: three trades' worth, recalculated when the amount changes
                     daily_loss=None
-                    if m.daily_loss_limit == m.max_loss_per_trade * mandates.DAILY_STOP_TRADES
-                    else m.daily_loss_limit,
+                    if m.day_limit == m.max_loss_per_trade * mandates.DAILY_STOP_TRADES
+                    else m.day_limit,
                     open_positions=m.max_open_positions,
                     automatic=m.mode == "AUTO",
                 ),

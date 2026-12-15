@@ -224,6 +224,8 @@ def robot_b_terms(
         risk_pct=ROBOT_B_RISK_PCT,
         open_positions=ROBOT_B_OPEN,
         total_loss=(money * ROBOT_B_TOTAL_PCT / 100).quantize(Decimal("0.01"), ROUND_DOWN),
+        # its own daily loss limit, on demo and on real alike (the owner, 2026-12-14)
+        daily_loss=mandates.RULE_DAILY_LOSS_LIMIT[mandates.GOLD_M1],
     )
 
 
@@ -619,7 +621,8 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         if ctl.status == controls.PAUSED:
             reasons.append(f"WAIT — paused: {ctl.status_reason}")
             return await record()
-        stopped_today = controls.day_stop(m, ctl, res) if learn else None
+        # the day's stop: a demo in learning mode, and the robots' own day on any account
+        stopped_today = controls.day_stop(m, ctl, res) if learn or controls.robots_day(m) else None
         if stopped_today is not None:
             # S141: what v3's governor would do instead, before the stop (the headline, last)
             beside = controls.governor_beside_stop(m, ctl, res, *controls.limits_of(inst))

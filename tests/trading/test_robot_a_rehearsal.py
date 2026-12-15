@@ -212,13 +212,10 @@ async def test_robot_a_trades_its_100_usd_demo_under_productions_own_limits(
         await _closed(emu2)
         await _settled(h, emu2, acct.id)
 
-        # 5. Three losses in a row today: learning mode on the demo (S124, the owner's choice of
-        # 2026-11-28) stops Robot A for the rest of the day; it is never paused.
-        assert await _signal(h, emus, w) == [f"{m.id}:WAIT"]
-        last = (await _decisions(h))[-1]
-        assert last.reasons[-1].startswith(
-            "WAIT — stopped for today: 3 losing trades in a row today (your limit is 3)"
-        )
+        # 5. Three losses in a row today, about 20 USD lost on the day: losses in a row never
+        # stop Robot A (the owner's decision of 2026-12-14; its daily loss limit, 100 USD, does
+        # that job), so the fifth signal goes too; it is never paused.
+        assert await _signal(h, emus, w) == [f"{m.id}:PROPOSED"], (await _decisions(h))[-1].reasons
         assert D(70) < emu2.balance < 100  # a win of about 40, three losses of about 20
         async with db.connect() as conn:
             ctl = await controls.get(conn, m.id)
@@ -231,9 +228,9 @@ async def test_robot_a_trades_its_100_usd_demo_under_productions_own_limits(
             )
         assert ctl is not None and ctl.status == controls.RUNNING
         kinds = [k for k, _ in told]
-        # Each trade is told: sent, filled, closed (one at HFM's own target); no pause.
-        assert kinds.count("auto_trade") == 4 and kinds.count("closed_at_take_profit") == 1
+        # Each trade is told: sent (five), closed (four, one at HFM's own target); no pause.
+        assert kinds.count("auto_trade") == 5 and kinds.count("closed_at_take_profit") == 1
         assert kinds.count("trade_closed") == 4
         assert not any("PAUSED" in (t or "") for _, t in told)
         assert not any("HFM DEMO robot" in (t or "") for _, t in told)
-        assert not emu2.positions and not emu1.positions  # Robot B's terminal never touched
+        assert not emu1.positions  # Robot B's terminal never touched

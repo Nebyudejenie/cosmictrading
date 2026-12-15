@@ -686,7 +686,7 @@ async def _track(conn: AsyncConnection, now: datetime, st: RehearsalState) -> Tr
         st.account,
         m.instruments,
         per_trade=m.max_loss_per_trade,
-        daily_stop=m.daily_loss_limit,
+        daily_stop=m.day_limit,
         money=m.capital,
         trades_per_day=m.max_trades_per_day,
         open_positions=m.max_open_positions,

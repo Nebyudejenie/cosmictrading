@@ -342,7 +342,7 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
         )
     )
     if res is not None:
-        room = max(m.daily_loss_limit - max(-res.today, ZERO), ZERO)
+        room = max(m.day_limit - max(-res.today, ZERO), ZERO)
         lines.append(
             f"Today: {int(trades_today or 0)} trade(s), net {usd(res.today, sign=True)} USD · "
             f"may still lose {usd(room)} today"

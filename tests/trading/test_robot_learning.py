@@ -1,8 +1,9 @@
 """Learning mode on the demos (S124, the owner's choice of 2026-11-28, ADR-045): each robot takes
 every valid signal of its own logic by itself on its demo, below the 30 % line too; three losing
-trades in a row (or the daily loss limit) stop it for the rest of the day only; and its chance of
-winning starts from its tested record and moves with each demo trade, told to the owner once per
-closed trade. A real account never trades this way."""
+trades in a row stopped it for the rest of the day, until the owner's decision of 2026-12-14
+(now only its daily loss limit does); and its chance of winning starts from its tested record
+and moves with each demo trade, told to the owner once per closed trade. A real account never
+trades this way."""
 
 from __future__ import annotations
 
@@ -76,7 +77,8 @@ def test_the_chance_starts_at_the_record_and_moves_with_each_trade() -> None:
 
 
 def test_a_day_stop_ends_with_the_day_and_never_pauses_the_robot() -> None:
-    m: Any = type("M", (), {"daily_loss_limit": D(6)})()
+    # the day's limit as the controls read it (``Mandate.day_limit``, S141b)
+    m: Any = type("M", (), {"daily_loss_limit": D(6), "day_limit": D(6)})()
     c = controls.Controls(mandate_id=uuid.uuid4())
     three = controls.Results(D("-5.70"), D("-5.70"), D("-5.70"), D(0), 3, 3)
     assert controls.judge(m, c, three) is not None  # learning mode off: paused for good
@@ -174,7 +176,9 @@ async def test_robot_b_takes_every_setup_on_its_demo_and_learns_from_each_trade(
             home = (await c.get("/")).text
             assert "LEARNING · DEMO · 1 of 30 trades" in home and "lost 1 (100.0 %)" in home
 
-            # One loss in a row is the limit here: stopped for the rest of the day only.
+            # Losses in a row never stop it (the owner's decision of 2026-12-14; its daily loss
+            # limit does that job): even with the old pause set to one loss, its next setup is
+            # taken, and it is never paused.
             async with db.transaction() as conn:
                 await conn.execute(
                     update(robot_controls)
@@ -182,28 +186,11 @@ async def test_robot_b_takes_every_setup_on_its_demo_and_learns_from_each_trade(
                     .values(pause_after_losses=1)
                 )
             await _minute(h, w)
-            assert await hfm_demo.decide(db, h.env.clock.now()) == [f"{m.id}:WAIT"]
-            stopped = await _last(db)
-            assert stopped.reasons[-1].startswith(
-                "WAIT — stopped for today: 1 losing trades in a row today"
-            )
-            # S141: what the governor would do instead (2 % down, one loss: full size)
-            assert stopped.reasons[-2] == (
-                "SHADOW — governor v3, not acting: instead of stopping for the day it would "
-                "trade on at full size"
-            )
+            done = await hfm_demo.decide(db, h.env.clock.now())
+            assert done == [f"{m.id}:PROPOSED"], (await _last(db)).reasons[-1]
             async with db.connect() as conn:
                 ctl = await controls.get(conn, m.id)
             assert ctl is not None and ctl.status == controls.RUNNING  # never paused
-
-            # The next day it trades again by itself.
-            h.env.clock.advance(days=1)
-            h.emu.now_ms += 86_400_000
-            await _move(h, "4100.00", "4100.30")
-            assert await h.reconcile() == ()  # a day later: the account is checked again first
-            await _minute(h, w)
-            done = await hfm_demo.decide(db, h.env.clock.now())
-            assert done == [f"{m.id}:PROPOSED"], (await _last(db)).reasons[-1]
 
 
 async def _opinion(db: Database, at: datetime, recommendation: str) -> None:

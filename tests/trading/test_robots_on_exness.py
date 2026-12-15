@@ -411,7 +411,8 @@ async def test_robot_b_sets_up_its_own_exness_demo_and_takes_a_setup_there_by_it
             setup = await robot_setup.status(conn, h.env.clock.now(), robot_setup.ROBOT_B)
         assert setup.stage == "CHECKING"
         m = await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
-        # S134: 10 % of its balance a trade, three trades' worth a day, a stop after 60 % lost
+        # S134: 10 % of its balance a trade, a stop after 60 % lost; its day: 30 USD, its rule's
+        # own (the owner's decision of 2026-12-14, in place of three trades' worth)
         assert (m.capital, m.risk_pct, m.max_loss_per_trade) == (D(100), D(10), D(10))
         assert (m.daily_loss_limit, m.total_limit, m.max_open_positions) == (D(30), D(60), 2)
         # A 1-minute setup at about 27 %: learning mode on the demo takes it by itself.

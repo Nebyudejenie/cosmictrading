@@ -650,7 +650,8 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         if ctl.status in controls.SHUT or ctl.status == controls.PAUSED:
             reasons.append(f"WAIT — {ctl.status.replace('_', ' ').lower()}: {ctl.status_reason}")
             return await record()
-    if ctl is not None and res is not None and learn:
+    # the day's stop: a demo in learning mode, and the robots' own day on any account
+    if ctl is not None and res is not None and (learn or controls.robots_day(m)):
         stopped_today = controls.day_stop(m, ctl, res)
         if stopped_today is not None:
             # S141: what v3's governor would do instead, before the stop (the headline, last)

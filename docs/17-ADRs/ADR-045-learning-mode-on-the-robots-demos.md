@@ -1,6 +1,6 @@
 # ADR-045: Learning mode on the robots' demos: every signal, stopped for the day, and a learning card
 
-- **Status:** accepted, 2026-11-28 (S124).
+- **Status:** accepted, 2026-11-28 (S124). **Changed 2026-12-14:** the stop for the day after 3 losses in a row is removed for both robots; the daily loss limit (Robot A 100 USD, Robot B 30 USD) is their only daily stop, on demo and real (ADR-053, the owner's final decision).
 - **Context:**
   - By 2026-11-28 neither robot had ever traded by itself on its demo.
   - Robot B's 1-minute rule found about 40 setups a weekday. Its calibrated probability stayed at 26.5–27 % (break-even 33.3 %), so the owner's bands rejected every one: 15,532 decisions, no trade.

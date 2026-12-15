@@ -146,8 +146,8 @@ async def test_the_morning_report_opens_with_each_robot_its_trades_in_r_and_what
             "terminal reports"
         )
         assert robot_b[2].startswith(f"  Balance {balance} USD at Exness (last reported 3 min ago)")
-        # its day's stop needs no price: said though its terminal is silent (S140, Qodo's second
-        # review of PR #6: it fell back to "RUNNING")
+        # Losses in a row never stop it (the owner's decision of 2026-12-14): its old pause set to
+        # one loss stops nothing.
         async with db.transaction() as conn:
             await conn.execute(
                 update(robot_controls)
@@ -156,16 +156,21 @@ async def test_the_morning_report_opens_with_each_robot_its_trades_in_r_and_what
             )
         async with db.connect() as conn:
             robot_b, _ = await morning.robot(conn, h.env.clock.now(), robot_setup.ROBOT_B)
+        assert robot_b[0] == "🤖 Robot B · Exness demo · RUNNING"
+        # its day's stop needs no price: said though its terminal is silent (S140, Qodo's second
+        # review of PR #6: it fell back to "RUNNING"); since 2026-12-14 only its daily loss limit
+        # stops its day: here set just under today's loss
+        monkeypatch.setitem(mandates.RULE_DAILY_LOSS_LIMIT, mandates.GOLD_M1, D("0.01"))
+        async with db.connect() as conn:
+            robot_b, _ = await morning.robot(conn, h.env.clock.now(), robot_setup.ROBOT_B)
             card = await board.robot_b_setup(conn, h.env.clock.now())
         assert robot_b[0].startswith(
-            "🤖 Robot B · Exness demo · RUNNING, stopped for today: 1 losing trades in a row "
-            "today (your limit is 1)"
+            "🤖 Robot B · Exness demo · RUNNING, stopped for today: today's net realized result "
         )
+        assert "reached the daily loss limit of 0.01" in robot_b[0]
         # its card on My Gold Auto-Trader says so too (S141a), not only that it runs
         assert card is not None and card.stage == "RUNNING" and card.stopped is None
-        assert card.text.startswith(
-            "stopped for today: 1 losing trades in a row today (your limit is 1); it starts again"
-        )
+        assert card.text.startswith("stopped for today: today's net realized result ")
         assert robot_b[1].startswith("  BLOCKED: terminal 1 has not reported for 3 min")
         # terminal 1 reports another account (terminal 2's login): never its figures, never
         # ready (S140, Qodo's second review of PR #6)
