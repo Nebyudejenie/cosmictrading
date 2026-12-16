@@ -18,8 +18,10 @@ of the last one, about two weeks of Robot B's trading; then one more trade. It h
 - the step's database statements, counted up to the hand-off: at most ``STATEMENTS`` for every
   trade, and no more with the long history than without it;
 - how much each of those statements reads, from PostgreSQL's own account of it (``EXPLAIN
-  ANALYZE``), at every size of the history: no part of it may go through more than ``READS`` times
-  the rows of the tables it reads. One read a past trade passes the count and fails here. Two did:
+  ANALYZE``), at every size of the history, both as planned for its own values and as planned for
+  any values (the plan PostgreSQL may settle on after five runs): no part of it may go through
+  more than ``READS`` times the rows of the tables it reads. One read a past trade passes the
+  count and fails here. Two did:
   S141f's own first version scanned the orders table for every past trade, and the robot's own
   results (``controls.results``) were summed again for every trade between 20 and 300 of them
   (163 ms at 250), so the sizes matter: PostgreSQL's plan changes with them;
@@ -207,12 +209,36 @@ def _rows(part: dict[str, Any]) -> float:
     return float((part["Actual Rows"] + dropped) * part["Actual Loops"])
 
 
+def _literal(value: Any) -> str:
+    """A value as ``EXECUTE`` takes it: text, which its parameter's own type reads."""
+    if value is None:
+        return "NULL"
+    if isinstance(value, list | tuple):
+        value = "{" + ",".join(json.dumps(str(v)) for v in value) + "}"
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+async def _plans(conn: Any, sql: str, values: Any) -> list[dict[str, Any]]:
+    """The statement run and explained in both ways the robot can meet it, then rolled back: as
+    planned for these very values, and as planned for any values. The driver keeps each statement
+    prepared on its connection, and after five runs PostgreSQL may settle on the second one."""
+    explain = "EXPLAIN (ANALYZE, FORMAT JSON) "
+    given = f"({', '.join(_literal(v) for v in values)})" if values else ""
+    found = [(await conn.exec_driver_sql(explain + sql, values)).scalar_one()]
+    await conn.exec_driver_sql("SET LOCAL plan_cache_mode = force_generic_plan")
+    await conn.exec_driver_sql(f"PREPARE gate_read AS {sql}")
+    found.append((await conn.exec_driver_sql(f"{explain} EXECUTE gate_read{given}")).scalar_one())
+    await conn.exec_driver_sql("DEALLOCATE gate_read")
+    await conn.rollback()
+    return [(json.loads(x) if isinstance(x, str) else x)[0]["Plan"] for x in found]
+
+
 async def _over_read(
     db: Database, su: asyncpg.Connection, statements: list[tuple[str, Any]]
 ) -> tuple[list[str], float, str]:
-    """The step's reads that go through more than ``READS`` times the rows of their tables; and
-    the rows the largest goes through, with a line on it. Each is run again as it ran, explained,
-    in a transaction rolled back."""
+    """The step's reads that go through more than ``READS`` times the rows of their tables, in
+    either of their two plans (``_plans``); and the rows the largest goes through, with a line
+    on it."""
     over: list[str] = []
     largest = (0.0, "")
     size: dict[str, int] = {}
@@ -220,12 +246,7 @@ async def _over_read(
         for sql, values in statements:
             if not sql.lstrip().upper().startswith(("SELECT", "WITH")) or "pg_advisory" in sql:
                 continue
-            explained = (
-                await conn.exec_driver_sql("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, values)
-            ).scalar_one()
-            await conn.rollback()
-            plan = (json.loads(explained) if isinstance(explained, str) else explained)[0]["Plan"]
-            parts = list(_parts(plan))
+            parts = [part for plan in await _plans(conn, sql, values) for part in _parts(plan)]
             tables = {p["Relation Name"] for p in parts if "Relation Name" in p}
             for t in tables - size.keys():
                 size[t] = await su.fetchval(f'SELECT count(*) FROM "{t}"')  # noqa: S608

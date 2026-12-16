@@ -259,10 +259,11 @@ def available_by_intent(*, holding: bool = False) -> Any:
     intent with no fill and no working exit has no row: it gives 0. ``holding``: only those that
     can still give something.
 
-    Orders and fills are each read once and summed by intent, never once for each intent: there is
-    no index on an order's intent, so a subquery tied to each entry read the whole orders table for
-    every past trade, and the step would have slowed again with the square of its trades. Fills'
-    quantity, fee and fee currency, and an instrument's base asset, are never NULL."""
+    The tables are read a fixed number of times (orders twice, fills once) and summed by intent,
+    never once for each intent: there is no index on an order's intent, so a subquery tied to each
+    entry read the whole orders table for every past trade, and the step would have slowed again
+    with the square of its trades. Fills' quantity, fee and fee currency, and an instrument's base
+    asset, are never NULL."""
     o, f, x = orders_t.alias("held_o"), fills.alias("held_f"), orders_t.alias("held_x")
     e = trade_intents.alias("held_e")
     # ``entry_held`` per fill: its own side ``q - fee``, the other side ``-(q + fee)``
@@ -281,7 +282,12 @@ def available_by_intent(*, holding: bool = False) -> Any:
     parts = union_all(moved, working).subquery("held_parts")
     total = func.sum(parts.c.quantity)
     q = select(parts.c.intent_id, total.label("available")).group_by(parts.c.intent_id)
-    return (q.having(total > 0) if holding else q).subquery("held")
+    if not holding:
+        return q.subquery("held")
+    # MATERIALIZED: the sums are made once and kept, by construction. After five runs PostgreSQL
+    # settles on one plan for any values, which expects a single entry and could go through every
+    # trade's sum again for each entry (the second review of S141f, 2026-12-16).
+    return q.having(total > 0).cte("held").prefix_with("MATERIALIZED")
 
 
 async def open_entries(
