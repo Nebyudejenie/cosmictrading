@@ -51,9 +51,15 @@ async def test_the_outcomes_are_scored_apart_from_the_robots_and_off_the_closes(
         asked.append(now)
         return 3
 
+    kept_fresh: list[int] = []
+
+    async def keep_edge_fresh(_ctx: Any, written: int) -> None:
+        kept_fresh.append(written)
+
     monkeypatch.setattr(predictions, "score_now", score_now)
+    monkeypatch.setattr(gold_jobs, "keep_edge_fresh", keep_edge_fresh)  # S141f: its own test below
     await registry.handlers["gold.predictions_score"](ctx, {})
-    assert asked == [ctx.clock.now()]
+    assert asked == [ctx.clock.now()] and kept_fresh == [3]
     # the robots' loop never waits for a pass: one that never ends leaves Robot A's check on time
     stuck = asyncio.Event()
 
@@ -405,3 +411,90 @@ def test_gold_hours_are_each_brokers_own_in_new_york_time(monkeypatch: pytest.Mo
     monkeypatch.setattr(hfm_candles, "FEED", hfm_candles.HFM)
     assert open_(utc(2026, 12, 10, 21, 59)) and not open_(utc(2026, 12, 10, 22, 0))
     assert not open_(utc(2026, 12, 13, 22, 59)) and open_(utc(2026, 12, 13, 23, 0))
+
+
+class _Conn:
+    pass
+
+
+class _EdgeDb:
+    """Only a connection is asked for: the edge's own statement is stood in for."""
+
+    @asynccontextmanager
+    async def connect(self) -> AsyncIterator[_Conn]:
+        yield _Conn()
+
+
+async def test_robot_b_s_edge_is_kept_fresh_by_the_forward_test_s_job_not_inside_a_trade(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S141f: the forward test's job measures Robot B's edge again after a pass that wrote
+    outcomes, or once the kept one is ``REMEASURE`` old, so no decision finds it ``FRESH`` old and
+    measures it inside its order's second. A failed measure keeps the kept one."""
+    from decimal import Decimal
+
+    from cosmic.gold import edge, probability
+
+    record: dict[str, Any] = {"happened": Decimal("0.4000"), "fail": False, "written": 0}
+    measured: list[datetime] = []
+
+    async def setups_record(_conn: Any, _model: Any = None) -> tuple[int, Decimal | None]:
+        measured.append(ctx.clock.now())
+        if record["fail"]:
+            raise ConnectionError("the database, for a moment")
+        return 100, record["happened"]
+
+    async def score_now(_db: Any, _now: datetime) -> int:
+        return int(record["written"])
+
+    monkeypatch.setattr(predictions, "setups_record", setups_record)
+    monkeypatch.setattr(predictions, "score_now", score_now)
+    ctx = _ctx(_EdgeDb())
+    registry = Registry()
+    gold_jobs.register(registry, ctx)
+
+    async def the_job(written: int) -> None:
+        """The job as it is registered, its pass writing this many outcomes."""
+        record["written"] = written
+        await registry.handlers["gold.predictions_score"](ctx, {})
+
+    clock = ctx.clock
+    assert isinstance(clock, FrozenClock)
+    edge.forget()
+    model = probability.MODEL
+    expected = edge.of_rate(100, Decimal("0.4000"), model.target / model.risk)
+
+    await the_job(0)  # none kept: measured
+    assert measured == [NOW] and not edge.robot_b_due(NOW)
+
+    async def kept_now(at: datetime) -> Any:
+        return await edge.robot_b(_Conn(), at)  # type: ignore[arg-type]
+
+    assert await kept_now(NOW) == expected
+    clock.advance(seconds=3 * 60 + 59)  # fresh, nothing written: not measured again
+    await the_job(0)
+    assert len(measured) == 1
+    await the_job(2)  # outcomes written: measured again at once
+    assert len(measured) == 2
+    clock.advance(seconds=4 * 60)  # REMEASURE old: measured again
+    assert edge.robot_b_due(clock.now())
+    await the_job(0)
+    assert len(measured) == 3
+
+    # a failed measure leaves the kept one in place, with its own time, and raises nothing
+    kept_at = clock.now()
+    record["fail"] = True
+    clock.advance(seconds=5 * 60)
+    await the_job(7)
+    assert len(measured) == 4
+    assert await kept_now(kept_at + edge.FRESH - timedelta(seconds=1)) == expected
+    # the decision's own rule is unchanged: kept FRESH old, the step measures it itself
+    record["fail"] = False
+    record["happened"] = Decimal("0.5000")
+    assert await kept_now(kept_at + edge.FRESH) == edge.of_rate(
+        100, Decimal("0.5000"), model.target / model.risk
+    )
+    assert len(measured) == 5
+    # a clock set back: the kept one is from "the future", so it is due again
+    assert edge.robot_b_due(kept_at)
+    edge.forget()

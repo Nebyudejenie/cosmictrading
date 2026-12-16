@@ -4012,6 +4012,22 @@ Faults in how trades are recorded and allowed, three found while answering Qodo'
   - `tests/trading/test_robots_on_exness.py::test_robot_b_s_stop_for_good_never_deadlocks_with_a_send_of_its_entry`; `tests/trading/test_broker_connections.py::test_a_real_account_still_loading_after_two_minutes_is_told_once`. Each fails without its fix.
   - `tests/trading/test_broker_connections.py`: a reconnect on its own, and one in the middle of an outage; `tests/trading/test_hfm_real_ready.py`: another account is no outage that ends by itself.
 
+## S141f — Robot B's order step stays fast as its trades add up (2026-12-16)
+
+The owner's decision of 2026-12-15: "make Robot B's order step faster. No rule, limit or safety check removed or weakened; the 1-second rule stays exactly as it is" (ADR-058, DIR-48).
+- **Measured first, on production (read-only).** From its decision to the hand-off to its bridge, Robot B's step went from 654 ms (median, 12-07) to 900 ms (12-15), and 15 of its 41 entries on 12-15 were refused too late by the 1-second rule (5 of 6 on 12-16 by 04:55 UTC). The causes:
+  - `hfm_demo._held_entries`, every candle: three statements for each entry the robot had ever filled, 13 ms at 1 (12-07) to 274 ms at 32 (12-16);
+  - the robot's edge, measured inside the order's second whenever ten minutes had passed: 82 to 166 ms;
+  - next in line, found by this slice's independent review: the robot's own results (`controls.results`) summed every trade's fills again for each trade between about 20 and 300 of them, 21 ms at 31 closed trades on production and 163 ms at 250 on the test setup.
+- **Fixed:**
+  - what the past trades hold in one read (`proposals.available_by_intent`), value for value `entry_available`, built once when the module loads; on production 2 to 3 ms, whatever the number of trades;
+  - the edge measured by the forward test's job (`gold_jobs.keep_edge_fresh`, from `gold.predictions_score`, every 5 minutes), outside the orders' seconds; a decision that finds none kept (up to 5 minutes after a restart) or one 10 minutes old still measures it itself, as before; one statement (`predictions.setups_record`);
+  - the robot's own results summed once (`controls.results`): on production the same rows for all 36 runs of both robots, 21 ms became 5.
+- **Found before the release:** the first version read the whole orders table once for every past trade (production's own query plan, 2026-12-16), so the step would have slowed again within weeks. Replaced, and the gate now catches it.
+- **The speed gate** (`tests/trading/test_robot_b_speed.py`): production's path for Robot B, 4 trades, the scheduled jobs for a quarter of an hour, then 50, 100, 200 and 400 more past trades, then one more trade. It fails over 160 statements up to the hand-off (157 as production ships), when the long history adds any, when a read goes through more than 5 times the rows of its tables at any of those sizes (`EXPLAIN ANALYZE`), or when the edge is measured inside a step. Each known fault put back fails it. Its time is printed, not asserted (the same work took 0.5 to 3.7 s on the shared development machine as other programs' load swung).
+- **Unchanged:** every rule (R01-R20), limit, lock, audit record, order event and notification; the final check before sending reads the database afresh; the 1-second rule (the same moment of decision, 1,000 ms, the same refusal); no migration.
+- **Tests:** `tests/trading/test_robot_b_speed.py`; `tests/unit/test_available_by_intent_sql.py` (orders and fills read once, never once a trade); `tests/trading/conftest.py` (after every trading test, `available_by_intent` equals `entry_available` for every intent, in one REPEATABLE READ snapshot); `tests/unit/test_forward_test_jobs.py` (the job as it is registered: the edge measured again after outcomes are written or at 4 minutes, not before; a failed measure keeps the kept one; the decision's own 10-minute rule unchanged); `tests/trading/test_robot_learning.py` (`setups_record` gives `accuracy`'s figures). `tests/trading/broker_helpers.py`: `verify_now` waits up to six counted rounds (a test failed once under load in S141c's full check of 2026-12-15).
+
 ## Development stopped by the owner (2026-12-10)
 
 The owner, after the summary of all strategy research: "I choose A: stop here. Finish the safety work in progress (S141a, S141b), then stop new development. Keep Robot A trading on its demo at probe size, Robot B paused, and the morning report running. Real money stays off."

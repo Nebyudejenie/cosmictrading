@@ -90,7 +90,15 @@ async def verify_now(
         command = await connections.start_test(
             conn, c, actor=OWNER, now=clock.now(), leave_open=leave_open
         )
-    return await connections.wait(db, command, 10)
+    # Up to six rounds of 10 s, polled as fast as one: the emulated bridge answers in well under
+    # a second, but a workstation loaded by other programs once kept it past a single 10 s
+    # (S141f: the full check of 2026-12-15 at load 7 to 9 on 4 CPUs; it passed 6 of 6 alone).
+    status = "WAITING"
+    for _ in range(6):
+        status = await connections.wait(db, command, 10)
+        if status != "WAITING":
+            break
+    return status
 
 
 async def connect(

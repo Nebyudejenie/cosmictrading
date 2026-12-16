@@ -367,6 +367,9 @@ async def test_a_forward_outcome_neither_reached_is_never_counted_as_a_loss(db: 
             )
     async with db.connect() as conn:
         acc = await predictions.accuracy(conn)
+        # S141f: Robot B's edge reads its setups' figures alone, in one statement: the same ones
+        assert await predictions.setups_record(conn) == (acc.setups, acc.setups_happened)
     assert (acc.scored, acc.undecided) == (3, 1)
+    assert (acc.setups, acc.setups_happened) == (3, D("0.3333"))
     assert acc.happened == D("0.3333")  # 1 TP of 3 decided, not 1 of 4
     assert acc.predicted == D("0.3000")

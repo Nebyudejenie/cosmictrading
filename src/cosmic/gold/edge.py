@@ -35,6 +35,11 @@ Z95 = 1.645  # one-sided 95 %
 # Robot B's edge is measured over all its scored setups (82 to 166 ms on production, 2026-12-06):
 # kept for this long, off its one-second path (the owner's speed rule, S87)
 FRESH = timedelta(minutes=10)
+# S141f: measured again by the forward test's own job (``gold.predictions_score``, every 5 minutes)
+# whenever it wrote outcomes, the only thing the edge reads, and whenever the kept one is this old,
+# so a decision measures it inside its order's second only when none is kept yet (up to 5 minutes
+# after a restart) or the job missed two passes (``FRESH``), as every decision did before.
+REMEASURE = timedelta(minutes=4)
 _kept: dict[str, tuple[datetime, EdgeStats | None]] = {}
 _Q = Decimal("0.0001")
 
@@ -50,6 +55,13 @@ def of_rate(n: int, p: Decimal, b: Decimal) -> EdgeStats:
     return EdgeStats(n, _q(p * b - (1 - p)), _q(lo * b - (1 - lo)), b)
 
 
+async def _measure_robot_b(conn: AsyncConnection, model: probability.Model) -> EdgeStats | None:
+    setups, happened = await predictions.setups_record(conn, model)
+    if not setups or happened is None:
+        return None
+    return of_rate(setups, happened, model.target / model.risk)
+
+
 async def robot_b(
     conn: AsyncConnection, now: datetime, model: probability.Model | None = None
 ) -> EdgeStats | None:
@@ -59,12 +71,26 @@ async def robot_b(
     kept = _kept.get(model.version)
     if kept is not None and timedelta(0) <= now - kept[0] < FRESH:
         return kept[1]
-    acc = await predictions.accuracy(conn, model)
-    stats = (
-        of_rate(acc.setups, acc.setups_happened, model.target / model.risk)
-        if acc.setups and acc.setups_happened is not None
-        else None
-    )
+    stats = await _measure_robot_b(conn, model)
+    _kept[model.version] = (now, stats)
+    return stats
+
+
+def robot_b_due(now: datetime, model: probability.Model | None = None) -> bool:
+    """Whether Robot B's kept edge is to be measured again now (``REMEASURE``): none kept, kept
+    ``REMEASURE`` ago or longer, or kept at a moment after ``now`` (a clock set back)."""
+    kept = _kept.get((model or probability.MODEL).version)
+    return kept is None or not timedelta(0) <= now - kept[0] < REMEASURE
+
+
+async def remeasure_robot_b(
+    conn: AsyncConnection, now: datetime, model: probability.Model | None = None
+) -> EdgeStats | None:
+    """Robot B's edge measured now and kept (S141f), by the forward test's job, outside any
+    order's second. Measured first and only then kept: a failed read leaves the kept one, which
+    runs out at ``FRESH`` as before, and nothing reads an empty one meanwhile."""
+    model = model or probability.MODEL
+    stats = await _measure_robot_b(conn, model)
     _kept[model.version] = (now, stats)
     return stats
 

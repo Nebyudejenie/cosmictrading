@@ -27,7 +27,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import case, func, select, text, update
+from sqlalchemy import bindparam, case, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import Actor
@@ -286,26 +286,11 @@ async def results(
     """The robot's own net results: today (UTC), this session, since START; the floating
     result of its open trades at HFM's price; and its losing trades in a row since it last ran
     on (reviews written at the same moment in the order their trades closed)."""
-    own = _by_its_own_fills(m)
-    rows = list(
-        await conn.execute(
-            select(
-                post_trade_reviews.c.realized_pnl,
-                post_trade_reviews.c.created_at,
-                own.c.net,
-                own.c.closed_at,
-                own.c.ounces,
-            )
-            .select_from(post_trade_reviews)
-            .join(trade_intents, trade_intents.c.id == post_trade_reviews.c.intent_id)
-            .outerjoin(own, own.c.intent_id == trade_intents.c.id)
-            .where(
-                trade_intents.c.account_id == m.account_id,
-                trade_intents.c.details["mandate_id"].astext == str(m.id),
-            )
-            .order_by(post_trade_reviews.c.created_at, own.c.closed_at, post_trade_reviews.c.id)
-        )
-    )
+    rows = [
+        r
+        for r in await conn.execute(_REVIEWED_TRADES, {"account": m.account_id})
+        if r.mandate_id == str(m.id)
+    ]
     # S141: the governor replays each trade's own result when it closed; a stable sort keeps the
     # order above between trades closed at the same moment
     closed = sorted(
@@ -361,8 +346,8 @@ async def results(
     )
 
 
-def _by_its_own_fills(m: mandates.Mandate) -> Any:
-    """Each trade of this run by its own fills: its net result (its exits less its entry, less
+def _by_its_own_fills() -> Any:
+    """Each trade of an account by its own fills: its net result (its exits less its entry, less
     its fees), when its last exit filled, and the ounces it opened with (S141, Qodo's review of
     PR #8). A review written before S141b holds what the books realized, at the account's
     average entry price (``fills.apply_fill``): right for the account, but with two trades open
@@ -381,13 +366,36 @@ def _by_its_own_fills(m: mandates.Mandate) -> Any:
         .select_from(orders)
         .join(fills, fills.c.order_id == orders.c.id)
         .join(trade_intents, trade_intents.c.id == orders.c.intent_id)
-        .where(
-            trade_intents.c.account_id == m.account_id,
-            trade_intents.c.details["mandate_id"].astext == str(m.id),
-        )
+        .where(trade_intents.c.account_id == bindparam("account"))
         .group_by(orders.c.intent_id)
         .subquery("own_fills")
     )
+
+
+def _reviewed_trades() -> Any:
+    """``results``'s one statement: an account's closed trades with the run each belongs to. The
+    run is picked in Python, not here: PostgreSQL knows nothing of a key inside ``details``,
+    expected one trade to match, and summed every trade's fills again for each one (S141f: 4 ms
+    at 20 trades, 163 ms at 250, on every candle). Built once, below."""
+    own = _by_its_own_fills()
+    return (
+        select(
+            trade_intents.c.details["mandate_id"].astext.label("mandate_id"),
+            post_trade_reviews.c.realized_pnl,
+            post_trade_reviews.c.created_at,
+            own.c.net,
+            own.c.closed_at,
+            own.c.ounces,
+        )
+        .select_from(post_trade_reviews)
+        .join(trade_intents, trade_intents.c.id == post_trade_reviews.c.intent_id)
+        .outerjoin(own, own.c.intent_id == trade_intents.c.id)
+        .where(trade_intents.c.account_id == bindparam("account"))
+        .order_by(post_trade_reviews.c.created_at, own.c.closed_at, post_trade_reviews.c.id)
+    )
+
+
+_REVIEWED_TRADES = _reviewed_trades()
 
 
 def governor_now(

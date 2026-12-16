@@ -386,11 +386,8 @@ class Accuracy:
     undecided: int = 0  # NONE: neither level within the horizon
 
 
-async def accuracy(
-    conn: AsyncConnection, model: Model | None = None, since: datetime | None = None
-) -> Accuracy:
-    """``since``: only predictions of candles from then on (the dashboard's last 30 days)."""
-    model = model or probability.MODEL
+def _scored(model: Model, since: datetime | None = None) -> Any:
+    """The scored predictions' counts and means (``accuracy``'s statement, ``setups_record``'s)."""
     o, p = gold_prediction_outcomes, gold_predictions
     said = case((o.c.side == BUY, p.c.p_buy), else_=p.c.p_sell)
     decided = o.c.outcome != NONE
@@ -407,21 +404,44 @@ async def accuracy(
     )
     if since is not None:
         base = base.where(p.c.bar >= since)
+    return base
 
-    def pct(v: Any) -> Decimal | None:
-        return None if v is None else Decimal(str(v)).quantize(Decimal("0.0001"))
 
+def _setups(base: Any) -> Any:
+    o, p = gold_prediction_outcomes, gold_predictions
+    return base.where(p.c.setup == o.c.side)
+
+
+def _pct(v: Any) -> Decimal | None:
+    return None if v is None else Decimal(str(v)).quantize(Decimal("0.0001"))
+
+
+async def accuracy(
+    conn: AsyncConnection, model: Model | None = None, since: datetime | None = None
+) -> Accuracy:
+    """``since``: only predictions of candles from then on (the dashboard's last 30 days)."""
+    base = _scored(model or probability.MODEL, since)
     every = (await conn.execute(base)).one()
-    setups = (await conn.execute(base.where(p.c.setup == o.c.side))).one()
+    setups = (await conn.execute(_setups(base))).one()
     return Accuracy(
         int(every[0]),
-        pct(every[1]),
-        pct(every[2]),
+        _pct(every[1]),
+        _pct(every[2]),
         int(setups[0]),
-        pct(setups[1]),
-        pct(setups[2]),
+        _pct(setups[1]),
+        _pct(setups[2]),
         int(every[3]),
     )
+
+
+async def setups_record(
+    conn: AsyncConnection, model: Model | None = None
+) -> tuple[int, Decimal | None]:
+    """The robot's scored setups: how many were decided, and the take-profit's share of them;
+    ``accuracy``'s ``setups`` and ``setups_happened``, from its one statement of the two (S141f:
+    Robot B's edge reads only these; both statements took 141 ms on production, 2026-12-15)."""
+    row = (await conn.execute(_setups(_scored(model or probability.MODEL)))).one()
+    return int(row[0]), _pct(row[2])
 
 
 # ---- the owner's approvals in advance ----------------------------------------------------------

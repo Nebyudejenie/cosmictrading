@@ -12,6 +12,7 @@ from cosmic.core import exness_only
 from cosmic.core.logs import get_logger
 from cosmic.gold import (
     daily,
+    edge,
     hfm_demo,
     hfm_selftest,
     learning,
@@ -265,6 +266,23 @@ async def hfm_now(ctx: WorkerContext, now: datetime, *, selftest: bool = True) -
     return hfm
 
 
+async def keep_edge_fresh(ctx: WorkerContext, written: int) -> None:
+    """S141f: Robot B's edge measured again by the forward test's own job, after a pass that
+    wrote outcomes (the only thing it reads) or when the kept one is ``edge.REMEASURE`` old, and
+    not inside a trade's step (82 to 166 ms of an order's second on production, whenever ten
+    minutes had passed). Never in the robots' one-second loop. A failure costs nothing but speed:
+    a step that finds none kept, or one older than ``edge.FRESH``, measures it itself, as
+    before."""
+    now = ctx.clock.now()
+    if not written and not edge.robot_b_due(now):
+        return
+    try:
+        async with ctx.db.connect() as conn:
+            await edge.remeasure_robot_b(conn, now)
+    except Exception as exc:
+        log.warning("gold_edge_remeasure_failed", error=type(exc).__name__, detail=str(exc)[:200])
+
+
 async def watch_candles(
     ctx: WorkerContext,
     seen: datetime | None,
@@ -348,6 +366,7 @@ def register(registry: Registry, ctx: WorkerContext) -> None:
         written = await predictions.score_now(ctx.db, ctx.clock.now())
         if written:
             log.info("gold_predictions_scored", written=written)
+        await keep_edge_fresh(ctx, written)  # S141f: Robot B's edge, off its one-second path
 
     @registry.handler("gold.candles_backfill")
     async def candles_backfill(ctx: WorkerContext, payload: dict[str, Any]) -> None:

@@ -15,7 +15,7 @@ from decimal import Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, func, select, union_all, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import Actor, ActorType, record
@@ -248,6 +248,40 @@ async def entry_available(
         q = q.where(orders_t.c.id != exclude_order_id)
     pending = Decimal(str(await conn.scalar(q) or 0))
     return await entry_held(conn, intent_id) - pending
+
+
+def available_by_intent(*, holding: bool = False) -> Any:
+    """``entry_available`` of every intent at once, as a subquery (``intent_id``, ``available``):
+    a robot reads all its entries in one statement, not two or three more for every entry it ever
+    filled (S141f; 10 ms more on every candle for each trade on production). Value for value the
+    same sums: what the entry's fills hold in its own direction, less every fill against it, less
+    the fees paid in the base asset, less the unfilled part of every working exit order on it. An
+    intent with no fill and no working exit has no row: it gives 0. ``holding``: only those that
+    can still give something.
+
+    Orders and fills are each read once and summed by intent, never once for each intent: there is
+    no index on an order's intent, so a subquery tied to each entry read the whole orders table for
+    every past trade, and the step would have slowed again with the square of its trades. Fills'
+    quantity, fee and fee currency, and an instrument's base asset, are never NULL."""
+    o, f, x = orders_t.alias("held_o"), fills.alias("held_f"), orders_t.alias("held_x")
+    e = trade_intents.alias("held_e")
+    # ``entry_held`` per fill: its own side ``q - fee``, the other side ``-(q + fee)``
+    signed = case((o.c.side == e.c.side, f.c.quantity), else_=-f.c.quantity)
+    fee = case((f.c.fee_currency == assets.c.symbol, f.c.fee), else_=0)
+    moved = select(o.c.intent_id, (signed - fee).label("quantity")).select_from(
+        o.join(f, f.c.order_id == o.c.id)
+        .join(e, e.c.id == o.c.intent_id)
+        .join(instruments, instruments.c.id == e.c.instrument_id)
+        .join(assets, assets.c.id == instruments.c.base_asset_id)
+    )
+    working = select(x.c.intent_id, (x.c.filled_qty - x.c.quantity).label("quantity")).where(
+        x.c.purpose == "EXIT",
+        x.c.status.notin_(["FILLED", "CANCELLED", "REJECTED", "EXPIRED"]),
+    )
+    parts = union_all(moved, working).subquery("held_parts")
+    total = func.sum(parts.c.quantity)
+    q = select(parts.c.intent_id, total.label("available")).group_by(parts.c.intent_id)
+    return (q.having(total > 0) if holding else q).subquery("held")
 
 
 async def open_entries(

@@ -43,7 +43,7 @@ from datetime import datetime, timedelta
 from decimal import ROUND_CEILING, ROUND_DOWN, Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import bindparam, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import Actor
@@ -90,7 +90,7 @@ from cosmic.trading.policy import (
     active_policy,
     change_policy,
 )
-from cosmic.trading.proposals import Candidate, create_candidate, entry_available
+from cosmic.trading.proposals import Candidate, available_by_intent, create_candidate
 
 ACTOR = Actor.worker("gold_trader")
 GOLD = "CFD:XAU/USD@HFM"
@@ -412,6 +412,28 @@ def served(adapter: str | None) -> bool:
     return bridge is None or mt5_bridge.shown(bridge.name)
 
 
+def _held_statement(*, by_side: bool) -> Any:
+    """``_held_entries``'s one statement. Built once, below: building it for every call took
+    8 ms of Python on production, four times as long as the database needs for it (S141f)."""
+    holding = available_by_intent(holding=True)
+    q = (
+        select(trade_intents.c.id, trade_intents.c.details, holding.c.available)
+        .join(holding, holding.c.intent_id == trade_intents.c.id)
+        .where(
+            trade_intents.c.account_id == bindparam("account"),
+            trade_intents.c.instrument_id == bindparam("instrument"),
+            trade_intents.c.effect.in_(["OPEN", "INCREASE"]),
+            trade_intents.c.status.in_(["EXECUTING", "EXECUTED"]),
+        )
+        .order_by(trade_intents.c.created_at)
+    )
+    return q.where(trade_intents.c.side == bindparam("held_side")) if by_side else q
+
+
+_HELD = _held_statement(by_side=False)
+_HELD_ON_A_SIDE = _held_statement(by_side=True)
+
+
 async def _held_entries(
     conn: AsyncConnection,
     account: Account,
@@ -420,20 +442,18 @@ async def _held_entries(
     side: str | None = None,
 ) -> list[tuple[uuid.UUID, Decimal]]:
     """This rule's filled entries that still hold gold, oldest first: buys (``side`` BUY),
-    shorts (SELL), or both (None)."""
-    q = select(trade_intents.c.id, trade_intents.c.details).where(
-        trade_intents.c.account_id == account.id,
-        trade_intents.c.instrument_id == instrument_id,
-        trade_intents.c.effect.in_(["OPEN", "INCREASE"]),
-        trade_intents.c.status.in_(["EXECUTING", "EXECUTED"]),
-    )
+    shorts (SELL), or both (None). One statement, however many trades the rule ever made
+    (S141f: one ``entry_available`` per entry cost Robot B 10 ms more on every candle for each
+    trade it had filled, 225 ms at 23 trades on 2026-12-15)."""
+    q = _HELD
+    values: dict[str, Any] = {"account": account.id, "instrument": instrument_id}
     if side is not None:
-        q = q.where(trade_intents.c.side == side)
+        q, values = _HELD_ON_A_SIDE, {**values, "held_side": side}
     out = []
-    for r in await conn.execute(q.order_by(trade_intents.c.created_at)):
+    for r in await conn.execute(q, values):
         if str((r.details or {}).get("mandate_id")) not in mandate_ids:
             continue
-        held = await entry_available(conn, r.id)
+        held = Decimal(r.available)
         if held > 0:
             out.append((r.id, held))
     return out

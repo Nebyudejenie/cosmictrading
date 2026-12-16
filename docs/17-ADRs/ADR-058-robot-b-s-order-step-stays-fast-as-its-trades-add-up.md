@@ -1,0 +1,50 @@
+# ADR-058: Robot B's order step stays fast as its trades add up
+
+- **Status:** proposed, 2026-12-16 (S141f). The owner approved the slice on 2026-12-15 on these terms: "No rule, limit or safety check removed or weakened; the 1-second rule stays exactly as it is." It goes live only on their typed "deploy".
+- **Context:**
+  - Robot B's order must leave for Exness within 1 second of its decision, or it is never sent (ADR-028, S87: `decided_at`, `send_within_ms`; `HfmBridgeAdapter.submit` refuses it "too late"). The step that rule judges runs from the decision to the hand-off: the `bridge_commands` row its bridge takes the order from.
+  - On production (read-only) that step grew day by day, and the orders refused "too late" with it:
+
+    | Day (UTC) | Entries | Too late | Decision to order row, p50 / p95 | Decision to hand-off, p50 / p95 |
+    |---|---|---|---|---|
+    | 12-07 | 5 | 0 | 423 / 430 ms | 654 / 674 ms |
+    | 12-09 | 10 | 0 | 468 / 536 ms | 695 / 825 ms |
+    | 12-11 | 7 | 2 | 594 / 723 ms | 913 / 974 ms |
+    | 12-14 | 5 | 0 | 626 / 689 ms | 889 / 977 ms |
+    | 12-15 | 41 | 15 | 749 / 983 ms | 900 / 988 ms |
+    | 12-16 (to 04:55) | 6 | 5 | 908 / 1,190 ms | one order sent: 900 ms |
+
+    The hand-off's p95 cannot pass 1,000 ms: an order that would have taken longer was refused, not sent.
+  - **Measured causes** (production's data, read-only):
+    1. `hfm_demo._held_entries`, on every candle: three statements for each entry the robot had ever filled (`entry_available`). 13 ms with 1 filled entry (12-07), 213 to 228 ms with 23 (12-15), 274 ms with 32 (12-16): about 10 ms more for each trade, for ever. With no daily cap since 2026-12-14, Robot B made 41 entries in one day.
+    2. The robot's edge (`edge.robot_b`, read by its sizing) was measured inside the order's second whenever ten minutes had passed since the last measuring: 82 to 166 ms, more as its scored setups add up.
+    3. The robot's own results (`controls.results`), on every candle, were about to become the next one (found by this slice's independent review): 21 ms at 31 closed trades. PostgreSQL knows nothing of a key inside a JSON field, expected one trade to match the robot's run, and summed every trade's fills again for each trade, between about 20 and 300 of them: 163 ms at 250 on the test setup.
+  - **The rest of the step does not grow with its trades, and its time is not the database's.** Production explained all 130 of the step's own reads on its own data (2026-12-16): 51 ms together. The rest is the many small round trips and the Python around them.
+
+## Decision
+
+1. **One read for what the past trades hold** (`proposals.available_by_intent`, joined by `_held_entries`). Orders and fills are read once each and summed by trade, and only trades that still hold something come back. It is value for value what `entry_available` gives one entry at a time: the entry's fills in its own direction, less every fill against it, less every fee paid in the base asset, less the unfilled part of every working exit order on it. Every check that reads the held entries reads the same numbers as before.
+   - The first version tied a subquery to each entry. There is no index on an order's intent, so production's own query plan showed the whole orders table read once for every past trade. That would have slowed the step again, with the square of its trades. It was replaced before any release, and the gate now catches it.
+   - The statement is built once, when the module loads: building it took 8 ms of Python a call on production, and running it 2 to 3 ms.
+2. **The robot's own results are summed once** (`controls.results`). The statement reads the account's closed trades, and the run each belongs to is picked in Python instead of inside it. The same rows in the same order: compared on production with the old statement for all 36 runs of both robots, every row equal (21 ms became 5). Robot A, the cards, the reports and `/robots` read the same function and the same numbers.
+3. **The edge is measured by the forward test's own job, outside the orders' seconds** (`gold_jobs.keep_edge_fresh`, called by `gold.predictions_score` every 5 minutes, 30 s off the candle closes): after a pass that wrote outcomes (the only thing the edge reads), or when the kept one is 4 minutes old (`edge.REMEASURE`). It is measured first and only then kept, so a failed read leaves the kept one. The step's own rule is unchanged: a decision that finds the kept edge 10 minutes old or older (`edge.FRESH`) measures it itself, as before. So a decision still measures it inside its second when none is kept yet (up to 5 minutes after a restart or a release), or when the job missed two passes, as every decision did before; that costs 47 ms now, not 132. The edge reads one statement now (`predictions.setups_record`), the same figures as `predictions.accuracy`.
+4. **Nothing else changes.** Every rule (R01 to R20), limit, lock, audit record, order event and notification stays, and sees the values it saw before. The final check before sending (execution's own transaction: authority, intent, approval, account, policy, the account's books and the risk evaluation) reads the database afresh, as before. The 1-second rule is untouched: the same moment of decision, the same 1,000 ms, the same refusal.
+
+## The speed gate (`tests/trading/test_robot_b_speed.py`)
+
+Production's own path for Robot B (its Exness demo, learning mode, its own sizing, the risk policy of 2026-11-28 with Robot B's own limits, HFM's code dormant): 4 trades in a row, each closed by Exness at its target, the books flat and reconciled after each; a quiet quarter of an hour with the scheduled jobs run as they are registered; then 50, 100, 200 and 400 more past trades (copies of the last one; 400 is about two weeks of its trading); then one more trade. It fails when:
+- **the step runs more than 160 database statements up to the hand-off** (157 as production ships), or more with the long history than without it;
+- **any of its reads goes through more than 5 times the rows of its tables** at any of those sizes, by PostgreSQL's own account (`EXPLAIN ANALYZE`). One scan a past trade passes the count and fails here;
+- **the edge is measured inside a step.**
+
+Proved by putting each fault back: the old one-by-one reads (1,369 statements and 2.7 to 3.6 s with the 400 past trades), the first version's scan for every trade, the old results statement, and the edge's job stopping without a word all fail it.
+
+**The time is printed, not asserted.** The owner's example was 0.4 s at p95 on the test setup. On this shared development machine the same statements took 0.5 to 3.7 s, and the step's own CPU 0.26 to 1.1 s, as other programs' load swung (load 1 to 9): a time limit there would fail at random and soon be ignored. The two counts do not depend on the machine. The emulated bridges run in the test's own process every 20 ms (on production on their own computer, posting to the web server); they are held still from the decision to the hand-off, so the printed time is the step's own.
+
+## Consequences
+
+- The number of statements in Robot B's step no longer grows with its trades, and none of them reads a table again for every trade. Some still read more rows as rows add up, once each: the account's ledger entries, equity snapshots (288 a day) and audit events. All of the step's reads took 51 ms together on production on 2026-12-16. Expected on production: about 0.25 to 0.4 s less a trade than on 2026-12-16, back to about 0.6 s from the decision to the hand-off, the level of 12-07 when no order was too late. The production report after the release (the step's p50 and p95, and "too late" per day) is the proof.
+- A new statement in the step fails the gate until `STATEMENTS` is raised in a reviewed change.
+- The values are proved in three places: on production's own 277 intents (read-only, 2026-12-16: all equal, though none held anything at that moment); after every trading test (`tests/trading/conftest.py`: for every intent, in one REPEATABLE READ snapshot, over every flow the tests drive: fees paid in the asset bought, shorts, partial and working exits, stops, hand closes); and the edge's job on its own (`tests/unit/test_forward_test_jobs.py`: measured again after outcomes are written or at 4 minutes, not before; a failed measure keeps the kept one; the decision's own 10-minute rule unchanged).
+- **The step's fixed cost is not changed here.** An independent read of its statements (2026-12-15) found about 70 that could be merged into others, value for value (the same pair of quotes read twice, an order read back after each of its own updates, the same intent read three times). They touch the shared risk context and the order states, so each needs its own check and review: work for a later slice, if the owner wants it.
+- Rollback: the previous release. Nothing is stored differently; no migration.
