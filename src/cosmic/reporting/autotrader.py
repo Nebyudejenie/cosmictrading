@@ -39,6 +39,7 @@ from cosmic.research.library.engine import Market
 from cosmic.trading import mandates, venue_terms
 from cosmic.trading.accounts import Account, get_account, list_accounts
 from cosmic.trading.context_builder import account_state
+from cosmic.trading.hand_close import closed_by_owner
 from cosmic.trading.modes import SIMULATED_ACCOUNT_KINDS, account_ref, friendly
 from cosmic.trading.policy import RiskPolicyParams, active_policy
 from cosmic.trading.proposals import entry_held
@@ -269,9 +270,9 @@ async def _account_for_board(
     return None, None
 
 
-def _how(actual: dict[str, Any]) -> str:
+def _how(actual: dict[str, Any], *, by_owner: bool = False) -> str:
     """How the trade ended, from its filled exit orders."""
-    if actual.get("closed_by_owner"):
+    if by_owner:
         return "closed by you in MT5"
     filled = {
         e.get("purpose")
@@ -366,7 +367,10 @@ async def _trades(conn: AsyncConnection, board: Board, account: Account, now: da
     rows = list(
         await conn.execute(
             select(trade_intents, post_trade_reviews.c.realized_pnl, post_trade_reviews.c.actual)
-            .add_columns(post_trade_reviews.c.created_at.label("closed_at"))
+            .add_columns(
+                post_trade_reviews.c.created_at.label("closed_at"),
+                closed_by_owner(trade_intents.c.id).label("by_owner"),
+            )
             .outerjoin(post_trade_reviews, post_trade_reviews.c.intent_id == trade_intents.c.id)
             .where(trade_intents.c.account_id == account.id, trade_intents.c.side == "BUY")
             .order_by(trade_intents.c.created_at)
@@ -395,8 +399,8 @@ async def _trades(conn: AsyncConnection, board: Board, account: Account, now: da
                     entry=_dec(actual.get("entry_avg_price")),
                     exit=_dec(actual.get("exit_avg_price")),
                     pnl=pnl,
-                    how=_how(actual),
-                    by_owner=bool(actual.get("closed_by_owner")),
+                    how=_how(actual, by_owner=r.by_owner),
+                    by_owner=r.by_owner,
                 )
             )
             cumulative += pnl

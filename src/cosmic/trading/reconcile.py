@@ -863,19 +863,30 @@ async def adopt_venue_close(
         # S141c: when this deal closed the whole trade, the trade's own close message tells it
         # ("closed by the owner in MT5, result …"), so this alert stays in the portal; a part
         # closed by hand, the rest still the robot's, is told here.
-        everything = sellable(held - qty, inst.lot_size) <= ZERO
+        rest = held - qty
+        everything = sellable(rest, inst.lot_size) <= ZERO
+        code = entry.client_order_id[3:-2]
         await notify_alert(
             conn,
             telegram=not everything,
             kind="closed_by_hand",
             alert=Alert(
-                title=f"the system's trade {entry.client_order_id[3:-2]} was closed by hand",
+                title=f"the system's trade {code} was closed by hand"
+                if everything
+                else f"a part of the system's trade {code} was closed by hand",
                 severity="WARNING",
                 what_happened=f"The system's {entry.side.lower()} of {qty.normalize():f} "
-                f"was closed in MT5 by hand: the broker's deal {hc.ticket} at {hc.price}.",
+                f"was closed in MT5 by hand: the broker's deal {hc.ticket} at {hc.price}."
+                if everything
+                else f"{qty.normalize():f} of the system's {entry.side.lower()} of "
+                f"{held.normalize():f} was closed in MT5 by hand: the broker's deal {hc.ticket} "
+                f"at {hc.price}.",
                 verified="The broker's own deal record, read from the bridge's report.",
                 uncertain="Nothing about the close: it is the broker's record.",
-                risk_now="None from it: the position is closed at the broker.",
+                risk_now="None from it: the position is closed at the broker."
+                if everything
+                else f"The other {rest.normalize():f} is still open and still the system's: its "
+                "stop-loss is watched as before, and its result comes when it closes.",
                 action_taken="Booked from the broker's deal as the trade's exit; our books match "
                 "the broker's again and trading continues.",
                 owner_action="Nothing. Please leave the system's trades to it rather than close "

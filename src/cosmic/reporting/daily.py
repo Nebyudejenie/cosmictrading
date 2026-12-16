@@ -29,6 +29,7 @@ from cosmic.reporting.command_center import attention_items, connections, strate
 from cosmic.reporting.hfm_home import today_split
 from cosmic.trading import ledger, queries
 from cosmic.trading.brokers import mt5_bridge
+from cosmic.trading.hand_close import closed_by_owner
 from cosmic.trading.modes import environment_short
 
 DAY = timedelta(hours=24)
@@ -189,6 +190,7 @@ async def _closed(conn: AsyncConnection, now: datetime) -> list[str]:
                 accounts.c.kind,
                 accounts.c.broker_adapter,
                 accounts.c.base_currency,
+                closed_by_owner(trade_intents.c.id).label("by_owner"),
             )
             .join(trade_intents, trade_intents.c.id == post_trade_reviews.c.intent_id)
             .join(accounts, accounts.c.id == trade_intents.c.account_id)
@@ -204,6 +206,7 @@ async def _closed(conn: AsyncConnection, now: datetime) -> list[str]:
         env = environment_short(r.kind, r.broker_adapter)
         out.append(
             f"   {r.trade_code} on {r.alias} [{env}]: {money(r.realized_pnl)} {r.base_currency}"
+            + (" (closed by you in MT5)" if r.by_owner else "")  # S141c
         )
     return out
 

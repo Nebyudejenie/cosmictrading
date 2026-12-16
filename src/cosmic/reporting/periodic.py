@@ -22,6 +22,7 @@ from cosmic.db.schema_execution import orders as orders_t
 from cosmic.db.schema_trading import accounts, equity_snapshots
 from cosmic.reporting.command_center import connections, strategy_status
 from cosmic.reporting.daily import backup_line, money, strategy_line
+from cosmic.trading.hand_close import closed_by_owner
 from cosmic.trading.modes import environment_short
 
 WEEKLY, MONTHLY = "weekly_report", "monthly_report"
@@ -111,7 +112,10 @@ async def account_period(conn: AsyncConnection, account_id: object, p: Period) -
             worst = dd if worst is None or dd > worst else worst
     closed = list(
         await conn.execute(
-            select(post_trade_reviews.c.realized_pnl, post_trade_reviews.c.actual)
+            select(
+                post_trade_reviews.c.realized_pnl,
+                closed_by_owner(trade_intents.c.id).label("by_owner"),
+            )
             .join(trade_intents, trade_intents.c.id == post_trade_reviews.c.intent_id)
             .where(
                 trade_intents.c.account_id == account_id,
@@ -122,9 +126,7 @@ async def account_period(conn: AsyncConnection, account_id: object, p: Period) -
     )
     pnl = [r.realized_pnl or Decimal(0) for r in closed]
     # S141c: a trade the owner closed by hand counts in the money, not as a win or a loss.
-    own = [
-        r.realized_pnl or Decimal(0) for r in closed if not (r.actual or {}).get("closed_by_owner")
-    ]
+    own = [r.realized_pnl or Decimal(0) for r in closed if not r.by_owner]
     fees: dict[str, Decimal] = defaultdict(Decimal)
     for r in await conn.execute(
         select(fills.c.fee_currency, func.sum(fills.c.fee).label("fee"))

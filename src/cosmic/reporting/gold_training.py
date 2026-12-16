@@ -302,6 +302,12 @@ def _worse_than_limit(side: str, entry: Decimal | None, limit: Decimal | None) -
     return (entry - limit if side == "BUY" else limit - entry) / limit * BPS
 
 
+def _r_multiple(net: Decimal, risk: Decimal | None, *, by_owner: bool) -> Decimal | None:
+    """The trade's result in R, over its planned loss: the robot's result. None when the owner
+    closed it by hand (S141c, ADR-055): its money is shown, not an R the robot did not make."""
+    return None if by_owner or not risk else (net / risk).quantize(Decimal("0.01"))
+
+
 async def trades(conn: AsyncConnection, limit: int = 500) -> list[Trade]:
     """The robots' closed trades at their brokers, newest last. The exit price is the average of
     the fills that closed the trade: a review written before S141b holds a SELL's entry price
@@ -411,7 +417,7 @@ async def trades(conn: AsyncConnection, limit: int = 500) -> list[Trade]:
                 else None,
                 planned_risk=risk,
                 net=net,
-                r_multiple=(net / risk).quantize(Decimal("0.01")) if risk else None,
+                r_multiple=_r_multiple(net, risk, by_owner=r.by_owner),
                 slippage_bps=_worse_than_limit(r.side, entry, _d(r.limit_price)),
                 mae=mae,
                 mfe=mfe,

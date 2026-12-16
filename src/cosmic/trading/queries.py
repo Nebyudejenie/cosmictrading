@@ -33,6 +33,7 @@ from cosmic.trading import ledger
 from cosmic.trading.accounts import Account, list_accounts
 from cosmic.trading.authority import AuthorityState, get_state, live_preconditions
 from cosmic.trading.context_builder import account_state
+from cosmic.trading.hand_close import closed_by_owner
 from cosmic.trading.modes import account_ref, environment_of
 from cosmic.trading.policy import active_policy
 
@@ -99,6 +100,7 @@ class IntentDetail:
     review: Any = None
     account_ref: str = ""  # "alias [SIMULATED · DEMO]", with or without a packet
     environment: str = ""
+    by_owner: bool = False  # S141c: the owner closed it, or a part of it, by hand in MT5
 
 
 async def intent_detail(conn: AsyncConnection, intent_id: uuid.UUID) -> IntentDetail | None:
@@ -148,8 +150,18 @@ async def intent_detail(conn: AsyncConnection, intent_id: uuid.UUID) -> IntentDe
             await conn.execute(select(*ACCOUNT_COLUMNS).where(accounts.c.id == intent.account_id))
         ).one()
     )
+    by_owner = review is not None and bool(await conn.scalar(select(closed_by_owner(intent_id))))
     return IntentDetail(
-        intent, key, packets, apps, runs, ords, review, acct["account_ref"], acct["environment"]
+        intent,
+        key,
+        packets,
+        apps,
+        runs,
+        ords,
+        review,
+        acct["account_ref"],
+        acct["environment"],
+        by_owner,
     )
 
 
@@ -368,7 +380,12 @@ async def ops_overview(conn: AsyncConnection, now: datetime) -> dict[str, Any]:
 async def reviews(conn: AsyncConnection, limit: int = 50) -> list[Any]:
     return list(
         await conn.execute(
-            select(post_trade_reviews, trade_intents.c.trade_code, *ACCOUNT_COLUMNS)
+            select(
+                post_trade_reviews,
+                trade_intents.c.trade_code,
+                closed_by_owner(trade_intents.c.id).label("by_owner"),  # S141c
+                *ACCOUNT_COLUMNS,
+            )
             .join(trade_intents, trade_intents.c.id == post_trade_reviews.c.intent_id)
             .join(accounts, accounts.c.id == trade_intents.c.account_id)
             .order_by(desc(post_trade_reviews.c.created_at))

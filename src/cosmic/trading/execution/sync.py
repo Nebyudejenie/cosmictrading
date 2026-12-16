@@ -25,6 +25,7 @@ from cosmic.trading.brokers.base import (
     BrokerOrderNotFoundError,
     BrokerUnavailableError,
     VenueOrder,
+    VenueOrderStatus,
 )
 from cosmic.trading.execution.base import ExecutionBase
 from cosmic.trading.execution.common import (
@@ -43,6 +44,7 @@ from cosmic.trading.modes import account_fields, account_ref, environment_of
 from cosmic.trading.orders import TERMINAL, OrderRow, OrderStatus, Source
 from cosmic.trading.proposals import (
     get_intent,
+    sellable,
     set_intent_status,
 )
 from cosmic.trading.review import create_review_if_closed
@@ -152,6 +154,12 @@ class OrderSync(ExecutionBase):
                         o = await self._missing_at_venue(conn, o, account, now)
                 return o
             target = target_from_venue(o.status, venue, o.filled_qty, o.quantity)
+            ended: dict[str, Any] = {}
+            if target is S.PARTIALLY_FILLED and await self._nothing_left_to_close(
+                conn, o, venue, inst
+            ):
+                target = S.CANCELLED
+                ended = {"reason": "the rest of its position was closed another way"}
             if target == o.status and not (target is S.PARTIALLY_FILLED and new_fills):
                 await conn.execute(
                     update(orders_t).where(orders_t.c.id == o.id).values(last_broker_sync_at=now)
@@ -168,6 +176,7 @@ class OrderSync(ExecutionBase):
                     "venue_status": venue.status.value,
                     "venue_filled": venue.filled_qty,
                     "new_fills": new_fills,
+                    **ended,
                 },
                 venue_order_id=venue.venue_order_id,
             )
@@ -295,6 +304,21 @@ class OrderSync(ExecutionBase):
         )
         await self._after_terminal(conn, o, now)
         return o
+
+    async def _nothing_left_to_close(
+        self, conn: AsyncConnection, o: OrderRow, venue: VenueOrder, inst: Any
+    ) -> bool:
+        """Whether a stop that filled less than its quantity is over: the venue is done with it,
+        and our books hold nothing more of its trade, so nothing is left for it to close. The rest
+        left another way: a part the owner closed by hand in MT5 (S141c, found by the test of
+        Qodo's review of PR #12). Kept "partly filled" for ever, the trade never got its result,
+        and its loss never counted in the robot's day. While the books still hold any of it (the
+        close by hand not booked yet, a deal not seen yet), it stays open and is asked again."""
+        return (
+            o.purpose in PROTECTIVE
+            and venue.status is VenueOrderStatus.FILLED
+            and sellable(await self._intent_held(conn, o.intent_id), inst.lot_size) <= ZERO
+        )
 
     async def _closed_with_its_position(
         self, conn: AsyncConnection, o: OrderRow, account: Account
