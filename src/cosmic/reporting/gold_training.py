@@ -51,6 +51,7 @@ from cosmic.db.schema_gold import ai_gold_opinions, gold_hfm_decisions
 from cosmic.db.schema_market import bars, instruments, sources
 from cosmic.db.schema_trading import accounts
 from cosmic.market import hfm_candles
+from cosmic.trading.hand_close import closed_by_owner
 
 RULE_VERSIONS = {  # the rules' versions; a change of rule is a new version (never in place)
     "gold_reading": "gold_reading v1 (S64–S79: M1 RSI-50 turn in the H1/D1 trend, 1.5×H1 ATR)",
@@ -118,9 +119,12 @@ class Trade:
     session: str
     ai_version: str
     account: str = ""  # S129: the demo account it traded on; each account's record apart
+    by_owner: bool = False  # S141c: closed by the owner by hand in MT5, not by the robot
 
     @property
     def outcome(self) -> str:
+        if self.by_owner:
+            return "CLOSED BY OWNER"
         return "WIN" if self.net > 0 else "LOSS" if self.net < 0 else "FLAT"
 
     @property
@@ -147,6 +151,9 @@ class Report:
     rejected: list[tuple[str, int]] = field(default_factory=list)
     # S129: each demo account apart (a robot's HFM demo and its own Exness demo never mixed)
     by_account: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # S141c: trades the owner closed by hand in MT5: listed, but no part of the statistics
+    by_owner: int = 0
+    by_owner_net: Decimal = ZERO
 
 
 def _d(v: Any) -> Decimal | None:
@@ -185,8 +192,13 @@ def summary(trades: list[Trade]) -> dict[str, Any]:
 
 
 def report(trades: list[Trade], rejected: list[tuple[str, int]]) -> Report:
-    trades = sorted(trades, key=lambda t: t.closed_at)
-    out = Report(trades, rejected=rejected)
+    """Every trade listed; the statistics are of the robots' own exits (S141c: a trade the owner
+    closed by hand in MT5 is shown apart, its money in ``by_owner_net``)."""
+    listed = sorted(trades, key=lambda t: t.closed_at)
+    out = Report(listed, rejected=rejected)
+    yours = [t for t in listed if t.by_owner]
+    out.by_owner, out.by_owner_net = len(yours), sum((t.net for t in yours), ZERO)
+    trades = [t for t in listed if not t.by_owner]
     s = summary(trades)
     out.count, out.win_rate, out.profit_factor = s["count"], s["win_rate"], s["profit_factor"]
     out.expectancy, out.net = s["expectancy"], s["net"]
@@ -324,6 +336,7 @@ async def trades(conn: AsyncConnection, limit: int = 500) -> list[Trade]:
                 of_fills.c.exit_price,
                 of_fills.c.first_fill,
                 of_fills.c.last_fill,
+                closed_by_owner(trade_intents.c.id).label("by_owner"),
             )
             .join(post_trade_reviews, post_trade_reviews.c.intent_id == trade_intents.c.id)
             .join(instruments, instruments.c.id == trade_intents.c.instrument_id)
@@ -409,6 +422,7 @@ async def trades(conn: AsyncConnection, limit: int = 500) -> list[Trade]:
                 if opinion is not None
                 else "no AI opinion in force",
                 account=r.account_alias,
+                by_owner=bool(r.by_owner),
             )
         )
     return out

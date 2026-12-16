@@ -109,6 +109,15 @@ def notification_text(kind: str, payload: dict[str, Any]) -> str:
                 if over is not None and payload.get("planned_max_loss") is not None
                 else ""
             )
+            if payload.get("by_owner"):  # S141c: closed by the owner by hand in MT5
+                part = (
+                    " in part (the rest by its own exit)" if payload.get("by_owner_in_part") else ""
+                )
+                return (
+                    f"✋ Closed by the owner in MT5{part}, result {value:+,.2f} "
+                    f"{payload.get('currency', '')}: {payload['instrument']} {auto}"
+                    f"{payload.get('trade_code')}{on} (after fees)."
+                )
             return (
                 f"{mark} {outcome} {value:+,.2f} {payload.get('currency', '')}: "
                 f"{payload['instrument']} {auto}{payload.get('trade_code')}{on} closed "

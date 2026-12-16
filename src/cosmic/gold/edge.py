@@ -30,6 +30,7 @@ from cosmic.gold import learning, predictions, probability
 from cosmic.trading import mandates
 from cosmic.trading.adaptive_risk import EdgeStats
 from cosmic.trading.brokers.mt5_bridge import ADAPTER_EXNESS_2
+from cosmic.trading.hand_close import closed_by_owner
 
 Z95 = 1.645  # one-sided 95 %
 # Robot B's edge is measured over all its scored setups (82 to 166 ms on production, 2026-12-06):
@@ -138,8 +139,8 @@ def of_results(rs: list[Decimal]) -> Measured:
 
 async def robot_a(conn: AsyncConnection, now: datetime) -> Measured:
     """Robot A's edge from its own closed trades on its Exness demo, in R (each its net over what
-    it would lose at its stop from its entry). Measured again when the kept one is older than
-    ``FRESH``."""
+    it would lose at its stop from its entry), not those the owner closed by hand in MT5 (S141c).
+    Measured again when the kept one is older than ``FRESH``."""
     kept = _kept_a.get("robot_a")
     if kept is not None and timedelta(0) <= now - kept[0] < FRESH:
         return kept[1]
@@ -163,6 +164,7 @@ async def robot_a(conn: AsyncConnection, now: datetime) -> Measured:
             accounts.c.broker_adapter == ADAPTER_EXNESS_2,
             trading_mandates.c.strategy_key == mandates.GOLD_TREND_BUY,
             post_trade_reviews.c.realized_pnl.is_not(None),
+            ~closed_by_owner(trade_intents.c.id),  # S141c: not an exit the robot chose
         )
     )
     rs = [

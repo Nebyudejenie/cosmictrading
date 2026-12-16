@@ -171,6 +171,17 @@ def robot_text(kind: str, payload: dict[str, Any]) -> str | None:
         )
     if kind == "trade_closed":
         pnl = _dec(payload.get("realized_pnl")) or ZERO
+        if payload.get("by_owner"):  # S141c: the owner's exit, in their own words of 2026-12-11
+            how = (
+                "closed in part by the owner in MT5 and the rest by its own exit"
+                if payload.get("by_owner_in_part")
+                else "closed by the owner in MT5"
+            )
+            return (
+                f"✋ {name}: trade {how}, result {usd(pnl, sign=True)} USD.\n"
+                f"Trade {payload.get('trade_code')} · {demo}. It counts in its money and limits, "
+                f"not in {name}'s record: it did not choose that exit."
+            )
         outcome, mark = ("WIN", "✅") if pnl > 0 else ("LOSS", "❌") if pnl < 0 else ("EVEN", "➖")
         over = payload.get("over_plan")
         past = (

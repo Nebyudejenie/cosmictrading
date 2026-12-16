@@ -63,6 +63,7 @@ from cosmic.trading import flags, mandates
 from cosmic.trading.accounts import Account, get_account
 from cosmic.trading.authority import get_state
 from cosmic.trading.brokers import mt5_bridge
+from cosmic.trading.hand_close import closed_by_owner
 from cosmic.trading.modes import Operation, mode_permits
 from cosmic.trading.orders import TERMINAL
 from cosmic.trading.proposals import entry_available, entry_held
@@ -99,6 +100,7 @@ class Closed:
     side: str
     net: Decimal
     r: Decimal | None
+    by_owner: bool = False  # S141c: the owner closed it by hand in MT5, not the robot
 
 
 async def closed_trades(conn: AsyncConnection, account_id: object, since: datetime) -> list[Closed]:
@@ -128,6 +130,7 @@ async def closed_trades(conn: AsyncConnection, account_id: object, since: dateti
             func.coalesce(filled.c.qty, trade_intents.c.quantity).label("quantity"),
             func.coalesce(filled.c.price, trade_intents.c.limit_price).label("price"),
             trade_intents.c.management_plan,
+            closed_by_owner(trade_intents.c.id).label("by_owner"),
         )
         .select_from(post_trade_reviews)
         .join(trade_intents, trade_intents.c.id == post_trade_reviews.c.intent_id)
@@ -149,6 +152,7 @@ async def closed_trades(conn: AsyncConnection, account_id: object, since: dateti
                 r.side,
                 net,
                 learning.result_in_r(net, r.quantity, r.price, r.management_plan),
+                bool(r.by_owner),
             )
         )
     return out
@@ -375,21 +379,25 @@ async def protection(
 
 
 def _closed_lines(closed: list[Closed]) -> list[str]:
-    """The closed trades' summary line."""
+    """The closed trades' summary line: the robot's own won, lost and R; those the owner closed
+    by hand in MT5 apart (S141c), their money in the net."""
     if not closed:
         return ["  Closed: no trade"]
-    won = sum(1 for c in closed if c.net > 0)
-    lost = sum(1 for c in closed if c.net < 0)
-    known = [c.r for c in closed if c.r is not None]
+    own = [c for c in closed if not c.by_owner]
+    won = sum(1 for c in own if c.net > 0)
+    lost = sum(1 for c in own if c.net < 0)
+    known = [c.r for c in own if c.r is not None]
     in_r = (
         f" · {sum(known, ZERO):+.2f} R"
-        if len(known) == len(closed)
+        if own and len(known) == len(own)
         else f" · {sum(known, ZERO):+.2f} R on {len(known)} of them (the others' stop unknown)"
         if known
         else ""
     )
+    yours = len(closed) - len(own)
+    by_you = f", {yours} closed by you in MT5" if yours else ""
     return [
-        f"  Closed {len(closed)} trade(s): {won} won, {lost} lost{in_r} · net "
+        f"  Closed {len(closed)} trade(s): {won} won, {lost} lost{by_you}{in_r} · net "
         f"{usd(sum((c.net for c in closed), ZERO), sign=True)} USD"
     ]
 
@@ -402,7 +410,10 @@ def _trade_lines(closed: list[Closed], since: datetime) -> list[str]:
     for c in closed[-TRADES_SHOWN:]:
         r = f"{c.r:+.2f} R" if c.r is not None else "R unknown"
         when = f"{c.at:%H:%M}" if c.at >= since else f"{c.at:%d %b %H:%M}"
-        out.append(f"   • {when} {c.side} {r} ({usd(c.net, sign=True)} USD)")
+        if c.by_owner:  # S141c: its R is no result of the robot's
+            out.append(f"   • {when} {c.side} closed by you in MT5 ({usd(c.net, sign=True)} USD)")
+        else:
+            out.append(f"   • {when} {c.side} {r} ({usd(c.net, sign=True)} USD)")
     return out
 
 

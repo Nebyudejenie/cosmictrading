@@ -65,10 +65,13 @@ class ClosedTrade:
     entry: Decimal | None
     exit: Decimal | None
     pnl: Decimal
-    how: str  # stop-loss | rule exit | take-profit | exit
+    how: str  # stop-loss | rule exit | take-profit | exit | closed by you in MT5
+    by_owner: bool = False  # S141c: closed by the owner by hand: in the money, not the record
 
     @property
     def outcome(self) -> str:
+        if self.by_owner:
+            return "BY OWNER"  # neither the robot's win nor its loss (ADR-055)
         return "WIN" if self.pnl > 0 else ("LOSS" if self.pnl < 0 else "EVEN")
 
 
@@ -187,6 +190,7 @@ class Totals:
     avg_win: Decimal | None = None
     avg_loss: Decimal | None = None
     open_result: Decimal = ZERO
+    by_owner: int = 0  # S141c: trades the owner closed by hand: in ``total``, not in the record
 
     @property
     def win_rate(self) -> int | None:
@@ -267,6 +271,8 @@ async def _account_for_board(
 
 def _how(actual: dict[str, Any]) -> str:
     """How the trade ended, from its filled exit orders."""
+    if actual.get("closed_by_owner"):
+        return "closed by you in MT5"
     filled = {
         e.get("purpose")
         for e in (actual.get("exits") or {}).values()
@@ -390,6 +396,7 @@ async def _trades(conn: AsyncConnection, board: Board, account: Account, now: da
                     exit=_dec(actual.get("exit_avg_price")),
                     pnl=pnl,
                     how=_how(actual),
+                    by_owner=bool(actual.get("closed_by_owner")),
                 )
             )
             cumulative += pnl
@@ -430,14 +437,17 @@ async def _trades(conn: AsyncConnection, board: Board, account: Account, now: da
                 risk,
             )
         )
-    pnls = [t.pnl for t in board.closed]
+    # The robot's record leaves out the trades the owner closed by hand (ADR-055); the money
+    # (``total``, ``today``) counts them.
+    pnls = [t.pnl for t in board.closed if not t.by_owner]
     wins = [p for p in pnls if p > 0]
     losses = [p for p in pnls if p < 0]
     board.totals = Totals(
         closed=len(pnls),
         wins=len(wins),
         losses=len(losses),
-        total=sum(pnls, ZERO),
+        by_owner=sum(1 for t in board.closed if t.by_owner),
+        total=sum((t.pnl for t in board.closed), ZERO),
         today=sum((t.pnl for t in board.closed if t.closed_at >= start), ZERO),
         best=max(pnls) if pnls else None,
         worst=min(pnls) if pnls else None,
@@ -1177,6 +1187,7 @@ def telegram_lines(b: Board, now: datetime, e: Expectation | None = None) -> lis
         f"Result: {t.total:+,.2f} total · {t.today:+,.2f} today · {t.closed} closed "
         f"({t.wins} won, {t.losses} lost)"
         + (f" · win rate {t.win_rate} %" if t.win_rate is not None else "")
+        + (f" · {t.by_owner} closed by you in MT5" if t.by_owner else "")
     )
     for o in b.open:
         res = f"{o.result_now:+,.2f}" if o.result_now is not None else "?"

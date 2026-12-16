@@ -42,10 +42,11 @@ from cosmic.trading.brokers.base import (
 from cosmic.trading.brokers.registry import BrokerRegistry
 from cosmic.trading.execution import ACTIVE_STATES, NOT_FOUND_GRACE, ExecutionService
 from cosmic.trading.fills import apply_fill
+from cosmic.trading.hand_close import MARK as CLOSED_BY_HAND
 from cosmic.trading.modes import SIMULATED_ACCOUNT_KINDS, account_fields, account_ref
 from cosmic.trading.orders import OrderStatus, Source, list_orders
 from cosmic.trading.orders import OrderStatus as S
-from cosmic.trading.proposals import entry_held
+from cosmic.trading.proposals import entry_held, sellable
 from cosmic.trading.review import create_review_if_closed
 from cosmic.trading.sandbox import tracked_assets
 
@@ -757,7 +758,7 @@ async def adopt_venue_close(
         order_id = await orders.create(
             conn,
             now=now,
-            detail={"closed_at_take_profit" if at_tp else "closed_by_hand": hc.ticket},
+            detail={"closed_at_take_profit" if at_tp else CLOSED_BY_HAND: hc.ticket},
             values={
                 "intent_id": entry.intent_id,
                 "approval_id": entry.approval_id,
@@ -859,8 +860,13 @@ async def adopt_venue_close(
                 dedup_key=f"closed_at_take_profit:{hc.ticket}",
             )
             return True
+        # S141c: when this deal closed the whole trade, the trade's own close message tells it
+        # ("closed by the owner in MT5, result …"), so this alert stays in the portal; a part
+        # closed by hand, the rest still the robot's, is told here.
+        everything = sellable(held - qty, inst.lot_size) <= ZERO
         await notify_alert(
             conn,
+            telegram=not everything,
             kind="closed_by_hand",
             alert=Alert(
                 title=f"the system's trade {entry.client_order_id[3:-2]} was closed by hand",

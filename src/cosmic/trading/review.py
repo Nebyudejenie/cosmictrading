@@ -31,6 +31,7 @@ from cosmic.notify.outbox import notify_owners
 from cosmic.trading.accounts import get_account
 from cosmic.trading.attribution import attribute
 from cosmic.trading.fills import own_result
+from cosmic.trading.hand_close import closed_by_owner, hand_exits
 from cosmic.trading.modes import account_fields, friendly
 from cosmic.trading.proposals import entry_held, sellable
 
@@ -155,6 +156,13 @@ async def create_review_if_closed(
                 "status": o.status,
                 "filled": o.filled_qty,
             }
+    # S141c: closed by the owner by hand in MT5: it counts in the money, not in the robot's record
+    by_owner = bool(await conn.scalar(select(closed_by_owner(intent_id))))
+    # ... in part only: the rest closed by the robot's own exit (its stop, target or rule), said so
+    by_hand = await hand_exits(conn, intent_id) if by_owner else set()
+    partly = by_owner and any(
+        o.purpose != "ENTRY" and o.id not in by_hand and (o.filled_qty or ZERO) > ZERO for o in rows
+    )
     review_id = uuid7()
     await conn.execute(
         pg_insert(post_trade_reviews)
@@ -183,6 +191,8 @@ async def create_review_if_closed(
                     "realized_pnl_after_fees": realized,
                     "realized_in_the_books": booked,
                     "exits": exits,
+                    "closed_by_owner": by_owner,
+                    "closed_by_owner_in_part": partly,
                     "entry_slippage_vs_limit_bps": entry_slip,
                     "attribution": attribution.as_dict(),
                 }
@@ -231,6 +241,8 @@ async def create_review_if_closed(
             "auto": "mandate_id" in (intent.details or {}),
             "planned_max_loss": planned_max_loss,
             "over_plan": over_plan if over_plan is not None and over_plan >= CENT else None,
+            "by_owner": by_owner,
+            "by_owner_in_part": partly,
         },
     )
     return True

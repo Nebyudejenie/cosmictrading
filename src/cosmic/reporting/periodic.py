@@ -80,6 +80,7 @@ class AccountPeriod:
     won: int
     lost: int
     fees: dict[str, Decimal]
+    by_owner: int = 0  # S141c: closed by the owner by hand: in ``trades``, neither won nor lost
 
     @property
     def change_pct(self) -> Decimal | None:
@@ -110,7 +111,7 @@ async def account_period(conn: AsyncConnection, account_id: object, p: Period) -
             worst = dd if worst is None or dd > worst else worst
     closed = list(
         await conn.execute(
-            select(post_trade_reviews.c.realized_pnl)
+            select(post_trade_reviews.c.realized_pnl, post_trade_reviews.c.actual)
             .join(trade_intents, trade_intents.c.id == post_trade_reviews.c.intent_id)
             .where(
                 trade_intents.c.account_id == account_id,
@@ -120,6 +121,10 @@ async def account_period(conn: AsyncConnection, account_id: object, p: Period) -
         )
     )
     pnl = [r.realized_pnl or Decimal(0) for r in closed]
+    # S141c: a trade the owner closed by hand counts in the money, not as a win or a loss.
+    own = [
+        r.realized_pnl or Decimal(0) for r in closed if not (r.actual or {}).get("closed_by_owner")
+    ]
     fees: dict[str, Decimal] = defaultdict(Decimal)
     for r in await conn.execute(
         select(fills.c.fee_currency, func.sum(fills.c.fee).label("fee"))
@@ -139,9 +144,10 @@ async def account_period(conn: AsyncConnection, account_id: object, p: Period) -
         max_drawdown_pct=worst,
         realised=sum(pnl, Decimal(0)),
         trades=len(pnl),
-        won=sum(1 for x in pnl if x > 0),
-        lost=sum(1 for x in pnl if x < 0),
+        won=sum(1 for x in own if x > 0),
+        lost=sum(1 for x in own if x < 0),
         fees=dict(fees),
+        by_owner=len(pnl) - len(own),
     )
 
 
@@ -183,7 +189,9 @@ async def period_report(conn: AsyncConnection, p: Period, now: datetime) -> str:
         if now_p.trades:
             fees = ", ".join(_fee(v, c) for c, v in sorted(now_p.fees.items()))
             lines.append(
-                f"   {now_p.trades} trade(s) closed ({now_p.won} won, {now_p.lost} lost) · "
+                f"   {now_p.trades} trade(s) closed ({now_p.won} won, {now_p.lost} lost"
+                + (f", {now_p.by_owner} closed by you in MT5" if now_p.by_owner else "")
+                + ") · "
                 f"realised {money(now_p.realised)} {ccy} · fees {fees or 'none'}"
             )
         else:

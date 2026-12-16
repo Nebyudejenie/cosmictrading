@@ -34,6 +34,7 @@ from cosmic.db.schema_execution import orders, post_trade_reviews, trade_intents
 from cosmic.notify.outbox import notify_owners
 from cosmic.trading import mandates
 from cosmic.trading.accounts import Account
+from cosmic.trading.hand_close import closed_by_owner
 
 KINDS = frozenset({"SANDBOX"})  # demo accounts only: virtual money
 UNSENT = frozenset({"CREATED", "VALIDATED", "AUTHORIZED"})  # orders that never left for the broker
@@ -223,7 +224,9 @@ async def _closed(
     conn: AsyncConnection, m: mandates.Mandate
 ) -> list[tuple[object, Decimal, datetime, str | None, Decimal | None]]:
     """This robot's closed learning trades (each opened in learning mode says so on its
-    intent): (review, net, when, trade code, its result in R)."""
+    intent): (review, net, when, trade code, its result in R). Not one the owner closed by hand in
+    MT5 (S141c): the robot did not choose that exit, so it is no part of its record, its chance
+    of a win or its card; its money still counts in its limits (``controls``)."""
     filled = entry_fills()
     rows = await conn.execute(
         select(
@@ -243,6 +246,7 @@ async def _closed(
             trade_intents.c.details["mandate_id"].astext == str(m.id),
             trade_intents.c.details["learning"].astext == "true",
             post_trade_reviews.c.realized_pnl.is_not(None),
+            ~closed_by_owner(trade_intents.c.id),
         )
         .order_by(post_trade_reviews.c.created_at)
     )
