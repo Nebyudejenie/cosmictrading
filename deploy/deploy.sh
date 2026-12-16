@@ -110,8 +110,9 @@ if [ "$R" = /srv/cosmic ]; then
     run rm -f "$link_key" "$link_from" "$handed_key" "$handed_from" "$src/var/bridge-link.remove"
   elif [ -e "$handed_key" ] || [ -e "$handed_from" ]; then
     echo "# bridge link: a key and an address were handed in"
-    [ -s "$handed_key" ] && [ -s "$handed_from" ] ||
+    if ! { [ -s "$handed_key" ] && [ -s "$handed_from" ]; }; then
       fail "the bridge link needs both var/bridge-link.pub and var/bridge-link.from"
+    fi
     "$link_tool" --check --key "$handed_key" --from "$(cat "$handed_from")" ||
       fail "the handed-in bridge link key or address is not usable (nothing was changed)"
     run install -m 0644 -o root -g root "$handed_key" "$link_key"

@@ -39,8 +39,10 @@ CONF=/etc/ssh/sshd_config.d/99-cosmic-bridge-link.conf
 PORT="${COSMIC_BRIDGE_LINK_PORT:-8745}"
 # A machine without systemd (the test sandbox) names its own way to make sshd read again.
 RELOAD="${COSMIC_SSHD_RELOAD:-systemctl reload ssh}"
-[[ "$PORT" =~ ^[0-9]{4,5}$ ]] && [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ] ||
-  { echo "COSMIC_BRIDGE_LINK_PORT must be a port from 1024 to 65535" >&2; exit 2; }
+if ! { [[ "$PORT" =~ ^[0-9]{4,5}$ ]] && [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ]; }; then
+  echo "COSMIC_BRIDGE_LINK_PORT must be a port from 1024 to 65535" >&2
+  exit 2
+fi
 
 die() { echo "bridge-link: $*" >&2; exit 1; }
 run() { printf '+ %s\n' "$*"; if [ "$APPLY" -eq 1 ]; then "$@"; fi; }
@@ -134,7 +136,9 @@ verify)
   no() { echo "  $*" >&2; bad=1; }
   id "$NAME" >/dev/null 2>&1 || no "the sign-in $NAME does not exist"
   [ "$(getent passwd "$NAME" | cut -d: -f7)" = /usr/sbin/nologin ] || no "$NAME has a shell"
-  [ -f "$KEYS" ] && [ "$(stat -c '%U %a' "$KEYS")" = "root 644" ] || no "$KEYS is not root's, 0644"
+  if ! { [ -f "$KEYS" ] && [ "$(stat -c '%U %a' "$KEYS")" = "root 644" ]; }; then
+    no "$KEYS is not root's, 0644"
+  fi
   [ "$(grep -c . "$KEYS" 2>/dev/null || true)" -eq 1 ] || no "$KEYS must hold exactly one key"
   grep -qE "^restrict,port-forwarding,permitopen=\"127\.0\.0\.1:$PORT\",from=\"[0-9.]+\" ssh-ed25519 " "$KEYS" 2>/dev/null ||
     no "the key in $KEYS is not restricted to the relay and to one address"
