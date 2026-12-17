@@ -240,7 +240,7 @@
   {% endif %}
   <h3>Risk checks</h3>
   <ul>{% for c in w.checks %}<li><span class="tag {{ {'OK': 'tag-ok', 'WARN': 'tag-warn', 'BLOCK': 'tag-bad'}[c.level] }}">{{ c.level }}</span> {{ c.text }}</li>{% endfor %}
-  <li><span class="tag tag-muted">NEWS</span> not checked: no economic-calendar source is connected</li></ul>
+  <li><span class="tag tag-muted">NEWS</span> {% if w.idea and w.idea.news %}{{ w.idea.news }}{% else %}a trade you place in MT5 yourself is not held in a news window{% endif %}</li></ul>
   {% if s and not s.blocked and w.verdict != "BLOCK" %}
   <p class="next-step"><strong>Place it in MT5 yourself:</strong> {{ t.side }} {{ s.lots|plain }} lot XAUUSD{% if (t.side == "BUY" and w.quote and t.entry > w.quote.ask) or (t.side == "SELL" and w.quote and t.entry < w.quote.bid) %} (a stop order at {{ t.entry|plain }}){% elif w.quote and ((t.side == "BUY" and t.entry < w.quote.ask) or (t.side == "SELL" and t.entry > w.quote.bid)) %} (a limit order at {{ t.entry|plain }}){% endif %}, stop-loss {{ t.stop|plain }}{% if t.target %}, take-profit {{ t.target|plain }}{% endif %}.</p>
   {% endif %}

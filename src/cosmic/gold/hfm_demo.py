@@ -73,7 +73,7 @@ from cosmic.market import data as md
 from cosmic.market import hfm_candles
 from cosmic.notify.outbox import notify_owners
 from cosmic.ops.incidents import is_open
-from cosmic.trading import adaptive_risk, flags, mandates
+from cosmic.trading import adaptive_risk, flags, mandates, news
 from cosmic.trading.accounts import Account, get_account
 from cosmic.trading.brokers import mt5_bridge
 from cosmic.trading.brokers.mt5_bridge import (
@@ -828,6 +828,12 @@ async def _decide_m1(
         f"BUY {pred.p_buy:.1%}, SELL {pred.p_sell:.1%} (model {model.version}; break-even "
         f"{model.break_even:.1%}; M15 {pred.features.get('m15')}, M5 {pred.features.get('m5')})"
     )
+    # S141d: the owner's news guard, on every decision in a window, a setup or not (its card says
+    # so); a setup it holds back keeps its side in the record (``decision``)
+    held_back = news.wait_reason(now)
+    if held_back is not None:
+        reasons.append(held_back)
+        return (pred.setup if pred.setup != probability.WAIT else analysis.WAIT), "WAIT", None, None
     if pred.setup == probability.WAIT:
         reasons.append(
             "WAIT — no 1-minute setup on this candle: the 5- and 15-minute trends must agree "

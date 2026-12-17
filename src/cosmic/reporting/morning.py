@@ -38,7 +38,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Text, func, select
+from sqlalchemy import Text, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.core import exness_only
@@ -59,7 +59,7 @@ from cosmic.gold.home import of as home_of
 from cosmic.market import data as md
 from cosmic.notify.telegram.robots import CHECKS, ounces, plain_reason, usd
 from cosmic.ops.incidents import is_open
-from cosmic.trading import flags, mandates
+from cosmic.trading import flags, mandates, news
 from cosmic.trading.accounts import Account, get_account
 from cosmic.trading.authority import get_state
 from cosmic.trading.brokers import mt5_bridge
@@ -79,6 +79,8 @@ FILLED = frozenset({"FILLED", "PARTIALLY_FILLED"})
 HEADING = "Your robots, last 24 h (demos: real orders, virtual money):"
 CENT = "Your 100 USD real account, SIMULATED (the demos' trades on a 100 USD Cent book):"
 DETAILS = "Their closed trades, one by one:"
+NEWS = f"📰 News guard: {news.RULE}."
+HELD_SINCE = timedelta(days=60)  # how far back the last window that held a signal is looked for
 # a risk refusal: at proposal "R08 …"; at execution "Blocked: R08 … | R03 …"
 RISK = re.compile(r"(?:Blocked:\s*)?(R\d\d)\b")
 STOPPED_TODAY = "WAIT — stopped for today: "
@@ -624,6 +626,58 @@ async def robot(
     return lines, _trade_lines(closed, since)
 
 
+async def held_by_news(conn: AsyncConnection, now: datetime) -> str | None:
+    """The last news window that held a robot's signal, and how many it held for each robot
+    (S141d), in the last ``HELD_SINCE``; None when none did."""
+    marked = gold_hfm_decisions.c.reasons.cast(Text).like("%WAIT — news window:%") & (
+        gold_hfm_decisions.c.decision.in_(("BUY", "SELL"))  # a signal, not every decision in it
+    )
+    last = (
+        await conn.execute(
+            select(gold_hfm_decisions.c.at)
+            .where(marked, gold_hfm_decisions.c.at >= now - HELD_SINCE)
+            .order_by(desc(gold_hfm_decisions.c.at))
+            .limit(1)
+        )
+    ).first()
+    release = news.window_at(last.at) if last is not None else None
+    if release is None:
+        return None
+    rules = {s.rule: s.name for s in robot_setup.robots()}
+    counted = await conn.execute(
+        select(trading_mandates.c.strategy_key, func.count())
+        .select_from(gold_hfm_decisions)
+        .join(trading_mandates, trading_mandates.c.id == gold_hfm_decisions.c.mandate_id)
+        .where(
+            marked,
+            gold_hfm_decisions.c.at >= release.start,
+            gold_hfm_decisions.c.at < release.end,
+        )
+        .group_by(trading_mandates.c.strategy_key)
+    )
+    held = ", ".join(
+        f"{rules.get(key, key)} {n} signal{'s' if n != 1 else ''}" for key, n in counted
+    )
+    return f"{release.what} on {release.at:%d %b} at {release.at:%H:%M} UTC ({held})"
+
+
+async def news_lines(conn: AsyncConnection, now: datetime) -> list[str]:
+    """The news guard: its next window, the last that held a signal, and its calendar's end."""
+    out = [NEWS]
+    upcoming = news.next_window(now)
+    out.append(f"  Next: {upcoming.words}" if upcoming is not None else "  Next: none known")
+    held = await held_by_news(conn, now)
+    out.append(
+        f"  Last that held a signal: {held}" if held else "  Last that held a signal: none yet"
+    )
+    if news.ending(now):
+        out.append(
+            f"  ⚠️ Its calendar ends {news.KNOWN_UNTIL:%d %b %Y}: next year's official dates are "
+            "needed (ask for them); after that day no robot opens a new trade."
+        )
+    return out
+
+
 def book_lines(books: list[cent_book.Book]) -> list[str]:
     """Each SIMULATED book's line, and its governor's halt now, if one holds (S140, Qodo: a
     halt with no refusal yet was not said)."""
@@ -636,8 +690,9 @@ def book_lines(books: list[cent_book.Book]) -> list[str]:
 
 
 async def morning_lines(conn: AsyncConnection, now: datetime) -> list[str]:
-    """The morning section: each robot apart, then the SIMULATED Cent book, then each robot's
-    closed trades one by one. Each part under its own savepoint: one that fails is a note, and
+    """The morning section: each robot apart, first (the owner's rule of 2026-12-09), then the news
+    guard (S141d), then the SIMULATED Cent book, then each robot's closed trades one by one. Each
+    part under its own savepoint: one that fails is a note, and
     the others still go out (S140, Qodo)."""
     out = [HEADING]
     details: list[str] = []
@@ -651,6 +706,12 @@ async def morning_lines(conn: AsyncConnection, now: datetime) -> list[str]:
         out += lines
         if trades:
             details += [f"  {spec.name}:", *trades]
+    try:
+        async with conn.begin_nested():
+            out += await news_lines(conn, now)
+    except Exception:
+        log.exception("morning_news_failed")
+        out.append(NEWS.split(":", 1)[0] + ": not available this time (see the portal)")
     try:
         async with conn.begin_nested():
             books = await cent_book.books(conn, now)

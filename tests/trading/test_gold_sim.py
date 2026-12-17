@@ -835,4 +835,4 @@ def test_the_timing_says_the_session_and_the_next_busy_window() -> None:
         at=WED, frames={"1h": analysis.Frame("1h", 40, atr_pct=0.0001)}, decision=analysis.WAIT
     )
     assert timing.timing(WED, quiet, D("0.30"), True).suitability == timing.QUIET
-    assert "not checked" in t.news
+    assert t.news.startswith("News: the next news window:")  # S141d: the calendar's line

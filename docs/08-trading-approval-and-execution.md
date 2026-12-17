@@ -57,7 +57,7 @@ A candidate (`trading.proposals.Candidate`, Pydantic, `extra="forbid"`) is the o
 | R10 | Market conditions | spread > `max_spread_bps`; limit price outside band; reference price outside approved band; cross-source deviation > limit; venue status not operational; instrument halted/trading disabled |
 | R11 | Costs and slippage | estimated fees + slippage exceed `max_cost_bps`; slippage tolerance above policy |
 | R12 | Duplicates/conflicts | open order or active intent on same instrument/side; conflicting reduce/increase instructions; an entry against an open position in the same instrument (an account holds one direction at a time, S141b; UNKNOWN without its positions) |
-| R13 | Event/blackout windows | inside a configured blackout window |
+| R13 | Event/blackout windows | inside a configured blackout window, or a news window: 15 minutes before and after the US jobs report, the CPI and GDP with PCE, and from 15 minutes before to 90 minutes after the Fed's decision, 13:45 to 15:30 New York (S141d, `trading.news`); UNKNOWN after the news calendar's last known day |
 | R14 | Authorization validity | (pre-submission) approval not active, expired, bound to a different packet hash, policy version changed, operator lacks capability |
 | R15 | Security/incident state | open incident of severity `CRITICAL` in categories `SECURITY` or `ACCOUNTING` |
 | R16 | Precision/rounding | rounding to lot/tick changes quantity or notional beyond tolerance; below minimum size/notional |

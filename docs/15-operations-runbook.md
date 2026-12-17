@@ -653,3 +653,11 @@ Folded below the HFM panel since S55, marked SIMULATED. Unfolded, it reads "Pape
 - **Problems:** a bridge that does not report, its terminal cut off from HFM, prices that reach the bridge but are not stored, or a weekday with no new HFM price for longer. The last can also be a market holiday; the panel says so.
 
 The panel reads its daily-bar rules from the auto-trader itself. The newest daily bar must be fresh, and it needs 400 days of history.
+
+## 15. The news guard's calendar (S141d, ADR-056)
+
+The robots open no new trade 15 minutes before and after the US jobs report, the CPI and GDP with PCE, nor from 15 minutes before to 90 minutes after the Fed's decision (13:45 to 15:30 New York, its whole press conference). The dates live in `src/cosmic/trading/news.py`, read from the official calendars (its `SOURCES`), and are known to `KNOWN_UNTIL` (1 January 2028).
+- **From 30 days before that day** the morning report says the calendar ends. Add next year's dates then: the BLS publishes its schedules for the next year in the autumn (the jobs report and the CPI pages), the BEA its next year's on its schedule's "next year" page, and the Federal Reserve its meetings earlier (the statement on the second day, at 2:00 p.m. New York time). Copy them as published; never estimate one.
+- **After that day** every new trade waits (R13 is UNKNOWN): no news is never assumed. Exits, stop-losses and take-profits are never held back.
+- **A date the BLS moves** (its pages say a date can change, usually at least a week before): correct it in `news.py` and release.
+- **Where the owner sees it:** the robot cockpit on the dashboard (the window now, or the next one) and the morning report (the next window, and the last that held a signal).

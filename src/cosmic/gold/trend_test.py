@@ -71,7 +71,7 @@ from cosmic.identity.service import Principal
 from cosmic.market import data as md
 from cosmic.market import hfm_candles
 from cosmic.notify.outbox import notify_owners
-from cosmic.trading import adaptive_risk, context_builder, flags, mandates
+from cosmic.trading import adaptive_risk, context_builder, flags, mandates, news
 from cosmic.trading.accounts import Account, get_account
 from cosmic.trading.brokers.mt5_bridge import (
     BRIDGE,
@@ -660,6 +660,12 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
                 reasons.append(beside)
             reasons.append(stopped_today)
             return await record()
+    # S141d: the owner's news guard, on every decision in a window, a signal or not (its card says
+    # so); a signal it holds back keeps its side in the record (``decision``)
+    held_back = news.wait_reason(now)
+    if held_back is not None:
+        reasons.append(held_back)
+        return await record()
     side = reading.decision
     if side not in trend_sim.SIDES:
         return await record()

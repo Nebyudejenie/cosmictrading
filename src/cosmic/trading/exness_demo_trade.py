@@ -34,6 +34,7 @@ from cosmic.db.schema_execution import orders as orders_t
 from cosmic.db.schema_execution import trade_intents
 from cosmic.db.schema_trading import accounts, bridge_state
 from cosmic.market import data as md
+from cosmic.trading import news
 from cosmic.trading.brokers import mt5_bridge
 from cosmic.trading.brokers.hfm_trade_check import session_closed
 from cosmic.trading.mandates import IN_FLIGHT
@@ -426,6 +427,19 @@ async def _propose_pending(
     if ends is not None:
         raise ValidationFailedError(
             f"no pending order for {ticket.hours} h: {ends}; choose a shorter time"
+        )
+    # S141d (the independent review): it could fill at any moment of its life at Exness, so a
+    # news window in that time holds it as the risk check holds a trade sent in the window.
+    held = news.window_within(now, until)
+    if held is not None:
+        raise ValidationFailedError(
+            f"no pending order for {ticket.hours} h: it could open in a news window "
+            f"({held.words}); choose a shorter time"
+        )
+    if not news.known(until):
+        raise ValidationFailedError(
+            f"no pending order for {ticket.hours} h: the news calendar ends "
+            f"{news.KNOWN_UNTIL:%d %b %Y}"
         )
     low, high = pending_band(ticket.side, kind, level, q.bid, q.ask, ticket.stop, tick)
     waits = WAITS[(ticket.side, kind)]

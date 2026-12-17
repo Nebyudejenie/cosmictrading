@@ -9,6 +9,7 @@
     <h2 id="robot-h">Robot cockpit</h2>
     <span class="tag tag-sim">DEMO ACCOUNT · virtual money · real money OFF</span>
   </div>
+  {% if robots.news_now %}<p class="card-attention" role="status"><strong>News guard:</strong> {{ robots.news_now.removeprefix("WAIT — ") }}. Exits, stop-losses and targets are not held back.</p>{% elif robots.news_next %}<p class="muted">News guard: {{ robots.news_rule }}. Next: {{ robots.news_next }}.</p>{% endif %}
   {% if request.query_params.get("balance") == "accepted" %}<p class="pos" role="status">✓ Accepted: the books now hold the broker's balance{% if robots.margin %}, and gold may be held on margin on demo accounts, at most {{ robots.margin|plain }} × the account{% endif %}. The account is checked against the broker again within a minute.</p>{% endif %}
   {% for gp in robots.gaps %}
   <div class="card-attention" role="alert">

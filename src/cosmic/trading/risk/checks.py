@@ -11,6 +11,7 @@ from typing import Any
 
 from cosmic.core.labels import DataLabel
 from cosmic.core.money import BPS, ZERO
+from cosmic.trading import news
 from cosmic.trading.modes import SIMULATED_ACCOUNT_KINDS, Operation, mode_permits
 from cosmic.trading.policy import RiskPolicyParams
 from cosmic.trading.precision import InstrumentRulesView, is_on_grid
@@ -585,17 +586,39 @@ def r12_duplicates(ctx: RiskContext, p: RiskPolicyParams) -> CheckResult:
 
 
 def r13_blackout(ctx: RiskContext, p: RiskPolicyParams) -> CheckResult:
+    """No new trade in a blackout window of the risk policy, nor in a news window (S141d, the
+    owner's news guard, ``trading.news``: 15 minutes before and after the US jobs report, the CPI
+    and GDP with PCE; from 15 minutes before to 90 minutes after the Fed's decision). After the
+    news calendar's last known day, no new trade either: no news is never assumed. An exit never
+    meets this check (``REDUCE_CHECKS``)."""
     for w in p.blackout_windows:
         if w.start <= ctx.now < w.end:
             return _r("R13", "Event blackout", Status.FAIL, f"inside blackout window: {w.reason}")
-    return _r("R13", "Event blackout", Status.PASS, "no blackout window active")
+    release = news.window_at(ctx.now)
+    if release is not None:
+        return _r("R13", "Event blackout", Status.FAIL, f"inside a news window: {release.words}")
+    if not news.known(ctx.now):
+        return _r(
+            "R13",
+            "Event blackout",
+            Status.UNKNOWN,
+            f"the news calendar ends {news.KNOWN_UNTIL:%d %b %Y}: next year's dates are needed",
+        )
+    return _r("R13", "Event blackout", Status.PASS, "no blackout or news window active")
 
 
 def next_blackout(ctx: RiskContext, p: RiskPolicyParams) -> datetime | None:
-    """When the next window R13 holds new trades in begins after ``ctx.now``, or None: an entry
-    handed to the broker before it must be sent by then or not at all (Qodo's fifth review of
-    PR #10: an order may wait in the terminal's queue)."""
-    return min((w.start for w in p.blackout_windows if w.start > ctx.now), default=None)
+    """When the next window R13 holds new trades in begins after ``ctx.now``: the risk policy's
+    own windows, the news windows (S141d) and the news calendar's end; None when none is ahead.
+    An entry handed to the broker before it must be sent by then or not at all (Qodo's fifth
+    review of PR #10: an order may wait in the terminal's queue)."""
+    starts = [w.start for w in p.blackout_windows if w.start > ctx.now]
+    upcoming = news.next_window(ctx.now)
+    if upcoming is not None and upcoming.start > ctx.now:
+        starts.append(upcoming.start)
+    if news.known(ctx.now):
+        starts.append(news.KNOWN_UNTIL)
+    return min(starts, default=None)
 
 
 def r14_authorization(ctx: RiskContext, _p: RiskPolicyParams) -> CheckResult:

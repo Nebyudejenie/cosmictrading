@@ -9,12 +9,13 @@ No economic calendar is connected, so news is never claimed to have been checked
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from cosmic.gold import analysis
+from cosmic.trading import news
 
 SESSIONS = (  # name, zone, opens, closes (local business hours)
     ("Asia (Tokyo)", ZoneInfo("Asia/Tokyo"), time(9), time(18)),
@@ -23,10 +24,6 @@ SESSIONS = (  # name, zone, opens, closes (local business hours)
 )
 NEW_YORK = ZoneInfo("America/New_York")
 COSTLY_SPREAD = Decimal("0.10")  # a spread over 10 % of the stop distance costs too much of a trade
-NEWS = (
-    "News: no economic calendar is connected, so news is not checked. Big releases (US jobs, "
-    "inflation, the Federal Reserve) can move gold sharply; the stop-loss still applies."
-)
 GOOD, QUIET, WILD, COSTLY, CLOSED = "GOOD", "QUIET", "WILD", "COSTLY", "CLOSED"
 
 
@@ -36,7 +33,7 @@ class Timing:
     suitability: str
     why: str
     next_window: tuple[datetime, datetime] | None  # the next London and New York overlap (UTC)
-    news: str = NEWS
+    news: str = ""  # S141d: the news calendar's line (``trading.news.page_line``)
 
 
 def _open(name_zone_hours: tuple[str, ZoneInfo, time, time], t: datetime) -> bool:
@@ -84,7 +81,17 @@ def timing(
     spread: Decimal | None,
     market_open: bool,
 ) -> Timing:
-    """``market_open``: HFM's own evidence (a new price within 5 minutes), not the calendar."""
+    """``market_open``: the broker's own evidence (a new price within 5 minutes), not the
+    calendar. With the news calendar's line (S141d)."""
+    return replace(_timing(now, reading, spread, market_open), news=news.page_line(now))
+
+
+def _timing(
+    now: datetime,
+    reading: analysis.Reading,
+    spread: Decimal | None,
+    market_open: bool,
+) -> Timing:
     sessions = tuple(s[0] for s in SESSIONS if _open(s, now))
     window = next_window(now)
     if not market_open:

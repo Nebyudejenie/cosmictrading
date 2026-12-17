@@ -280,7 +280,8 @@ async def test_without_a_live_account_the_page_says_so_and_previews_on_the_demo_
         assert "No verified results yet" in page  # a preview never reaches the results
         assert "0 OF 9 PASSED" in page
         assert "Probability" in page or "NO TRADE" in page
-        assert "No economic-calendar source is connected" in page
+        assert "News: the next news window:" in page  # S141d: the calendar's own line
+        assert "A trade you place in MT5 yourself is not held" in page
         # 100 USD at 1 %: the smallest gold trade is too big for a 10.00 stop: refused.
         q = "side=BUY&entry=4000.35&stop=3990.35&target=4020.35&risk_pct=1"
         page = (await c.get(f"/manual?{q}")).text

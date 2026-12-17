@@ -16,15 +16,16 @@ decision. It never places, changes or closes anything.
   the hourly candles), support and resistance (4-hour swing points of the last 30 days, the
   previous day's and the last 24 hours' high and low) and volatility (the daily range against its
   own year), all from HFM's own candles.
-- **News:** no economic-calendar source is connected, so no news warning is given and none is
-  claimed.
+- **News (S141d):** the news calendar's window now, or the next one (``trading.news``). The robots
+  and the dashboard's trades are held in a window; a trade the owner places in MT5 themselves is
+  not, and the line says so.
 """
 
 from __future__ import annotations
 
 import itertools
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -36,12 +37,9 @@ from cosmic.gold import probability, sim, trend_buy, trend_sim, trend_test
 from cosmic.manual.live import LiveAccount
 from cosmic.market import hfm_candles
 from cosmic.market.hfm_candles import Candle
+from cosmic.trading import news
 
 NO_TRADE = "NO TRADE"
-NEWS = (
-    "News: not checked. No economic-calendar source is connected, so no news warning can be "
-    "given; look at the calendar yourself before a trade."
-)
 LAB = "gold, 2022-11 to 2026-11 (the lab's Run 8, the broker's spread and swap included)"
 FORWARD_MIN = 30  # closed forward-test trades before a probability counts as verified
 SWING = 2  # a swing high (low) is above (below) the two candles on each side
@@ -112,7 +110,7 @@ class Insight:
     no_trade: tuple[str, ...] = ()
     levels: tuple[tuple[str, Decimal], ...] = ()
     conditions: tuple[str, ...] = ()
-    news: str = NEWS
+    news: str = ""  # S141d: the news calendar's line, set by ``build``
     atr: Decimal | None = None  # the usual 15-minute move (ATR14), in price
     notes: tuple[str, ...] = field(default_factory=tuple)
     trend: str | None = None  # "4-hour UP, 1-hour UP"
@@ -448,7 +446,21 @@ async def build(
     *,
     normal_spread: Decimal | None = None,
 ) -> Insight:
-    """Trader Insight now: the rule's reading, its record and every reason not to trade."""
+    """Trader Insight now: the rule's reading, its record and every reason not to trade, with the
+    news calendar's line (S141d)."""
+    return replace(
+        await _build(conn, now, account, normal_spread=normal_spread),
+        news=news.page_line(now, by_hand=True),
+    )
+
+
+async def _build(
+    conn: AsyncConnection,
+    now: datetime,
+    account: LiveAccount,
+    *,
+    normal_spread: Decimal | None = None,
+) -> Insight:
     forward = await forward_record(conn)
     if account.priced and account.quote is not None:
         bid, ask = account.quote.bid, account.quote.ask

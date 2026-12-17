@@ -37,7 +37,7 @@ from cosmic.gold.home import of as home_of
 from cosmic.market import data as md
 from cosmic.market import hfm_candles
 from cosmic.reporting import gold_training
-from cosmic.trading import mandates, venue_balance
+from cosmic.trading import mandates, news, venue_balance
 from cosmic.trading.accounts import get_account
 from cosmic.trading.brokers.mt5_bridge import BY_ADAPTER, bridge_version
 from cosmic.trading.context_builder import loss_history
@@ -319,6 +319,10 @@ class Panel:
     limits: Limits | None = None  # S100: R08's limits that stop the 100 USD robot first
     # S129: the closed demo trades of each account apart (a robot's HFM demo and its Exness demo)
     by_account: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # S141d: the owner's news guard: the window it is in now, or the next one
+    news_now: str | None = None
+    news_next: str | None = None
+    news_rule: str = news.RULE
 
 
 async def _open_trades(
@@ -461,6 +465,8 @@ async def build(conn: AsyncConnection, now: datetime) -> Panel:
                 else (probability.SELL, pred.p_sell)
             )
     _, policy = await active_policy(conn)
+    in_window = news.window_at(now)
+    upcoming = news.next_window(now)
     return Panel(
         robots,
         report.win_rate,
@@ -482,4 +488,6 @@ async def build(conn: AsyncConnection, now: datetime) -> Panel:
         margin=policy.margin_for("EXNESS", "CFD", "SANDBOX"),  # S139: the robots' broker
         limits=await _limits(conn, robots, policy),
         by_account=report.by_account,
+        news_now=in_window.words if in_window is not None else news.wait_reason(now),
+        news_next=upcoming.words if upcoming is not None else None,
     )
