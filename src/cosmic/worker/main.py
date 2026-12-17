@@ -320,7 +320,7 @@ class Worker:
 
 
 async def run_worker(settings: Settings, clock: Clock | None = None) -> int:
-    db = Database.from_settings(settings)
+    db = Database.from_settings(settings, lane=True)  # S141g: the robots' own connections
     worker_id = f"{socket.gethostname()}-{os.getpid()}"
     ctx = WorkerContext(settings=settings, db=db, clock=clock or SystemClock(), worker_id=worker_id)
     registry = build_registry(ctx)

@@ -49,3 +49,29 @@ Proved by putting each fault back: the old one-by-one reads (1,369 statements an
 - The values are proved in three places: on production's own 277 intents (read-only, 2026-12-16: all equal, though none held anything at that moment); after every trading test (`tests/trading/conftest.py`: for every intent, in one REPEATABLE READ snapshot, over every flow the tests drive: fees paid in the asset bought, shorts, partial and working exits, stops, hand closes); and the edge's job on its own (`tests/unit/test_forward_test_jobs.py`: measured again after outcomes are written or at 4 minutes, not before; a failed measure keeps the kept one; the decision's own 10-minute rule unchanged).
 - **The step's fixed cost is not changed here.** An independent read of its statements (2026-12-15) found about 70 that could be merged into others, value for value (the same pair of quotes read twice, an order read back after each of its own updates, the same intent read three times). They touch the shared risk context and the order states, so each needs its own check and review: work for a later slice, if the owner wants it.
 - Rollback: the previous release. Nothing is stored differently; no migration.
+
+## Addendum, S141g (2026-12-17): the robots' own database connections, and a warm-up
+
+The owner's decisions of 2026-12-16 ("warm up before the robots decide") and 2026-12-17 (its own small release, right after the news guard).
+
+- **Why orders were still late after S141f:** from 2026-12-16 14:36 to 2026-12-17 13:26 UTC, 17 of Robot B's 52 entries were refused "too late", and 3 of Robot A's 4 signals of 12-17. The step's statements no longer grew, but most of them were new to the connection they ran on:
+  - the worker's 5 connections are shared by all its jobs, and each keeps only its last 100 statements prepared, so the other jobs pushed the step's out;
+  - every connection is renewed after 30 minutes, and then knows nothing.
+- **Measured on production (read-only, 2026-12-17), the step's 130 reads:** 350 ms on a connection that knows them; 460 ms after other jobs used it; 600 to 690 ms on a new one. With room for 500 statements: 340 ms, also after other jobs. Two other explanations were tested and were wrong: the time since the last order, and connections opened all the time.
+
+**Decision**
+
+1. **The robots' step runs on its own connections** (`Database.own_lane`, the worker only: 2, at most 2 more). Nothing else uses them; each keeps 500 statements prepared; the one used last is used next; none is renewed while it works (a broken one is replaced when it is next asked for). The same database, transactions, locks and checks.
+2. **A warm-up before the worker's first job** (`gold/warm.py`): it asks, on those connections, what an order asks. Every transaction in it is READ ONLY (`Database.read_only`), so PostgreSQL itself refuses any write and any lock: no proposal, approval or order can come of it. It takes 10 seconds at most, and a failure costs only speed.
+3. **Nothing else changes:** every rule, limit, lock, check and record, and the 1-second rule.
+
+**The gate** (`tests/trading/test_robot_b_speed.py`) runs on those connections as the worker does. It also fails when a part of a step runs on another connection, when the warm-up writes anything, or when the first order after a restart meets more than 38 of its 157 statements for the first time (34 as shipped, its writes first of all; about 76 without the warm-up).
+
+**What it does not do**
+
+- It does not change the server's busiest hours (14 to 16 UTC, when the machine under it takes 5 to 8 % of its processor) nor a price that moves away. Estimated from the 17 late orders above: 3 to 6 of them would still have been late. The count per day after the release is the proof.
+- An order's writes are not warmed: that would take a pretended order. The first order after a restart still meets them for the first time.
+
+**Cost:** 2 to 4 more connections to PostgreSQL (17 of 80 in use on production, read-only, 2026-12-17), and about 1 to 3 seconds before the worker's first job at each start.
+
+**Rollback:** the previous release. Nothing is stored; no migration.

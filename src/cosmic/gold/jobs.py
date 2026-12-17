@@ -21,6 +21,7 @@ from cosmic.gold import (
     sim,
     trend_sim,
     trend_test,
+    warm,
 )
 from cosmic.market import hfm_candles
 from cosmic.trading import mandates
@@ -105,7 +106,13 @@ async def _newest(ctx: WorkerContext) -> datetime | None:
 
 async def test_now(ctx: WorkerContext, now: datetime) -> list[str]:
     """The TEST robot on the second HFM demo (S98), apart from the others: its decision, and
-    its order sent in the same step (within a second of the decision, S87)."""
+    its order sent in the same step (within a second of the decision, S87), on the robots' own
+    database connections (S141g)."""
+    with ctx.db.own_lane():
+        return await _test_now(ctx, now)
+
+
+async def _test_now(ctx: WorkerContext, now: datetime) -> list[str]:
     started = time.monotonic()
     try:
         decided = await trend_test.decide(ctx.db, now)
@@ -235,7 +242,13 @@ async def hfm_now(ctx: WorkerContext, now: datetime, *, selftest: bool = True) -
     candle, and, when that decision opened a trade, its order at once (S87). A trade the
     owner's rules approved in the decision itself does not wait for the trading cycle's next
     run (up to 5 s): the order is created, checked and handed to the bridge here. Never able
-    to hold back the simulation's stops (S64)."""
+    to hold back the simulation's stops (S64). All of it on the robots' own database connections,
+    which keep its statements prepared (S141g, ``Database.own_lane``)."""
+    with ctx.db.own_lane():
+        return await _hfm_now(ctx, now, selftest=selftest)
+
+
+async def _hfm_now(ctx: WorkerContext, now: datetime, *, selftest: bool) -> list[str]:
     started = time.monotonic()
     try:
         if selftest:
@@ -309,6 +322,9 @@ async def watch_candles(
 
 
 def register(registry: Registry, ctx: WorkerContext) -> None:
+    # S141g: after the trading services' own start (registered before this), before any job
+    ctx.services.setdefault("startup_hooks", []).append(warm.warm_up)
+
     @registry.handler("gold.sim_tick")
     async def sim_tick(ctx: WorkerContext, payload: dict[str, Any]) -> None:
         """Every second: stops, targets and swap; a decision on each new 1-minute candle. In
