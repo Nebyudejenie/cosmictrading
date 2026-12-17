@@ -5,7 +5,8 @@ volatility only; never an invented "best time".
 The sessions are the usual business hours of the three centres where gold trades most (Tokyo,
 London, New York), in their own time zones, so summer time moves them as it moves the markets.
 London and New York together are gold's busiest hours, as a matter of habit and not a promise.
-No economic calendar is connected, so news is never claimed to have been checked."""
+Its news line comes from the news guard's calendar (``trading.news.page_line``, S141d): the window
+now, or the next one."""
 
 from __future__ import annotations
 

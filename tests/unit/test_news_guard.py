@@ -59,6 +59,24 @@ def test_the_rule_is_said_with_the_windows_it_holds() -> None:
     assert (fed.at - fed.start, fed.end - fed.at) == (timedelta(minutes=15), timedelta(minutes=90))
 
 
+def test_a_decision_that_waits_for_something_else_says_the_window_too() -> None:
+    """Qodo's review of PR #13: its first cause stays the last line."""
+    inside, outside = at(2027, 1, 8, 13, 20), at(2027, 1, 8, 12, 0)
+    window = news.wait_reason(inside)
+    assert window is not None and window.startswith("WAIT — news window: ")
+    paused = ["what it saw", "WAIT — paused: by the owner"]
+    news.beside(paused, inside)
+    assert paused == ["what it saw", window, "WAIT — paused: by the owner"]
+    news.beside(paused, inside)  # once
+    assert paused.count(window) == 1
+    held = ["what it saw", window]  # held by the window itself
+    news.beside(held, inside)
+    assert held == ["what it saw", window]
+    quiet = ["WAIT — no setup"]
+    news.beside(quiet, outside)
+    assert quiet == ["WAIT — no setup"]
+
+
 def test_a_window_is_15_minutes_before_to_15_minutes_after_the_release() -> None:
     jobs = at(2027, 1, 8, 13, 30)
     assert news.window_at(jobs - timedelta(minutes=15, seconds=1)) is None

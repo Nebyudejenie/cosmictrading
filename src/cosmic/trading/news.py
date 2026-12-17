@@ -218,6 +218,14 @@ def page_line(now: datetime, *, by_hand: bool = False) -> str:
     return f"News: the next news window: {upcoming.words}.{yours}"
 
 
+def beside(reasons: list[str], now: datetime) -> None:
+    """A waiting decision's reasons, with the window's own beside them when it waits for something
+    else (paused, stopped for today, no estimate): its first cause, the last line, stays last."""
+    why = wait_reason(now)
+    if why is not None and why not in reasons:
+        reasons.insert(max(len(reasons) - 1, 0), why)
+
+
 def wait_reason(now: datetime) -> str | None:
     """Why a robot opens no new trade now for the news, or None: its decision's own words."""
     r = window_at(now)

@@ -574,6 +574,8 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
     distance: Decimal | None = None
 
     async def record() -> str:
+        if action == "WAIT":
+            news.beside(reasons, now)  # S141d: in a news window, whatever else it waits for
         await conn.execute(
             gold_hfm_decisions.insert().values(
                 id=uuid7(),

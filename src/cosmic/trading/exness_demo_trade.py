@@ -48,6 +48,11 @@ TTL = timedelta(minutes=5)  # a setup's price is minutes old at most when approv
 OPEN_AHEAD = timedelta(minutes=30)
 # S123: a pending order waits at Exness for one of these many hours, then it is cancelled.
 PENDING_HOURS = (1, 4, 8)
+# S141d (Qodo's review of PR #13): a pending order ends at least this long before a news window.
+# Exness does not know its end (it is held there until cancelled): the server cancels it when its
+# time is up, asks again until Exness confirms, and tells the owner when it does not. A late cancel
+# then still comes before the window.
+CANCEL_ROOM = timedelta(hours=1)
 MAX_AWAY = Decimal("0.03")  # a level further than 3 % from the price is a typing slip
 SESSION_STEP = timedelta(minutes=15)
 # What a pending order does, by its side and kind, in the owner's words.
@@ -429,12 +434,14 @@ async def _propose_pending(
             f"no pending order for {ticket.hours} h: {ends}; choose a shorter time"
         )
     # S141d (the independent review): it could fill at any moment of its life at Exness, so a
-    # news window in that time holds it as the risk check holds a trade sent in the window.
-    held = news.window_within(now, until)
+    # news window in that time, and in the time kept for its cancel, holds it as the risk check
+    # holds a trade sent in the window.
+    held = news.window_within(now, until + CANCEL_ROOM)
     if held is not None:
         raise ValidationFailedError(
             f"no pending order for {ticket.hours} h: it could open in a news window "
-            f"({held.words}); choose a shorter time"
+            f"({held.words}); it must end at least an hour before one, so there is time to cancel "
+            "it at Exness"
         )
     if not news.known(until):
         raise ValidationFailedError(

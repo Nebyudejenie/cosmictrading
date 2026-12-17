@@ -4057,6 +4057,7 @@ The owner asked twice on 2026-12-11 whether the robots skip new trades around bi
 - **Found while moving it onto S141c (2026-12-16):** the cockpit still said the Fed's window ends 45 minutes after the decision, after the owner chose 90; the rule itself held 90. The morning report and the cockpit now say one sentence, `news.RULE`, made of the rule's own numbers. Tests: the sentence in `tests/unit/test_news_guard.py`, the cockpit in `tests/trading/test_news_guard.py`.
 - **An order sent moments before a window** carries the window's start as the time it must leave by (`checks.next_blackout`, S141b): its bridge never sends it later. Test: `test_robot_b_s_order_just_before_a_news_window_leaves_before_it_or_not_at_all`.
 - **The next window, checked again on the BEA's own schedule on 2026-12-16:** GDP and Personal Income, 23 December 2026, 8:30 a.m. New York: no new trade from 13:15 to 13:45 UTC.
+- **Qodo's review of PR #13 (2026-12-17: 1 P0, 1 P3, 1 low), all fixed:** a pending order by hand must end at least an hour before a news window, because Exness holds it until the server's cancel is confirmed (the robots' orders never wait there); a decision that waits for something else in a window says the window too; an outdated sentence in `gold/timing.py`. Tests: `test_news_guard_manual.py` (an order that ends too close to a window), `test_news_guard.py` (a robot paused in a window; no estimate in a window), `tests/unit/test_news_guard.py`.
 
 ## Development stopped by the owner (2026-12-10)
 

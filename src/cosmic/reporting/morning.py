@@ -629,7 +629,8 @@ async def robot(
 async def held_by_news(conn: AsyncConnection, now: datetime) -> str | None:
     """The last news window that held a robot's signal, and how many it held for each robot
     (S141d), in the last ``HELD_SINCE``; None when none did."""
-    marked = gold_hfm_decisions.c.reasons.cast(Text).like("%WAIT — news window:%") & (
+    # its first cause, the last line: a robot paused in a window held nothing because of the news
+    marked = gold_hfm_decisions.c.reasons[-1].astext.like("WAIT — news window:%") & (
         gold_hfm_decisions.c.decision.in_(("BUY", "SELL"))  # a signal, not every decision in it
     )
     last = (

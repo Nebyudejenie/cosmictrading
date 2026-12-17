@@ -5,6 +5,7 @@ dashboard say the next window and the last one that held a signal."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal as D
 from html import unescape
@@ -19,7 +20,7 @@ from cosmic.db.engine import Database
 from cosmic.db.schema_execution import orders, trade_intents
 from cosmic.db.schema_gold import gold_hfm_decisions
 from cosmic.db.schema_trading import bridge_commands
-from cosmic.gold import hfm_demo, robot_setup, trend_test
+from cosmic.gold import controls, hfm_demo, predictions, robot_setup, trend_test
 from cosmic.notify.telegram import robots as telegram_robots
 from cosmic.reporting import morning
 from cosmic.trading import news
@@ -137,6 +138,33 @@ def _robot_part(card: str, name: str) -> str:
     return part
 
 
+async def test_a_robot_paused_in_a_news_window_says_both_and_the_window_held_nothing(
+    settings: Settings, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Qodo's review of PR #13: a decision that waits for something else says the window too; its
+    first cause stays last, and the morning report does not count its signal as held by the news."""
+    h, emus, adapters, w = await _exness_world(settings, db)
+    async with _terminals(h, emus, tmp_path):
+        m = await _start(h, robot_setup.ROBOT_A, adapters[BRIDGE_EXNESS_2], settings)
+        release = news.release(news.JOBS, h.env.clock.now() + timedelta(minutes=10))
+        monkeypatch.setattr(news, "RELEASES", (release,))
+        async with db.transaction() as conn:
+            await controls.set_status(
+                conn,
+                m.id,
+                controls.PAUSED,
+                "paused by the owner",
+                now=h.env.clock.now(),
+                actor=controls.ACTOR,
+            )
+        assert await _decided(h, w, emus) == [f"{m.id}:WAIT"]  # its BUY signal
+        async with db.connect() as conn:
+            (d,) = list(await conn.execute(select(gold_hfm_decisions)))
+            assert await morning.held_by_news(conn, h.env.clock.now()) is None
+        assert d.decision == "BUY" and d.reasons[-1].startswith("WAIT — paused")
+        assert d.reasons[-2] == f"WAIT — news window: {release.words}"
+
+
 async def test_robot_b_holds_a_setup_in_a_news_window_and_takes_the_next_after_it(
     settings: Settings, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -163,6 +191,24 @@ async def test_robot_b_holds_a_setup_in_a_news_window_and_takes_the_next_after_i
         async with db.connect() as conn:
             card = await telegram_robots.why(conn, h.env.clock.now())
         assert f"waiting: news window: {release.words}" in _robot_part(card, "Robot B")
+        # No estimate in the window: the record says the window too (Qodo's review of PR #13).
+        ensure = predictions.ensure
+
+        async def unknown(*args: Any, **kwargs: Any) -> Any:
+            return replace(await ensure(*args, **kwargs), p_buy=None, p_sell=None, why="a test")
+
+        await _later(h, emus, 60)
+        await _setup(w)
+        await _later(h, emus, 1)
+        with monkeypatch.context() as patch:
+            patch.setattr(predictions, "ensure", unknown)
+            assert await hfm_demo.decide(db, h.env.clock.now()) == [f"{m.id}:WAIT"]
+        async with db.connect() as conn:
+            both = await conn.scalar(
+                select(gold_hfm_decisions.c.reasons).order_by(gold_hfm_decisions.c.at.desc())
+            )
+        assert both[-1] == "NO TRADE — no reliable estimate: a test"
+        assert f"WAIT — news window: {release.words}" in both
         # Still held 17 minutes after the decision, where 15 would have ended, and 47 minutes
         # after it, where 45 would have: its press conference (2:30 p.m., about an hour). Then,
         # 92 minutes after it, taken (the owner, 2026-12-13: to 15:30 New York).
