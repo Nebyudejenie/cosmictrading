@@ -61,17 +61,26 @@ The owner's decisions of 2026-12-16 ("warm up before the robots decide") and 202
 
 **Decision**
 
-1. **The robots' step runs on its own connections** (`Database.own_lane`, the worker only: 2, at most 2 more). Nothing else uses them; each keeps 500 statements prepared; the one used last is used next; none is renewed while it works (a broken one is replaced when it is next asked for). The same database, transactions, locks and checks.
-2. **A warm-up before the worker's first job** (`gold/warm.py`): it asks, on those connections, what an order asks. Every transaction in it is READ ONLY (`Database.read_only`), so PostgreSQL itself refuses any write and any lock: no proposal, approval or order can come of it. It takes 10 seconds at most, and a failure costs only speed.
+1. **The robots' step runs on its own connections** (`Database.own_lane`, the worker only: 2, at most 2 more). A step uses one at a time; there are two because one run of the robots' loop can hand over to the next in the middle of a step. Nothing else uses them; each keeps 500 statements prepared; the one used last is used next; none is renewed while it works (a broken one is replaced when it is next asked for). The same database, transactions, locks and checks.
+2. **A warm-up before the worker's first job** (`gold/warm.py`): on each of those connections, one at a time as a step uses them, it asks what each robot's order asks, about its account's last order. Every transaction in it is READ ONLY (`Database.read_only`), so PostgreSQL itself refuses any write and any row lock: no proposal, approval or order can come of it. What fails costs only speed: a read that raises is named in a warning and the next one is asked, one robot's trouble never leaves the other cold, and after 10 seconds the robots start as before.
 3. **Nothing else changes:** every rule, limit, lock, check and record, and the 1-second rule.
 
-**The gate** (`tests/trading/test_robot_b_speed.py`) runs on those connections as the worker does. It also fails when a part of a step runs on another connection, when the warm-up writes anything, or when the first order after a restart meets more than 38 of its 157 statements for the first time (34 as shipped, its writes first of all; about 76 without the warm-up).
+**The gates** run the robots' steps on those connections, as the worker does (`tests/trading/test_robot_b_speed.py`; Robot A: `tests/trading/test_robots_warm_up.py`). They fail when:
+- a part of a step runs on another connection;
+- a later order of Robot B runs a statement its connection has not prepared, whatever the other jobs ran in between;
+- the warm-up writes anything, opens more than the two connections or closes one, or a part of it fails;
+- the first order after a restart runs more than 32 (Robot B) or 28 (Robot A) statements its connection has not prepared: 28 of 157 and 24 of 152 as shipped, the writes first of all; 76 and 79 without the warm-up.
+
+**Found in review, before the release (2026-12-17):**
+- Qodo (PR #14, P1): the warm-up asked about the account's last proposal. One that was refused has no approval packet, and the warm-up ended there. It asks about the last entry that became an order now.
+- Qodo (medium): a read that raised was skipped without a word, and the log still said the robots were warm. It is named in a warning now (`robots_warm_up_incomplete`).
+- Our own measuring: the warm-up held a connection while it asked the last reads on another, so it opened four, and the pool closed two of them: of the two left, one knew 100 statements and the other 7. Now it opens two, and each knows over 100. It also asked the fast path's read with a bridge version too old for it, so that read was never made.
 
 **What it does not do**
 
 - It does not change the server's busiest hours (14 to 16 UTC, when the machine under it takes 5 to 8 % of its processor) nor a price that moves away. Estimated from the 17 late orders above: 3 to 6 of them would still have been late. The count per day after the release is the proof.
-- An order's writes are not warmed: that would take a pretended order. The first order after a restart still meets them for the first time.
+- An order's writes are not warmed: that would take a pretended order. The first order after a restart still prepares them.
 
-**Cost:** 2 to 4 more connections to PostgreSQL (17 of 80 in use on production, read-only, 2026-12-17), and about 1 to 3 seconds before the worker's first job at each start.
+**Cost:** 2 to 4 more connections to PostgreSQL (17 of 80 in use on production, read-only, 2026-12-17), and a few seconds (10 at most) before the worker's first job at each start.
 
 **Rollback:** the previous release. Nothing is stored; no migration.

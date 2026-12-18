@@ -26,7 +26,10 @@ of the last one, about two weeks of Robot B's trading; then one more trade. It h
   results (``controls.results``) were summed again for every trade between 20 and 300 of them
   (163 ms at 250), so the sizes matter: PostgreSQL's plan changes with them;
 - no measuring of the edge inside any step: the forward test's job, run here as it is registered,
-  keeps it fresh, as on production (``gold.predictions_score``, every 5 minutes).
+  keeps it fresh, as on production (``gold.predictions_score``, every 5 minutes);
+- the robots' own connections (S141g): every statement of a step on them, none of them still to be
+  prepared there after the first order, whatever the other jobs ran in between; and after a restart
+  the warm-up opens just those connections, writes nothing, and leaves at most ``UNPREPARED``.
 Neither depends on how busy the machine is. The step's time, wall clock and its own CPU, is
 printed, not asserted: on the shared development machine the same statements took 0.5 to 3.7 s as
 other programs' load swung, so a time limit would fail at random. The two emulated bridges run in
@@ -41,7 +44,7 @@ import json
 import math
 import time
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -51,22 +54,16 @@ from typing import Any
 
 import asyncpg
 import pytest
-from sqlalchemy import event, func, select
-from sqlalchemy.engine.interfaces import CacheStats
+from sqlalchemy import event, select
 
 from cosmic.core.config import Settings
-from cosmic.db.engine import Database
-from cosmic.db.schema import audit_events
-from cosmic.db.schema_execution import (
-    approvals,
-    order_events,
-    orders,
-    trade_intents,
-)
-from cosmic.db.schema_trading import positions, risk_check_runs
+from cosmic.db.engine import LANE_CONNECTIONS, Database
+from cosmic.db.schema_execution import orders, trade_intents
+from cosmic.db.schema_trading import positions
 from cosmic.gold import edge, robot_setup, warm
 from cosmic.gold import jobs as gold_jobs
 from cosmic.worker.registry import Registry
+from tests.trading.conftest import LaneWatch
 from tests.trading.test_gold_m1 import _setup
 from tests.trading.test_hfm import paxg
 from tests.trading.test_robots_on_exness import (
@@ -85,8 +82,9 @@ pytestmark = [
 ]
 
 STATEMENTS = 160  # its statements up to its hand-off, at most (S141f: 157 as production ships)
-FIRST_MET = 38  # S141g: of those, the ones a restarted worker meets for the first time in its
-# first order, at most, after its warm-up (34 as shipped, its writes first of all; 76 without it)
+UNPREPARED = 32  # S141g: of those, the ones their connection has not prepared yet, at most, in the
+# first order after a restart and its warm-up (28 as shipped, its writes first of all; 76 without
+# the warm-up); in any later order: none
 TRADES = 4
 HISTORY = (50, 100, 200, 400)  # how many past trades are added before the last one, in stages
 # The most rows any part of a statement may go through, in times the rows of the tables it reads.
@@ -100,7 +98,7 @@ class Step:
     """What Robot B's own task did, from its decision to the hand-off."""
 
     statements: list[tuple[str, Any]] = field(default_factory=list)
-    first_met: int = 0  # statements compiled inside the step (SQLAlchemy had not seen them)
+    unprepared: int = 0  # statements the connection they ran on had not prepared yet
     off_lane: int = 0  # statements not on the robots' own connections
     started: float = 0.0
     cpu_started: float = 0.0
@@ -270,23 +268,6 @@ async def _over_read(
     return over, *largest
 
 
-@pytest.fixture
-async def worker_db(settings: Settings, db: Database) -> AsyncIterator[Database]:
-    """The database as the worker opens it: the robots' step on its own connections (S141g)."""
-    made = Database.from_settings(settings, lane=True)
-    yield made
-    await made.dispose()
-
-
-async def _written(db: Database) -> list[int]:
-    """How many rows an order writes there are: none may come of the warm-up."""
-    async with db.connect() as conn:
-        return [
-            int(await conn.scalar(select(func.count()).select_from(t)) or 0)
-            for t in (trade_intents, approvals, orders, order_events, risk_check_runs, audit_events)
-        ]
-
-
 async def test_robot_b_s_order_step_stays_within_its_budget_as_its_trades_add_up(
     settings: Settings,
     worker_db: Database,
@@ -294,8 +275,7 @@ async def test_robot_b_s_order_step_stays_within_its_budget_as_its_trades_add_up
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db, lane = worker_db, worker_db.lane
-    assert lane is not None
+    db, lane = worker_db, LaneWatch(worker_db)
     h, emus, adapters, w = await _exness_world(settings, db)
     t1 = emus[BRIDGE_EXNESS_1]
     edge.forget()
@@ -325,14 +305,12 @@ async def test_robot_b_s_order_step_stays_within_its_budget_as_its_trades_add_up
 
     async with _terminals(h, emus, tmp_path) as (_, silent):
 
-        def statement(
-            conn: Any, _cursor: Any, sql: str, values: Any, context: Any, *_: Any
-        ) -> None:
+        def statement(conn: Any, _cursor: Any, sql: str, values: Any, *_: Any) -> None:
             step = mine.get()
             if step is None or step.handed:
                 return
-            step.off_lane += conn.engine is not lane.sync_engine
-            step.first_met += context is not None and context.cache_hit is CacheStats.CACHE_MISS
+            step.off_lane += lane.off_lane(conn)
+            step.unprepared += lane.unprepared(conn, sql)
             if sql.lstrip().upper().startswith("INSERT INTO BRIDGE_COMMANDS"):
                 step.handed, step.cpu_handed = time.monotonic(), time.process_time()
                 silent.clear()  # the bridges again: the order's own bridge takes it from here
@@ -392,7 +370,7 @@ async def test_robot_b_s_order_step_stays_within_its_budget_as_its_trades_add_up
             exness_moves("4100.10", "4100.40")
             await jobs_between_trades()
 
-        for engine in (db.engine, lane):
+        for engine in (db.engine, lane.lane):
             event.listen(engine.sync_engine, "before_cursor_execute", statement)
         try:
             for i in range(TRADES):
@@ -403,13 +381,14 @@ async def test_robot_b_s_order_step_stays_within_its_budget_as_its_trades_add_up
                 await jobs_between_trades()
             # The worker restarts (S141g): its connections and everything it had compiled or kept
             # are gone; it warms up, as it does before its first job; then the first order.
-            await db.dispose()
-            for engine in (db.engine, lane):
-                engine.clear_compiled_cache()
-            edge.forget()
-            written = await _written(db)
-            await warm.warm_up(h.ctx)
-            assert await _written(db) == written, "the warm-up wrote something"
+            await lane.restarted()
+            written = await lane.written()
+            warmed = await warm.warm_up(h.ctx)
+            assert warmed.ended is None and not warmed.failed, warmed
+            assert await lane.written() == written, "the warm-up wrote something"
+            assert (lane.opened, lane.closed) == (LANE_CONNECTIONS, 0)  # the ones the robots get,
+            ready = await lane.prepared()  # each with what an order asks
+            assert min(ready) >= 100, ready
             restarted = await a_trade_s_step()
             await closed_at_its_target(TRADES + 1)
             async with db.connect() as conn:
@@ -431,7 +410,7 @@ async def test_robot_b_s_order_step_stays_within_its_budget_as_its_trades_add_up
                 db, superuser_conn, after.statements
             )
         finally:
-            for engine in (db.engine, lane):
+            for engine in (db.engine, lane.lane):
                 event.remove(engine.sync_engine, "before_cursor_execute", statement)
     counts = [len(s.statements) for s in steps]
     report = (
@@ -440,11 +419,15 @@ async def test_robot_b_s_order_step_stays_within_its_budget_as_its_trades_add_up
         f"{[round(s.cpu_ms) for s in steps]}; the largest read: {largest}"
     )
     print(report)
-    print(f"first met inside each step: {[s.first_met for s in steps]}")
+    unprepared = [s.unprepared for s in steps]
+    print(f"not prepared yet on its connection, in each step: {unprepared}")
     assert not any(s.off_lane for s in steps), "a part of the step was not on its own connections"
-    assert restarted.first_met <= FIRST_MET, (
-        f"the first order after a restart met {restarted.first_met} statements for the first time"
+    assert restarted.unprepared <= UNPREPARED, (
+        f"the first order after a restart ran {restarted.unprepared} statements its connection had "
+        "not prepared"
     )
+    # every other order after the first one finds them all prepared, whatever ran in between
+    assert not any(s.unprepared for s in steps[1:] if s is not restarted), unprepared
     assert not measured_in_step, f"the edge was measured inside step(s) {measured_in_step}"
     assert max(counts) <= STATEMENTS, report
     # however many trades it has made: the last trade's step does no more than the second's

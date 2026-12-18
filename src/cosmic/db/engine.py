@@ -14,7 +14,8 @@ from cosmic.core.config import Settings
 # The robots' own lane (S141g): statements a connection of it keeps prepared. The order's step has
 # about 100 different ones; a shared connection keeps the last 100 of every job's.
 LANE_STATEMENTS = 500
-LANE_CONNECTIONS = 2  # the step uses one, and a second beside it while it hands an order over
+LANE_CONNECTIONS = 2  # a step uses one at a time; two, as a run of the robots' loop may hand over
+# to the next one in the middle of a step
 _IN_LANE: ContextVar[bool] = ContextVar("cosmic_db_own_lane", default=False)
 _READ_ONLY: ContextVar[bool] = ContextVar("cosmic_db_read_only", default=False)
 READ_ONLY = text("SET TRANSACTION READ ONLY")
