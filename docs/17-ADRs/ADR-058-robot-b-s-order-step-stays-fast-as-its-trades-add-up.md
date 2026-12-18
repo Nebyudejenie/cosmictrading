@@ -69,12 +69,15 @@ The owner's decisions of 2026-12-16 ("warm up before the robots decide") and 202
 - a part of a step runs on another connection;
 - a later order of Robot B runs a statement its connection has not prepared, whatever the other jobs ran in between;
 - the warm-up writes anything, opens more than the two connections or closes one, or a part of it fails;
-- the first order after a restart runs more than 32 (Robot B) or 28 (Robot A) statements its connection has not prepared: 28 of 157 and 24 of 152 as shipped, the writes first of all; 76 and 79 without the warm-up.
+- the first order after a restart runs more than 32 (Robot B) or 28 (Robot A) statements its connection has not prepared: 28 of 157 and 24 of 152 as shipped, the writes first of all; 76 and 79 without the warm-up;
+- Robot A's first order ever, on an account with no order yet, after a restart, runs more than 28 such statements: 24 as shipped, 45 with the warm-up as first reviewed.
 
 **Found in review, before the release (2026-12-17):**
 - Qodo (PR #14, P1): the warm-up asked about the account's last proposal. One that was refused has no approval packet, and the warm-up ended there. It asks about the last entry that became an order now.
 - Qodo (medium): a read that raised was skipped without a word, and the log still said the robots were warm. It is named in a warning now (`robots_warm_up_incomplete`).
 - Our own measuring: the warm-up held a connection while it asked the last reads on another, so it opened four, and the pool closed two of them: of the two left, one knew 100 statements and the other 7. Now it opens two, and each knows over 100. It also asked the fast path's read with a bridge version too old for it, so that read was never made.
+- Qodo's second review (2026-12-18, P1): on an account with no order yet, the warm-up asked nothing about an order, so a new robot's first order still prepared 45 statements. It now asks the same reads about an id that is no row's: none found, and that is expected there only; the risk checks with a request of the account, its gold and BUY, the only parts of a request they read by.
+- Qodo's second review (low): any write refused in the READ ONLY transaction was counted as an expected row lock. Only the four row locks may be refused now; any other refusal is named in the warning.
 
 **What it does not do**
 

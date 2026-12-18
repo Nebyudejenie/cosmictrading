@@ -11,12 +11,16 @@ It only reads. Every transaction opened here is READ ONLY (``Database.read_only`
 refuses any write and any row lock: no proposal, approval or order can come of it. It decides
 nothing and keeps only the robots' measured edges, as a decision does. What fails costs nothing but
 speed: a read that raises is named in the log's warning and the next one is asked, one robot's
-trouble never leaves the other cold, and after ``AT_MOST`` the robots start as before."""
+trouble never leaves the other cold, and after ``AT_MOST`` the robots start as before.
+
+A robot whose account has no order yet (a new one) is warmed up all the same: what its order
+would read about itself is asked about an id that is no row's (Qodo's review of cfed93e)."""
 
 from __future__ import annotations
 
 import asyncio
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -26,6 +30,7 @@ from sqlalchemy import and_, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from cosmic.core.errors import ConflictError, NotFoundError
 from cosmic.core.logs import get_logger
 from cosmic.core.money import ZERO
 from cosmic.db.engine import LANE_CONNECTIONS
@@ -50,6 +55,7 @@ log = get_logger(__name__)
 AT_MOST = timedelta(seconds=10)
 ROUNDS = 2  # the second finds every statement prepared, and its time shows it (the log)
 REFUSED = "25006"  # PostgreSQL's code for a write or a row lock in a READ ONLY transaction
+NO_ORDER = "ct-NO-ORDER-YET-E"  # a client order ID no order has: before a robot's first order
 
 
 @dataclass
@@ -59,18 +65,25 @@ class Warmed:
     rounds_ms: list[int] = field(default_factory=list)
     asked: int = 0
     refused: int = 0  # the row locks: PostgreSQL refuses them here, once they are prepared
+    absent: int = 0  # no row, asked about an id that is no row's: no order yet
     failed: dict[str, str] = field(default_factory=dict)  # a read that raised, and what it raised
     ended: str | None = None  # why it ended early, or None
 
-    def raised(self, what: str, exc: Exception) -> None:
-        """A read that raised: a row lock refused is expected; a lost connection ends the
-        warm-up; anything else is kept by name, and the next read goes on."""
+    def raised(
+        self, what: str, exc: Exception, *, lock: bool = False, absent: bool = False
+    ) -> None:
+        """A read that raised: a lost connection ends the warm-up; a refusal is expected only of
+        a row lock (``lock``), and no row only where none can be (``absent``); anything else,
+        a write refused too, is kept by name, and the next read goes on."""
         if isinstance(exc, DBAPIError):
             if exc.connection_invalidated:
                 raise exc
-            if getattr(exc.orig, "sqlstate", None) == REFUSED:
+            if lock and getattr(exc.orig, "sqlstate", None) == REFUSED:
                 self.refused += 1
                 return
+        if absent and isinstance(exc, NotFoundError | ConflictError):
+            self.absent += 1
+            return
         self.failed.setdefault(what, f"{type(exc).__name__}: {exc}"[:200])
 
     async def ask(
@@ -78,6 +91,9 @@ class Warmed:
         what: str,
         read: Callable[[], Awaitable[object]],
         conn: AsyncConnection | None = None,
+        *,
+        lock: bool = False,
+        absent: bool = False,
     ) -> None:
         """One read: on ``conn`` in its own savepoint, so the next goes on after one that raised;
         without it, the read opens its own transaction."""
@@ -89,7 +105,7 @@ class Warmed:
                 async with conn.begin_nested():
                     await read()
         except Exception as exc:
-            self.raised(what, exc)
+            self.raised(what, exc, lock=lock, absent=absent)
 
 
 async def warm_up(ctx: WorkerContext) -> Warmed:
@@ -110,6 +126,7 @@ async def warm_up(ctx: WorkerContext) -> Warmed:
         "total_ms": round((time.monotonic() - started) * 1000),
         "asked": w.asked,
         "refused": w.refused,
+        "absent": w.absent,
     }
     if w.ended is None and not w.failed:
         log.info("robots_warmed_up", **said)
@@ -133,7 +150,7 @@ async def _robots(ctx: WorkerContext, w: Warmed) -> None:
     for m in running:
         if m.strategy_key not in mandates.ROBOT_RULES:
             continue
-        sent: tuple[Account, orders_.OrderRow] | None = None
+        sent: tuple[Account, uuid.UUID, str] | None = None
         async with ctx.db.connect() as conn:
             try:
                 sent = await _order_reads(ctx, w, conn, m)
@@ -145,11 +162,12 @@ async def _robots(ctx: WorkerContext, w: Warmed) -> None:
 
 async def _order_reads(
     ctx: WorkerContext, w: Warmed, conn: AsyncConnection, m: mandates.Mandate
-) -> tuple[Account, orders_.OrderRow] | None:
+) -> tuple[Account, uuid.UUID, str] | None:
     """What the decision, the risk checks, the approval and the order's own checks of this robot
-    read, asked about its account's last entry that became an order, which is given back (None:
-    none yet, so only what needs no trade was asked). Not its last proposal: one that was refused
-    has no approval packet and no order (Qodo's review of PR #14)."""
+    read, asked about its account's last entry that became an order. Not its last proposal: one
+    that was refused has no approval packet and no order (Qodo's review of PR #14). With no order
+    yet, about an id that is no row's: the same statements (Qodo's review of cfed93e). Gives back
+    what the reads before the hand-off need: the account, its gold and the order's client ID."""
     now = ctx.clock.now()
     account = await get_account(conn, account_id=m.account_id)
     home = home_of(account)
@@ -157,8 +175,14 @@ async def _order_reads(
     version, policy = await active_policy(conn)
     authority = await get_state(conn)
 
-    async def ask(what: str, read: Callable[[], Awaitable[object]]) -> None:
-        await w.ask(f"{m.strategy_key}: {what}", read, conn)
+    async def ask(
+        what: str,
+        read: Callable[[], Awaitable[object]],
+        *,
+        lock: bool = False,
+        absent: bool = False,
+    ) -> None:
+        await w.ask(f"{m.strategy_key}: {what}", read, conn, lock=lock, absent=absent)
 
     await ask("run", lambda: mandates.get_mandate(conn, m.id))
     await ask("account", lambda: get_account(conn, alias=account.alias))
@@ -192,7 +216,11 @@ async def _order_reads(
     await ask("connection", lambda: connections.entry_problem(conn, home.own, now))
     last = (
         await conn.execute(
-            select(trade_intents, orders.c.id.label("order_id"))
+            select(
+                trade_intents,
+                orders.c.id.label("order_id"),
+                orders.c.client_order_id.label("entry_client_id"),
+            )
             .join(
                 orders, and_(orders.c.intent_id == trade_intents.c.id, orders.c.purpose == "ENTRY")
             )
@@ -201,21 +229,37 @@ async def _order_reads(
             .limit(1)
         )
     ).first()
-    if last is None:
-        return None
-    request = OrderRequest(
-        account_alias=account.alias,
-        instrument_key=inst.canonical_key,
-        side=last.side,
-        effect=Effect(last.effect),
-        quantity=last.quantity,
-        order_type=last.order_type,
-        limit_price=last.limit_price,
-        time_in_force=last.time_in_force,
-        price_band_low=last.price_band_low,
-        price_band_high=last.price_band_high,
-        max_slippage_bps=last.max_slippage_bps,
-    )
+    if last is None:  # a robot's first order: the risk checks read by account, gold and side only
+        request = OrderRequest(
+            account_alias=account.alias,
+            instrument_key=inst.canonical_key,
+            side="BUY",
+            effect=Effect.OPEN,
+            quantity=ZERO,
+            order_type="LIMIT",
+            limit_price=ZERO,
+            time_in_force="IOC",
+            price_band_low=ZERO,
+            price_band_high=ZERO,
+            max_slippage_bps=ZERO,
+        )
+        intent_id, order_id, client_order_id = m.id, m.id, NO_ORDER  # no trade's, no order's
+    else:
+        request = OrderRequest(
+            account_alias=account.alias,
+            instrument_key=inst.canonical_key,
+            side=last.side,
+            effect=Effect(last.effect),
+            quantity=last.quantity,
+            order_type=last.order_type,
+            limit_price=last.limit_price,
+            time_in_force=last.time_in_force,
+            price_band_low=last.price_band_low,
+            price_band_high=last.price_band_high,
+            max_slippage_bps=last.max_slippage_bps,
+        )
+        intent_id, order_id, client_order_id = last.id, last.order_id, last.entry_client_id
+    no_order = last is None
     await ask(
         "risk checks",
         lambda: build_context(
@@ -230,30 +274,38 @@ async def _order_reads(
             now=now,
         ),
     )
-    await ask("packet", lambda: latest_packet(conn, last.id))
-    await ask("intent", lambda: get_intent(conn, last.id))
-    await ask("intent, locked", lambda: get_intent(conn, last.id, lock=True))
-    await ask("authority, locked", lambda: get_state(conn, lock="share"))
+    await ask("packet", lambda: latest_packet(conn, intent_id), absent=no_order)
+    await ask("intent", lambda: get_intent(conn, intent_id), absent=no_order)
+    await ask("order", lambda: orders_.get_order(conn, order_id), absent=no_order)
+    # the row locks: prepared, then refused by the READ ONLY transaction, as expected of them only
+    await ask("intent, locked", lambda: get_intent(conn, intent_id, lock=True), lock=True)
+    await ask("authority, locked", lambda: get_state(conn, lock="share"), lock=True)
     await ask(
         "approval, locked",
         lambda: conn.execute(
             select(approvals)
-            .where(approvals.c.intent_id == last.id, approvals.c.decision == "APPROVED")
+            .where(approvals.c.intent_id == intent_id, approvals.c.decision == "APPROVED")
             .order_by(approvals.c.decided_at.desc())
             .limit(1)
             .with_for_update()
         ),
+        lock=True,
     )
-    await ask("order, locked", lambda: orders_.get_order(conn, last.order_id, lock=True))
+    await ask("order, locked", lambda: orders_.get_order(conn, order_id, lock=True), lock=True)
     trading = ctx.services.get("trading")
     if trading is None:
         return None
     await ask("approver", lambda: trading.execution._operator_can_approve(conn, m.granted_by))
-    return account, await orders_.get_order(conn, last.order_id)
+    return account, inst.id, client_order_id
 
 
 async def _sending_reads(
-    ctx: WorkerContext, w: Warmed, m: mandates.Mandate, account: Account, o: orders_.OrderRow
+    ctx: WorkerContext,
+    w: Warmed,
+    m: mandates.Mandate,
+    account: Account,
+    instrument_id: uuid.UUID,
+    client_order_id: str,
 ) -> None:
     """What is read just before an order is handed over, after its transaction: each in a
     transaction of its own, as there, so with no other connection held."""
@@ -263,9 +315,13 @@ async def _sending_reads(
     async def ask(what: str, read: Callable[[], Awaitable[object]]) -> None:
         await w.ask(f"{m.strategy_key}: {what}", read)
 
-    await ask("instrument", lambda: trading.execution._key(o))
+    async def gold() -> object:  # the order's own instrument, as ``execution._key`` reads it
+        async with ctx.db.connect() as conn:
+            return await md.instrument_by_id(conn, instrument_id)
+
+    await ask("instrument", gold)
     if isinstance(adapter, HfmBridgeAdapter):
-        entry = purpose_of(o.client_order_id)[1]
-        await ask("entry", lambda: adapter._entry_of(o.client_order_id, entry))
+        entry = purpose_of(client_order_id)[1]
+        await ask("entry", lambda: adapter._entry_of(client_order_id, entry))
         await ask("report", adapter._row)
         await ask("MT5 account", adapter._expected_account)

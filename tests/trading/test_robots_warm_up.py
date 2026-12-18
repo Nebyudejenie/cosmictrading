@@ -46,8 +46,9 @@ pytestmark = [
 ]
 
 # Of Robot A's statements up to its hand-off, the ones their connection has not prepared yet, at
-# most, in its first order after a restart and the warm-up (24 as shipped, its writes first of
-# all; 79 without the warm-up).
+# most, in its first order after a restart and the warm-up, whether it has had orders or none yet
+# (24 as shipped in both, its writes first of all; 79 without the warm-up, and 45 for its first
+# order ever with the warm-up of cfed93e, which asked nothing about an order before there was one).
 UNPREPARED = 28
 QUARTER = timedelta(minutes=15)
 
@@ -110,12 +111,18 @@ async def test_robot_a_s_first_order_after_a_restart_finds_its_reads_prepared(
         for engine in (db.engine, lane.lane):
             event.listen(engine.sync_engine, "before_cursor_execute", statement)
         try:
-            # No trade yet: what needs none is asked, and nothing is missed.
+            # No order yet, as on a new robot's account: the worker restarts and warms up, and the
+            # robot's first order ever finds its reads prepared too (Qodo's review of cfed93e).
+            await the_worker_kept_up()
+            await lane.restarted()
+            written = await lane.written()
             none_yet = await warm.warm_up(h.ctx)
             assert none_yet.ended is None and not none_yet.failed, none_yet
-            # Its first trade, closed by Exness at its target.
-            await the_worker_kept_up()
-            await a_signal("PROPOSED")
+            assert none_yet.absent and none_yet.refused, none_yet
+            assert await lane.written() == written, "the warm-up wrote something"
+            assert (lane.opened, lane.closed) == (LANE_CONNECTIONS, 0)
+            ever = await a_signal("PROPOSED")
+            # That first trade, closed by Exness at its target.
             for _ in range(4):
                 await h.env.svc.execution.run_cycle()
             (pos,) = t2.positions.values()
@@ -146,7 +153,12 @@ async def test_robot_a_s_first_order_after_a_restart_finds_its_reads_prepared(
             written = await lane.written()
             warmed = await warm.warm_up(h.ctx)
             assert warmed.ended is None and not warmed.failed, warmed
-            assert warmed.asked > none_yet.asked and warmed.refused, warmed
+            # the same reads as with no order, about its last one now
+            assert (warmed.asked, warmed.refused, warmed.absent) == (
+                none_yet.asked,
+                none_yet.refused,
+                0,
+            ), (warmed, none_yet)
             assert await lane.written() == written, "the warm-up wrote something"
             assert (lane.opened, lane.closed) == (LANE_CONNECTIONS, 0)
             ready = await lane.prepared()
@@ -155,10 +167,12 @@ async def test_robot_a_s_first_order_after_a_restart_finds_its_reads_prepared(
         finally:
             for engine in (db.engine, lane.lane):
                 event.remove(engine.sync_engine, "before_cursor_execute", statement)
+    print(f"Robot A's first order ever, after a restart: {ever}")
     print(f"Robot A's first order after a restart: {first}; prepared before it: {ready}")
-    assert first.handed and first.statements > 100, first
-    assert not first.off_lane, "a part of Robot A's step was not on its own connections"
-    assert first.unprepared <= UNPREPARED, first
+    for step in (ever, first):
+        assert step.handed and step.statements > 100, step
+        assert not step.off_lane, "a part of Robot A's step was not on its own connections"
+        assert step.unprepared <= UNPREPARED, step
 
 
 async def test_what_fails_in_the_warm_up_is_named_and_stops_nothing_else(
@@ -191,6 +205,19 @@ async def test_what_fails_in_the_warm_up_is_named_and_stops_nothing_else(
         (said,) = logs
         assert (said["event"], said["log_level"]) == ("robots_warm_up_incomplete", "warning")
         assert said["failed"] == part.failed
+
+        async def writes(conn: Any, *_: Any) -> None:
+            await conn.execute(text("UPDATE trading_mandates SET status = status"))
+
+        # A read that has come to write: PostgreSQL refuses it, and it is named, not counted as
+        # an expected refusal, which only a row lock is (Qodo's review of cfed93e).
+        with monkeypatch.context() as patch, structlog.testing.capture_logs() as logs:
+            patch.setattr(hfm_demo, "_in_flight", writes)
+            wrote = await warm.warm_up(h.ctx)
+        assert set(wrote.failed) == {"gold_trend_buy: in flight", "gold_m1: in flight"}
+        assert all("read-only transaction" in why for why in wrote.failed.values()), wrote
+        assert (wrote.asked, wrote.refused, wrote.ended) == (whole.asked, whole.refused, None)
+        assert [x["event"] for x in logs] == ["robots_warm_up_incomplete"]
 
         def no_home(account: Any) -> Any:
             if account.alias == robot_setup.ROBOT_A.alias:
