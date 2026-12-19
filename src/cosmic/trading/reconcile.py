@@ -8,7 +8,7 @@ from __future__ import annotations
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -25,7 +25,7 @@ from cosmic.db.schema import incidents
 from cosmic.db.schema_execution import fills, reconciliation_items, reconciliation_runs
 from cosmic.db.schema_execution import orders as orders_t
 from cosmic.db.schema_market import instruments
-from cosmic.db.schema_trading import positions
+from cosmic.db.schema_trading import ledger_txns, positions
 from cosmic.market import data as md
 from cosmic.notify.alerts import Alert, notify_alert
 from cosmic.ops.incidents import Category, raise_incident, resolve_by_key
@@ -175,6 +175,12 @@ class Reconciler:
                 if isinstance(broker, mt5_bridge.HfmBridgeAdapter)
                 else []
             )
+            # What the broker booked for each of the system's closing deals (S141i).
+            roundings = (
+                await broker.deal_roundings(account_id)
+                if isinstance(broker, mt5_bridge.HfmBridgeAdapter)
+                else []
+            )
         except (BrokerUnavailableError, BrokerAmbiguousError) as exc:
             items.append(
                 Item(
@@ -289,6 +295,7 @@ class Reconciler:
                     )
                 )
         if isinstance(broker, mt5_bridge.HfmBridgeAdapter):
+            await self._book_deal_roundings(account, roundings)
             await self._book_cent_rounding(account, venue_balances)
         async with self.db.connect() as conn:
             tracked = (
@@ -301,13 +308,71 @@ class Reconciler:
             )
         return await self._finish(run_id, account_id, items, trigger)
 
+    async def _book_deal_roundings(
+        self, account: Any, found: list[mt5_bridge.DealRounding]
+    ) -> None:
+        """S141i (the owner's decision of 2026-12-18): Exness books each closed trade's profit in
+        whole cents, the books hold it exactly. On 2026-12-18 two of Robot B's trades closed and
+        a third opened within one 5-minute check: the two roundings added up to a cent, the check
+        failed and Robot B was stopped (R03) until the owner accepted Exness's balance.
+
+        So each closing deal's rounding is booked here, once, as Exness reports it (the profit it
+        booked against the exact result of its own prices), open trades or not. Only for a deal
+        the books hold as a fill recorded after they last equalled the broker's balance (a check
+        that passed, a rounding booked the S121 way, the owner's acceptance; a fill from before
+        that has its rounding in the books already), and only a difference under a cent from a
+        profit in whole cents. Anything else stays for the check to show."""
+        small = bookable(found)
+        if not small:
+            return
+        quote = account.base_currency
+        now = self.clock.now()
+        async with self.db.transaction() as conn:
+            since = await books_equal_since(conn, account)
+            held = set(
+                (
+                    await conn.execute(
+                        select(fills.c.broker_fill_id)
+                        .join(orders_t, orders_t.c.id == fills.c.order_id)
+                        .where(
+                            orders_t.c.account_id == account.id,
+                            fills.c.broker_fill_id.in_([r.ticket for r in small]),
+                            fills.c.recorded_at > since,
+                        )
+                    )
+                ).scalars()
+            )
+            for r in small:
+                if r.ticket not in held:
+                    continue
+                await ledger.post(
+                    conn,
+                    account_id=account.id,
+                    kind="ADJUSTMENT_RECONCILE",
+                    ref_type=ledger.DEAL_ROUNDING,
+                    ref_id=f"{account.id}:deal:{r.ticket}",
+                    description=(
+                        f"The broker booked {r.booked} {quote} for its deal {r.ticket}, whose "
+                        f"prices make {r.exact}: whole cents; {r.rounding:+} {quote} of rounding "
+                        "booked"
+                    ),
+                    entries=[
+                        ledger.Entry("CASH", quote, r.rounding),
+                        ledger.Entry("CAPITAL", quote, -r.rounding),
+                    ],
+                    now=now,
+                    is_simulated=account.kind in SIMULATED_ACCOUNT_KINDS,
+                )
+
     async def _book_cent_rounding(self, account: Any, venue_balances: list[Any]) -> None:
         """S121 (the owner's Exness demo, 2026-11-26): a broker that prices gold to 3 decimals
         books each closed trade's profit in whole cents (17.79 for a move worth 17.789); our
         books hold it exactly, so they were 0.001 away and the check failed. With nothing open,
         here or at the venue, a difference under one cent from a venue balance in whole cents is
         that rounding: booked here, labelled, so the books equal the venue's to the cent.
-        Anything of a cent or more, or with anything open, stays a mismatch."""
+        Anything of a cent or more, or with anything open, stays a mismatch. Since S141i each
+        closing deal's rounding is booked first, deal by deal (``_book_deal_roundings``): this
+        sum is then only what that could not tell, as before."""
         quote = account.base_currency
         venue = {b.asset: b.total for b in venue_balances}
         v_cash = venue.get(quote)
@@ -335,7 +400,7 @@ class Reconciler:
                 conn,
                 account_id=account.id,
                 kind="ADJUSTMENT_RECONCILE",
-                ref_type="venue_cent_rounding",
+                ref_type=ledger.CENT_ROUNDING,
                 ref_id=f"{account.id}:{now.isoformat()}",
                 description=(
                     f"The broker books each closed trade's profit in whole cents: its balance "
@@ -690,6 +755,36 @@ async def _exposure(conn: AsyncConnection, account_id: uuid.UUID) -> tuple[int, 
     )
     active = len(await list_orders(conn, account_id=account_id, statuses=ACTIVE_STATES))
     return held, active
+
+
+def bookable(found: list[mt5_bridge.DealRounding]) -> list[mt5_bridge.DealRounding]:
+    """The deals whose difference is a broker's rounding to the cent (S141i): a profit booked in
+    whole cents, less than a cent from the exact result of its prices. Nothing else is booked as
+    a rounding; a cent or more is a real difference, for the check to show."""
+    return [
+        r for r in found if r.booked == r.booked.quantize(CENT) and ZERO < abs(r.rounding) < CENT
+    ]
+
+
+async def books_equal_since(conn: AsyncConnection, account: Any) -> datetime:
+    """When the books last equalled the broker's balance (S141i): the start of the account's
+    latest check that passed, the S121 rounding or the owner's acceptance last booked, or its
+    opening. A fill recorded before then has its rounding in the books already."""
+    passed = await conn.scalar(
+        select(func.max(reconciliation_runs.c.started_at)).where(
+            reconciliation_runs.c.account_id == account.id,
+            reconciliation_runs.c.status == "PASSED",
+        )
+    )
+    squared = await conn.scalar(
+        select(func.max(ledger_txns.c.created_at)).where(
+            ledger_txns.c.account_id == account.id,
+            ledger_txns.c.kind == "ADJUSTMENT_RECONCILE",
+            ledger_txns.c.ref_type.in_((ledger.CENT_ROUNDING, ledger.BALANCE_ACCEPTED)),
+        )
+    )
+    moments: list[datetime] = [t for t in (account.created_at, passed, squared) if t is not None]
+    return max(moments)
 
 
 async def latest_run(conn: AsyncConnection, account_id: uuid.UUID) -> Any:

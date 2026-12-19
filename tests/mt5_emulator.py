@@ -152,6 +152,9 @@ class MT5Emulator:
     # S121: a broker that books each closed trade's profit in whole cents (Exness: 3-decimal
     # gold prices, 17.79 credited for a move worth 17.789)
     cent_profits: bool = False
+    # How it rounds to the cent (S141i: Exness's own of 2026-12-17 and 18 were up to 0.006 below
+    # and 0.008 above the exact result, -1.698 credited as -1.69).
+    cent_rounding: str = ROUND_HALF_UP
     positions: dict[int, Position] = field(default_factory=dict)
     orders: dict[int, dict[str, Any]] = field(default_factory=dict)  # pending
     history: list[dict[str, Any]] = field(default_factory=list)
@@ -613,7 +616,7 @@ class MT5Emulator:
         move = price - pos.price_open if pos.long else pos.price_open - price
         profit = move * volume * contract
         if self.cent_profits:
-            profit = profit.quantize(D("0.01"), rounding=ROUND_HALF_UP)
+            profit = profit.quantize(D("0.01"), rounding=self.cent_rounding)
         commission = COMMISSION_PER_LOT * volume
         swap = pos.swap * volume / pos.volume
         self.balance += profit + commission + swap

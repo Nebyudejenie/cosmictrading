@@ -24,6 +24,11 @@ BOOKS = frozenset({"CASH", "POSITION", "CLEARING", "FEES", "CAPITAL", "UNMANAGED
 # A venue balance changed outside the system, accepted by the owner (S99): when it moves the
 # money the system manages (CASH), R08's high-water mark counts from then (S100).
 BALANCE_ACCEPTED = "venue_balance_accepted"
+# The broker books each closed trade's profit in whole cents, the books hold it exactly: the
+# difference, booked by the reconciliation, deal by deal as the broker reports it (S141i), or
+# before that as one sum once nothing was open (S121).
+DEAL_ROUNDING = "venue_deal_rounding"
+CENT_ROUNDING = "venue_cent_rounding"
 
 
 @dataclass(frozen=True)

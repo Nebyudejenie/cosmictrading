@@ -52,7 +52,7 @@ Proved by putting each fault back: the old one-by-one reads (1,369 statements an
 
 ## Addendum, S141g (2026-12-17): the robots' own database connections, and a warm-up
 
-The owner's decisions of 2026-12-16 ("warm up before the robots decide") and 2026-12-17 (its own small release, right after the news guard).
+The owner's decisions of 2026-12-16 ("warm up before the robots decide") and 2026-12-17 (its own small release, right after the news guard). Live since 2026-12-18, 09:37 UTC, on the owner's typed "deploy S141g" (7c10e25); the worker's first warm-up: 228 reads asked in 5.5 s, the 32 row locks refused as expected, nothing failed.
 
 - **Why orders were still late after S141f:** from 2026-12-16 14:36 to 2026-12-17 13:26 UTC, 17 of Robot B's 52 entries were refused "too late", and 3 of Robot A's 4 signals of 12-17. The step's statements no longer grew, but most of them were new to the connection they ran on:
   - the worker's 5 connections are shared by all its jobs, and each keeps only its last 100 statements prepared, so the other jobs pushed the step's out;

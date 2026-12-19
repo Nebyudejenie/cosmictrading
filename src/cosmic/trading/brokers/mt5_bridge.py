@@ -294,6 +294,7 @@ POSITION_SELL = 1  # MT5 position type of a short
 DEAL_REASON_SL = 4
 DEAL_REASON_TP = 5  # HFM closed the position at its take-profit (bridge version 7 sends it)
 DEAL_TRADES = (0, 1)  # BUY and SELL deals; the others are deposits, credits and the like
+DEAL_TYPE_BUY = 0  # a deal that buys: the opening deal of a long position
 # MT5's magic number of a trade made by hand (desktop, phone or web): the owner's own, never the
 # system's, whose orders always carry one (S59, the owner's choice of 2026-11-04).
 HAND = 0
@@ -483,6 +484,21 @@ def by_hand(snap: Mapping[str, Any]) -> tuple[set[Any], set[Any]]:
 
 
 @dataclass(frozen=True)
+class DealRounding:
+    """One of the system's closing deals (S141i): the profit the broker booked for it, and the
+    exact result of the broker's own prices for it. Exness books each closed trade's profit in
+    whole cents (17.79 for a move worth 17.789); the books hold the exact result."""
+
+    ticket: str  # the broker's closing deal: the fill's ``broker_fill_id``
+    booked: Decimal  # the deal's profit, as the broker booked it
+    exact: Decimal  # (its price - its position's opening price) x the ounces, a short's negated
+
+    @property
+    def rounding(self) -> Decimal:
+        return self.booked - self.exact
+
+
+@dataclass(frozen=True)
 class HandClose:
     """The owner closed (part of) the system's own position by hand in MT5 (S71): HFM's deal."""
 
@@ -548,6 +564,19 @@ def purpose_of(client_order_id: str) -> tuple[str, str]:
 
 def _d(value: Any) -> Decimal:
     return Decimal(str(value)) if value is not None else ZERO
+
+
+CENT = Decimal("0.01")
+FLOAT_NOISE = Decimal("1e-9")
+
+
+def _money(value: Any) -> Decimal:
+    """An amount the broker booked in whole cents, as MT5 reports it: a double, so -1.93 can
+    come as -1.9300000000000002 (Robot B's deals of 2026-12-17, S141i). Within a billionth of a
+    whole cent it is that cent; anything else is kept as it came."""
+    raw = _d(value)
+    cents = raw.quantize(CENT)
+    return cents if abs(raw - cents) < FLOAT_NOISE else raw
 
 
 def entry_protection(
@@ -1235,6 +1264,39 @@ class HfmBridgeAdapter:
                     "TAKE_PROFIT" if at_tp else "HAND",
                 )
             )
+        return out
+
+    async def deal_roundings(self, account_ref: uuid.UUID) -> list[DealRounding]:
+        """Each closing deal of the system's own positions in the report, with the profit the
+        broker booked for it and the exact result of its prices (S141i, the owner's decision of
+        2026-12-18: Robot B was stopped that day by two such roundings adding up to a cent). A
+        trade the owner made by hand is left out (its result is theirs, booked as the broker
+        booked it), and so is a deal whose position was not opened by one deal of the same gold
+        in the report: its exact result cannot be told from the broker's own prices."""
+        snap, _ = await self._state()
+        deals = snap.get("deals") or []
+        own, _ = by_hand(snap)
+        opened: dict[Any, list[Mapping[str, Any]]] = {}
+        for d in deals:
+            if d["entry"] == DEAL_ENTRY_IN and d.get("type") in DEAL_TRADES:
+                opened.setdefault(d["position_id"], []).append(d)
+        out: list[DealRounding] = []
+        for d in deals:
+            if (
+                d["entry"] != DEAL_ENTRY_OUT
+                or d.get("type") not in DEAL_TRADES
+                or d["ticket"] in own
+                or d["symbol"] not in self._instrument
+            ):
+                continue
+            ins = opened.get(d["position_id"]) or []
+            if len(ins) != 1 or ins[0]["symbol"] != d["symbol"] or ins[0]["type"] == d["type"]:
+                continue
+            move = (_d(d["price"]) - _d(ins[0]["price"])) * (
+                _d(d["volume"]) * self._contract(snap, d["symbol"])
+            )
+            exact = move if ins[0]["type"] == DEAL_TYPE_BUY else -move
+            out.append(DealRounding(str(d["ticket"]), _money(d.get("profit")), exact))
         return out
 
     async def own_deals(self, account_ref: uuid.UUID, since: datetime) -> list[OwnDeal]:

@@ -259,7 +259,8 @@ async def test_the_owners_exness_demo_trades_from_the_portal_and_the_real_bridge
         assert pos.price_open == D("4101.000")  # at the market, after the move
         # 5. Exness closes it at its take-profit, at a 3-decimal price, and credits the profit
         # in whole cents (S121: 2026-11-26, 17.789 credited as 17.79, the check failed on
-        # 0.001). The check books that rounding, labelled, and the books equal Exness's.
+        # 0.001). The check books that rounding, labelled, and the books equal Exness's: since
+        # S141i deal by deal, as Exness booked it (test_deal_rounding.py).
         emu.cent_profits = True
         emu._close(pos, pos.volume, pos.price_open - D("9.703"), pos.magic, "tp", DEAL_REASON_TP)
         await _reported(h, emu)
@@ -271,7 +272,7 @@ async def test_the_owners_exness_demo_trades_from_the_portal_and_the_real_bridge
                 await conn.execute(
                     select(ledger_entries.c.amount, ledger_entries.c.book)
                     .join(ledger_txns, ledger_txns.c.id == ledger_entries.c.txn_id)
-                    .where(ledger_txns.c.ref_type == "venue_cent_rounding")
+                    .where(ledger_txns.c.ref_type == ledger.DEAL_ROUNDING)
                 )
             )
             cash = await ledger.book_balance(conn, account_id, "CASH", "USD")
