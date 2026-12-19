@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import desc, func, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import Actor, record
@@ -337,7 +337,7 @@ class Reconciler:
                         .where(
                             orders_t.c.account_id == account.id,
                             fills.c.broker_fill_id.in_([r.ticket for r in small]),
-                            fills.c.recorded_at > since,
+                            tuple_(fills.c.recorded_at, fills.c.id) > since,
                         )
                     )
                 ).scalars()
@@ -766,24 +766,41 @@ def bookable(found: list[mt5_bridge.DealRounding]) -> list[mt5_bridge.DealRoundi
     ]
 
 
-async def books_equal_since(conn: AsyncConnection, account: Any) -> datetime:
+async def books_equal_since(conn: AsyncConnection, account: Any) -> tuple[datetime, uuid.UUID]:
     """When the books last equalled the broker's balance (S141i): the start of the account's
     latest check that passed, the S121 rounding or the owner's acceptance last booked, or its
-    opening. A fill recorded before then has its rounding in the books already."""
-    passed = await conn.scalar(
-        select(func.max(reconciliation_runs.c.started_at)).where(
-            reconciliation_runs.c.account_id == account.id,
-            reconciliation_runs.c.status == "PASSED",
+    opening. A fill recorded before then has its rounding in the books already.
+
+    A moment is its time and its ID: a trade may close in the very instant a check began, after
+    it (Qodo's review of PR #15), and only the IDs, which only increase, tell the two apart (as
+    in ``venue_balance.gap``)."""
+    passed = (
+        await conn.execute(
+            select(reconciliation_runs.c.started_at, reconciliation_runs.c.id)
+            .where(
+                reconciliation_runs.c.account_id == account.id,
+                reconciliation_runs.c.status == "PASSED",
+            )
+            .order_by(desc(reconciliation_runs.c.started_at), desc(reconciliation_runs.c.id))
+            .limit(1)
         )
-    )
-    squared = await conn.scalar(
-        select(func.max(ledger_txns.c.created_at)).where(
-            ledger_txns.c.account_id == account.id,
-            ledger_txns.c.kind == "ADJUSTMENT_RECONCILE",
-            ledger_txns.c.ref_type.in_((ledger.CENT_ROUNDING, ledger.BALANCE_ACCEPTED)),
+    ).first()
+    squared = (
+        await conn.execute(
+            select(ledger_txns.c.created_at, ledger_txns.c.id)
+            .where(
+                ledger_txns.c.account_id == account.id,
+                ledger_txns.c.kind == "ADJUSTMENT_RECONCILE",
+                ledger_txns.c.ref_type.in_((ledger.CENT_ROUNDING, ledger.BALANCE_ACCEPTED)),
+            )
+            .order_by(desc(ledger_txns.c.created_at), desc(ledger_txns.c.id))
+            .limit(1)
         )
-    )
-    moments: list[datetime] = [t for t in (account.created_at, passed, squared) if t is not None]
+    ).first()
+    moments: list[tuple[datetime, uuid.UUID]] = [(account.created_at, account.id)]
+    for row in (passed, squared):
+        if row is not None:
+            moments.append((row[0], row[1]))
     return max(moments)
 
 

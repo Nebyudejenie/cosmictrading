@@ -63,15 +63,28 @@ async def _buy(h: Hfm) -> None:
         await h.env.svc.execution.run_cycle()
 
 
+async def _fallen_to(h: Hfm, bid: str) -> list[str]:
+    """Gold falls to ``bid``, below every stop at 4,099.00: Exness's stop-losses sell what is
+    open. The closing deals, in order."""
+    open_before = len(h.emu.positions)
+    h.emu.move("XAUUSD", bid, str(D(bid) + D("0.3")))
+    for _ in range(3):
+        await h.env.svc.execution.run_cycle()
+    assert not h.emu.positions
+    return [str(d["ticket"]) for d in h.emu.deals[-open_before:]]
+
+
 async def _stopped_out(h: Hfm, ask: str, bid: str) -> str:
     """The system buys 1 oz at ``ask``; Exness's stop-loss sells it at ``bid``. Its closing deal."""
     await _at(h, ask)
     await _buy(h)
-    h.emu.move("XAUUSD", bid, str(D(bid) + D("0.3")))  # below the stop at 4,099.00
-    for _ in range(3):
-        await h.env.svc.execution.run_cycle()
-    assert not h.emu.positions
-    return str(h.emu.deals[-1]["ticket"])
+    (deal,) = await _fallen_to(h, bid)
+    return deal
+
+
+async def _unread(*_a: Any, **_k: Any) -> list[Any]:
+    """The check as it was before S141i: no deal's rounding is read."""
+    return []
 
 
 async def _roundings(h: Hfm) -> list[tuple[str, str, D]]:
@@ -104,11 +117,8 @@ async def test_each_deals_rounding_is_booked_as_exness_booked_it_with_trades_ope
 
         # 1. Before S141i: a trade closed, nothing open, its rounding booked as one sum. Its
         # fill is then in books that equal Exness's: never booked again.
-        async def unread(*_a: Any, **_k: Any) -> list[Any]:
-            return []
-
         with monkeypatch.context() as m:
-            m.setattr(HfmBridgeAdapter, "deal_roundings", unread)
+            m.setattr(HfmBridgeAdapter, "deal_roundings", _unread)
             await _stopped_out(h, "4100.989", "4098.991")  # -1.998, booked -1.99
             assert await h.reconcile() == ()
         ((kind, _, amount),) = await _roundings(h)
@@ -147,3 +157,47 @@ async def test_each_deals_rounding_is_booked_as_exness_booked_it_with_trades_ope
         assert await h.book("CASH", "USD") + await h.book("UNMANAGED", "USD") == emu.balance - (
             D("4100.900")  # the open trade's ounce, bought at the ask
         )
+
+
+async def test_what_happens_in_one_instant_is_told_apart(
+    settings: Settings, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Qodo's review of PR #15: a trade that closes in the very instant a check that passed
+    began, but after it. The times are equal; which came first is told by the IDs, which only
+    increase. The test's clock stands still between the moves of ``_at``."""
+    emu = MT5Emulator()
+    emu.cent_profits, emu.cent_rounding = True, ROUND_CEILING
+    h = await build(settings, db, emu)
+    async with bridge_running(db, h.env.clock, emu, tmp_path):
+        await open_account(h)
+        # Two trades open, a check passes, and in that instant gold falls through both stops:
+        # their roundings make 1.2 cents, more than the S121 sum would ever book.
+        for ask in ("4100.985", "4100.989"):
+            await _at(h, ask)
+            await _buy(h)
+        assert len(emu.positions) == 2
+        assert await h.reconcile() == ()
+        assert await _roundings(h) == []
+        instant = h.env.clock.now()
+        b, c = await _fallen_to(h, "4098.991")
+        assert await h.reconcile() == ()
+        account = h.env.account_id
+        booked = [
+            (ledger.DEAL_ROUNDING, f"{account}:deal:{b}", D("0.004")),
+            (ledger.DEAL_ROUNDING, f"{account}:deal:{c}", D("0.008")),
+        ]
+        assert await _roundings(h) == booked
+        assert h.env.clock.now() == instant
+        # And a trade whose rounding a check booked as one sum (S121): checked again in that
+        # same instant, its deal read now, it is not booked a second time.
+        with monkeypatch.context() as m:
+            m.setattr(HfmBridgeAdapter, "deal_roundings", _unread)
+            await _stopped_out(h, "4100.989", "4098.991")
+            assert await h.reconcile() == ()
+        instant = h.env.clock.now()
+        for _ in range(2):
+            assert await h.reconcile() == ()
+        assert h.env.clock.now() == instant
+        *earlier, (kind, _, amount) = await _roundings(h)
+        assert earlier == booked
+        assert (kind, amount) == (ledger.CENT_ROUNDING, D("0.008"))
