@@ -141,7 +141,10 @@ async def test_robot_a_buys_one_ounce_in_the_uptrend_and_closes_after_24_hours(
         assert await trend_test.decide(db, h.env.clock.now()) == []  # once a 15-minute candle
         (d,) = await _decisions(h)
         assert (d.decision, d.action, d.ounces) == ("BUY", "PROPOSED", 1)  # 0.01 lot, never more
-        assert d.reasons[0].startswith("Robot A (m15-trend-buy-1 and m15-trend-sell-1): both")
+        # option a) since the owner's command of 2026-12-21: the 4-hour trend alone
+        assert d.reasons[0].startswith(
+            "Robot A (m15-trend-buy-1 and m15-trend-sell-1): the 4-hour trend UP and"
+        )
         assert D("9.46") <= d.stop_distance < D("15.26")  # a normal market for its BUY side
         assert "in normal markets like this one" in d.reasons[-1]
         assert "won 34.7 % and made +0.166 R a trade" in d.reasons[-1]

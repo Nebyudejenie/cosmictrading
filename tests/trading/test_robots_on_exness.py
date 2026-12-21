@@ -424,7 +424,7 @@ async def test_robot_b_sets_up_its_own_exness_demo_and_takes_a_setup_there_by_it
         (pos,) = t1.positions.values()
         # S137 (Directive v3 §3): it sizes itself, inside the 10 % of its 100 USD (10.00 at the
         # stop, 5 ounces at its 2.00 an ounce). With no measured edge yet that is its probe size,
-        # 0.50 USD: below Exness's smallest trade, which a demo allows up to 3 % of its money
+        # 0.50 USD: below Exness's smallest trade, which a demo allows up to 5 % of its money
         # (2.00 is 2 %): 1 ounce (0.01 lot), not 5.
         assert pos.volume == D("0.01") and pos.sl is not None and pos.tp is not None
         assert not t2.positions  # Robot A's terminal is never touched

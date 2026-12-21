@@ -133,3 +133,43 @@ def test_a_sells_levels_are_the_mirror() -> None:
         D("4380.00"),
         D("10.00"),
     )
+
+
+def _hours_turned(slope: float, n: int = 400, back: int = 24, by: float = 3.0) -> list[Candle]:
+    """1-hour candles in a long trend of ``slope`` an hour whose last ``back`` hours went the
+    other way by ``by`` an hour: the 4-hour trend still with the long one, the 1-hour against."""
+    xs = [4000 + slope * k for k in range(n - back)]
+    sign = 1 if slope > 0 else -1
+    xs += [xs[-1] - sign * by * (k + 1) for k in range(back)]
+    return _candles(xs, 60, END - timedelta(hours=1), half=3.0)
+
+
+def test_option_a_the_4_hour_trend_alone_decides_the_side() -> None:
+    """The owner's command of 2026-12-21 (option a, Robot A only): the 4-hour trend and the
+    15-minute trigger, no 1-hour filter. A turn up while the 4-hour trend is UP and the 1-hour
+    DOWN is a BUY for option a, and nothing for the rule with both trends (the Manual Trading
+    helper's); the mirror is a SELL. A 4-hour trend against the turn is still nothing."""
+    up = _candles(_turn_up(), 15, END - timedelta(minutes=15))
+    hours = _hours_turned(1.0)
+    both = tb.read(up, hours, END, sell=True)
+    assert (both.decision, both.h4, both.h1) == ("WAIT", "UP", "DOWN")
+    assert both.why.endswith("BUY only when both are UP, SELL only when both are DOWN")
+    a = tb.read(up, hours, END, sell=True, h1_filter=False)
+    assert (a.decision, a.h4, a.h1) == ("BUY", "UP", "DOWN")
+    assert a.why == "the 4-hour trend UP and the 15-minute momentum just turned up"
+    down = _candles(_turn_down(), 15, END - timedelta(minutes=15))
+    falling = _hours_turned(-1.0)
+    assert tb.read(down, falling, END, sell=True).decision == "WAIT"
+    sell = tb.read(down, falling, END, sell=True, h1_filter=False)
+    assert (sell.decision, sell.h4, sell.h1) == ("SELL", "DOWN", "UP")
+    assert sell.why == "the 4-hour trend DOWN and the 15-minute momentum just turned down"
+    # the 4-hour trend against the turn: nothing, and it says why
+    against = tb.read(up, falling, END, sell=True, h1_filter=False)
+    assert against.decision == "WAIT"
+    assert against.why == "the 15-minute momentum has not just turned down (RSI through 50)"
+    buy_only = tb.read(up, falling, END, h1_filter=False)
+    assert buy_only.decision == "WAIT"
+    assert (
+        buy_only.why
+        == "the 4-hour trend is DOWN: BUY only when it is UP (option a: no 1-hour filter)"
+    )

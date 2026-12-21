@@ -51,6 +51,14 @@ EVIDENCE = (
     "the whole rule +0.122 R (t 2.12), random timing beaten in 88.5 % of 200 runs (needed "
     "98.3 %), 2026 −0.02 R: not an edge, a candidate for a forward test"
 )
+# Option a) (the owner's command of 2026-12-21, "so it trades more often"): the 4-hour trend
+# alone, no 1-hour filter; Robot A's only (``trend_test.H1_FILTER``)
+EVIDENCE_4H = (
+    "lab Run 16 trial 50 (pre-registered 2026-12-18), option a) the 4-hour trend alone, "
+    "Exness's 15-minute candles 2021-08 to 2026-08: 2,096 trades, 36.4 % won, +0.008 R a trade "
+    "(t 0.26), about 1.2 trades a day (the rule with both trends: 0.8); random entries did as "
+    "well (p 0.41): not an edge"
+)
 
 
 @dataclass(frozen=True)
@@ -146,11 +154,18 @@ def four_hours(h1: Sequence[Candle]) -> list[Candle]:
 
 
 def read(
-    m15: Sequence[Candle], h1: Sequence[Candle], now: datetime, *, sell: bool = False
+    m15: Sequence[Candle],
+    h1: Sequence[Candle],
+    now: datetime,
+    *,
+    sell: bool = False,
+    h1_filter: bool = True,
 ) -> Reading:
     """The rule at the close of the newest complete 15-minute candle. ``m15`` and ``h1``: HFM's
     candles, oldest first; only complete ones are used. ``now`` is for the age check. With
-    ``sell``, its mirror too: a SELL when both trends are DOWN and the momentum turns down."""
+    ``sell``, its mirror too: a SELL when both trends are DOWN and the momentum turns down.
+    Without ``h1_filter`` (option a, Robot A since 2026-12-21) the 4-hour trend alone decides
+    the side; the 1-hour trend is still read and shown."""
     m15 = [c for c in m15 if c.complete]
     h1 = [c for c in h1 if c.complete]
     if not m15:
@@ -174,13 +189,16 @@ def read(
     hours = [c for c in h1 if c.open_time + timedelta(hours=1) <= end]
     t1, t4 = _trend(hours), _trend(four_hours(hours))
     one = _fifteen(m15)
-    if t1 is None or t4 is None:
+    if t4 is None or (h1_filter and t1 is None):
         return wait("too few 1-hour or 4-hour candles for a trend yet")
     if one is None:
         return wait("too few 15-minute candles yet", h4=t4, h1=t1)
     atr, rsi, before, ema, close = one
     seen = (t4, t1, rsi, before, atr)
-    if sell and t4 == "DOWN" and t1 == "DOWN":
+    down = t4 == "DOWN" and (t1 == "DOWN" or not h1_filter)
+    up = t4 == "UP" and (t1 == "UP" or not h1_filter)
+    trends = "both trends" if h1_filter else "the 4-hour trend"
+    if sell and down:
         if not (before >= 50 > rsi):
             return wait("the 15-minute momentum has not just turned down (RSI through 50)", *seen)
         if close >= ema:
@@ -188,14 +206,21 @@ def read(
         return Reading(
             bar,
             SELL,
-            "both trends DOWN and the 15-minute momentum just turned down",
+            f"{trends} DOWN and the 15-minute momentum just turned down",
             t4,
             t1,
             rsi,
             before,
             atr,
         )
-    if t4 != "UP" or t1 != "UP":
+    if not up:
+        if not h1_filter:
+            return wait(
+                f"the 4-hour trend is {t4}: BUY only when it is UP"
+                + (", SELL only when it is DOWN" if sell else "")
+                + " (option a: no 1-hour filter)",
+                *seen,
+            )
         return wait(
             f"the 4-hour trend is {t4} and the 1-hour {t1}: "
             + (
@@ -212,7 +237,7 @@ def read(
     return Reading(
         bar,
         BUY,
-        "both trends UP and the 15-minute momentum just turned up",
+        f"{trends} UP and the 15-minute momentum just turned up",
         t4,
         t1,
         rsi,

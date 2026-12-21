@@ -67,7 +67,7 @@ def robot_a(
 
 def test_robot_b_with_its_negative_edge_trades_the_probe_at_the_smallest_trade() -> None:
     # 0.5 % of 98.11 is 0.49, below one ounce's 2.14 at the stop; a demo allows the smallest
-    # trade up to 3 % (2.94), so Robot B learns at 1 ounce instead of 4 at 10 %.
+    # trade up to 5 % (4.90), so Robot B learns at 1 ounce instead of 4 at 10 %.
     c = robot_b("98.11", ROBOT_B_LOSS)
     assert c.branch is Branch.MIN_LOT
     assert (c.quantity, c.risk_cash, c.risk_pct, c.target_pct) == (
@@ -79,7 +79,7 @@ def test_robot_b_with_its_negative_edge_trades_the_probe_at_the_smallest_trade()
     assert c.reason.startswith(
         "unproven: edge LCB -0.200 R (n=28144, mean -0.190 R); probe size 0.50 %"
     )
-    assert "a demo allows it up to 3.00 %" in c.reason
+    assert "a demo allows it up to 5.00 %" in c.reason
 
 
 def test_robot_b_s_rate_is_judged_at_each_trade_s_reward_after_its_costs() -> None:
@@ -107,10 +107,10 @@ def test_an_unproven_edge_never_trades_a_real_account() -> None:
 
 
 def test_robot_a_cannot_trade_at_100_and_sizes_itself_at_10000() -> None:
-    # Day-0 report §6: one ounce at its median stop risks 12.28 % of 100, over the 3 % exception.
+    # Day-0 report §6: one ounce at its median stop risks 12.28 % of 100, over the 5 % exception.
     small = robot_a("100", ROBOT_A_TEST)
     assert small.branch is Branch.REJ_SIZE_BELOW_MIN
-    assert "the smallest trade would risk 12.28 %, over 3.00 %" in small.reason
+    assert "the smallest trade would risk 12.28 %, over 5.00 %" in small.reason
     # At 10,000: the test period's LCB +0.021 R gives a quarter Kelly of 0.28 %: 2 ounces;
     # the 4 years' +0.056 R gives 0.74 %: 6 ounces.
     test = robot_a("10000", ROBOT_A_TEST)

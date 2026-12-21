@@ -481,7 +481,8 @@ async def _build(
             )
         bid, ask = price.bid, price.ask
         source = "The broker's price from your demo terminal (your live account is not reporting)"
-    reading = await trend_test.reading_now(conn, now, sell=True)
+    # the original rule, both trends: Robot A's option a) is its own (the owner, 2026-12-21)
+    reading = await trend_test.reading_now(conn, now, sell=True, h1_filter=True)
     levels = tuple(await _levels(conn))
     market = await market_now(conn, (bid + ask) / 2, now)
     trend = f"4-hour {reading.h4 or 'unknown'}, 1-hour {reading.h1 or 'unknown'}"

@@ -96,6 +96,13 @@ M15_CANDLES, H1_CANDLES = 500, 800  # what the lab's engine check used: identica
 # 25 USD an ounce 0.30 is about 1 to 3 % of the risk.
 SLIPPAGE = Decimal("0.30")
 LABEL = "Robot A"
+# The owner's command of 2026-12-21: option a), the 4-hour trend and the 15-minute trigger, no
+# 1-hour filter, "so it trades more often" (lab Run 16 trial 50: about 1.2 trades a day against
+# 0.8, no edge). Its risk, its stop and target held by Exness, its daily loss limit and the news
+# guard are unchanged. The owner's Manual Trading helper keeps both trends (``manual.insight``).
+H1_FILTER = False
+TRENDS = "the 4-hour and 1-hour" if H1_FILTER else "the 4-hour"
+EVIDENCE = trend_buy.EVIDENCE if H1_FILTER else trend_buy.EVIDENCE_4H
 STEPS = 1  # HFM's smallest trade, never more (the owner's "at 1 oz")
 CENT = Decimal("0.01")
 # What START grants (the owner's choice of 2026-11-20): 100 USD of the demo, at most 30 of it a
@@ -132,14 +139,16 @@ def home_of(account: Account) -> Home:
 
 
 async def reading_now(
-    conn: AsyncConnection, now: datetime, *, sell: bool = False
+    conn: AsyncConnection, now: datetime, *, sell: bool = False, h1_filter: bool = H1_FILTER
 ) -> trend_buy.Reading:
-    """The rule on HFM's candles now; its SELL mirror too only when asked (Robot A, S106)."""
+    """The rule on the gold candles now; its SELL mirror too only when asked (Robot A, S106);
+    Robot A's own filter unless ``h1_filter`` says otherwise (``H1_FILTER``)."""
     return trend_buy.read(
         await hfm_candles.candles(conn, "15m", M15_CANDLES),
         await hfm_candles.candles(conn, "1h", H1_CANDLES),
         now,
         sell=sell,
+        h1_filter=h1_filter,
     )
 
 
@@ -866,7 +875,7 @@ def _evidence(
             "ref": f"{trend_buy.VERSION}:{reading.bar:%Y-%m-%d %H:%M}" if reading.bar else RULE,
             "summary": (
                 f"4-hour trend {reading.h4}, 1-hour trend {reading.h1}, 15-minute RSI {rsi}: "
-                f"{reading.why}. {trend_buy.EVIDENCE}"
+                f"{reading.why}. {EVIDENCE}"
             )[:500],
             "source_ts": reading.bar,
         },
@@ -909,11 +918,11 @@ def _entry(
                 f"candidate. {reading.why}. Stop-loss {lv.stop} (2 × the 15-minute ATR "
                 f"{'below the ask' if buy else 'above the bid'}) and take-profit {lv.take_profit} "
                 f"(twice as far), both held by {b}; closed after 24 hours at the latest. "
-                f"{weighed}. Not a proven edge: {trend_buy.EVIDENCE}."
+                f"{weighed}. Not a proven edge: {EVIDENCE}."
             )[:4000],
             "plain_summary": (
                 f"{home.word} ({LABEL}): {'buy' if buy else 'sell'} {qty.normalize():f} ounce of "
-                f"gold in the 4-hour and 1-hour {trend}. Stop {lv.stop}, target {lv.take_profit}, "
+                f"gold in {TRENDS} {trend}. Stop {lv.stop}, target {lv.take_profit}, "
                 f"at most {risk:,.2f} to lose. A forward test, not a proven edge."
             )[:600],
             "evidence": _evidence(reading, bid, ask, home),

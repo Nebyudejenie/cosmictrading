@@ -463,8 +463,14 @@ async def test_trader(conn: AsyncConnection, now: datetime) -> TestTrader:
     else:
         status = (
             WAITING,
-            "waiting for the 4-hour and 1-hour trends to agree and the 15-minute momentum to "
-            "turn with them, BUY or SELL; it decides once every 15 minutes",
+            (
+                "waiting for the 4-hour and 1-hour trends to agree and the 15-minute momentum to "
+                "turn with them"
+                if trend_test.H1_FILTER
+                else "waiting for the 15-minute momentum to turn with the 4-hour trend (option a, "
+                "since 21 Dec: no 1-hour filter)"
+            )
+            + ", BUY or SELL; it decides once every 15 minutes",
         )
     return TestTrader(
         account,

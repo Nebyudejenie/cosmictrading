@@ -64,7 +64,10 @@ class KindConstants:
 
 
 CONSTANTS: Final[dict[Kind, KindConstants]] = {
-    Kind.DEMO: KindConstants(Decimal("0.05"), Decimal("0.005"), Decimal("0.03"), Decimal("0.10")),
+    # PROBE_MAX on a demo: 5 %, its ceiling, since the owner's command of 2026-12-21 ("both robots
+    # trade now, with the balance they have"); 3 % before, which from 2026-12-18 refused Robot B's
+    # smallest trade at 65.29 USD (3.06 %). Never above the ceiling: no trade risks more.
+    Kind.DEMO: KindConstants(Decimal("0.05"), Decimal("0.005"), Decimal("0.05"), Decimal("0.10")),
     Kind.REAL: KindConstants(Decimal("0.02"), ZERO, ZERO, Decimal("0.03")),
 }
 
