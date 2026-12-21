@@ -5,6 +5,7 @@ B's account, never while the market is closed, and the owner is told at each ste
 
 from __future__ import annotations
 
+import html
 from datetime import timedelta
 from decimal import Decimal as D
 from pathlib import Path
@@ -84,10 +85,21 @@ async def test_robot_as_demo_sets_itself_up_and_starts_from_the_owners_approval_
             page = (await c.get("/gold/sim")).text
             assert "Robot A&#39;s own HFM demo sets itself up" in page
             assert "START Robot A as soon as its demo is ready" in page
+            # S141k: the terms it approves are the ones it runs under (Qodo's review of PR #10)
+            day = "no new trade for the rest of the day after 100.00"
+            card = html.unescape(page.split('id="test-h"', 1)[1].split("</section>", 1)[0])
+            async with db.connect() as conn:
+                lock = (await active_policy(conn))[1].max_loss_streak
+            assert (
+                f"{day} USD lost (losses in a row never stop it; the account stops new trades "
+                f"after {lock} in a row)"
+            ) in card
+            assert "three losses in a row" not in card and "losing trade's worth a day" not in card
             r = await c.post("/gold/test/arm", data={"csrf_token": csrf_from(page)})
             assert r.status_code == 303 and r.headers["location"] == "/gold/sim?armed=test"
             page = (await c.get("/gold/sim?armed=test")).text
             assert "START when ready is approved" in page and "Cancel START when ready" in page
+            assert f"at most 30 USD at risk, {day} lost, and a stop for good after 60 lost" in page
         async with db.connect() as conn:
             _, policy = await active_policy(conn)
         mine = policy.for_account(robot_setup.ALIAS, "SANDBOX")

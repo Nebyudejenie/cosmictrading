@@ -511,6 +511,12 @@ async def test_the_owner_moves_robot_b_to_10_percent_of_its_balance_with_their_c
             assert (await c.get("/")).status_code == 200
             page = (await c.get("/gold/sim")).text
             assert "Robot B: risk 10 % of its balance a trade" in page
+            assert (  # S141k: its day as it really is, before the owner's code
+                "No new trade for the rest of the day after 30.00 USD lost; losses in a row never "
+                f"stop it (the account stops new trades after {policy.max_loss_streak} in a row); "
+                "a stop for good after 60 % of its money lost" in _card(page)
+            )
+            assert "three losses in a row" not in _card(page)
             r = await c.post("/gold/robot-b/start", data={"csrf_token": csrf_from(page)})
             assert r.status_code == 303
             assert r.headers["location"] == "/gold/sim?started=robot-b#robot-b-h"
@@ -593,6 +599,7 @@ async def test_robot_b_s_own_card_pauses_and_resumes_it_and_says_which_it_is(
             assert "each order sent to Exness with its stop-loss 1.90 and its target 4.00" in card
             assert "RESUME Robot B</button>" in card and "PAUSE Robot B" not in card
             assert "losing trades in a row count from 0 again" in card  # what RESUME starts afresh
+            assert "Today's loss limit (30.00) still counts the whole day" in card
             assert "<strong>PAUSED</strong> — Robot B (Exness demo 1) · exness-demo-1:" in home
             assert '<a href="/gold/sim#robot-b-h">RESUME Robot B</a>' in home
             assert "PAUSE Robot B</button>" not in home
@@ -759,6 +766,11 @@ async def test_robot_a_s_learning_run_on_its_10000_usd_demo_sizes_itself_with_th
             page = (await c.get("/gold/sim")).text
             assert "a learning run on its demo's 10,000.00 USD" in page
             assert "START Robot A's learning run with 10,000.00 USD" in page
+            assert (  # S141k: its day as it really is, before the owner's code
+                "no new trade for the rest of the day after 100.00 lost, a stop for good after "
+                "30 % lost" in page
+            )
+            assert "6 % a day" not in page
             r = await c.post("/gold/test/start", data={"csrf_token": csrf_from(page)})
             assert r.status_code == 303
             page = (await c.get("/gold/sim?started=test")).text

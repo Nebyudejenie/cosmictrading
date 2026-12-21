@@ -30,14 +30,14 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import Actor, record
 from cosmic.core.clock import Clock
 from cosmic.core.errors import ConflictError
 from cosmic.core.money import ZERO
-from cosmic.db.schema_execution import reconciliation_items, reconciliation_runs
+from cosmic.db.schema_execution import fills, orders, reconciliation_items, reconciliation_runs
 from cosmic.db.schema_trading import accounts, bridge_state
 from cosmic.trading import ledger
 from cosmic.trading.accounts import Account
@@ -85,6 +85,18 @@ class Gap:
 async def _lock(conn: AsyncConnection, account: Account) -> None:
     """One change of this account's money at a time (S139b: two presses at once)."""
     await conn.execute(select(accounts.c.id).where(accounts.c.id == account.id).with_for_update())
+
+
+async def _dated(conn: AsyncConnection, account: Account, now: datetime) -> datetime:
+    """The time of an entry that makes the books equal the broker's balance: ``now``, or that of
+    the last fill the books hold when that is later (the worker recorded it while this press
+    waited). What was recorded until then is in it (``reconcile.books_equal_since``)."""
+    last: datetime | None = await conn.scalar(
+        select(func.max(fills.c.recorded_at))
+        .join(orders, orders.c.id == fills.c.order_id)
+        .where(orders.c.account_id == account.id)
+    )
+    return now if last is None else max(now, last)
 
 
 async def gap(conn: AsyncConnection, account: Account) -> Gap | None:
@@ -196,7 +208,7 @@ async def _accept(
             f"the owner: the system manages {found.managed_after}, the rest is outside its money"
         ),
         entries=entries,
-        now=now,
+        now=await _dated(conn, account, now),
         is_simulated=True,  # a demo account's money
     )
     await record(
@@ -329,7 +341,7 @@ async def manage_all(
             f"managed ({why})"
         )[:500],
         entries=[ledger.Entry("CASH", quote, outside), ledger.Entry("UNMANAGED", quote, -outside)],
-        now=now,
+        now=await _dated(conn, account, now),
         is_simulated=True,  # a demo account's money
     )
     await record(

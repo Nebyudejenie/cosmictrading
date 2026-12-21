@@ -317,6 +317,7 @@ class Panel:
     gaps: list[venue_balance.Gap] = field(default_factory=list)
     margin: Decimal | None = None  # the leverage HFM's gold may be held at on a demo account
     limits: Limits | None = None  # S100: R08's limits that stop the 100 USD robot first
+    loss_lock: int = 0  # R08: an account takes no new trade after this many losses in a row
     # S129: the closed demo trades of each account apart (a robot's HFM demo and its Exness demo)
     by_account: dict[str, dict[str, Any]] = field(default_factory=dict)
     # S141d: the owner's news guard: the window it is in now, or the next one
@@ -487,6 +488,7 @@ async def build(conn: AsyncConnection, now: datetime) -> Panel:
         gaps=await _gaps(conn),
         margin=policy.margin_for("EXNESS", "CFD", "SANDBOX"),  # S139: the robots' broker
         limits=await _limits(conn, robots, policy),
+        loss_lock=policy.max_loss_streak,
         by_account=report.by_account,
         news_now=in_window.words if in_window is not None else news.wait_reason(now),
         news_next=upcoming.words if upcoming is not None else None,

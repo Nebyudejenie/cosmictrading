@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import desc, func, select, tuple_, update
+from sqlalchemy import ColumnElement, func, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import Actor, record
@@ -328,7 +328,12 @@ class Reconciler:
         quote = account.base_currency
         now = self.clock.now()
         async with self.db.transaction() as conn:
-            since = await books_equal_since(conn, account)
+            entry, check = await books_equal_since(conn, account.id)
+            unbooked: list[ColumnElement[bool]] = []
+            if entry is not None:  # it holds every fill recorded until then
+                unbooked.append(fills.c.recorded_at > entry)
+            if check is not None:  # a fill of that very instant may have come after it began
+                unbooked.append(fills.c.recorded_at >= check)
             held = set(
                 (
                     await conn.execute(
@@ -337,7 +342,7 @@ class Reconciler:
                         .where(
                             orders_t.c.account_id == account.id,
                             fills.c.broker_fill_id.in_([r.ticket for r in small]),
-                            tuple_(fills.c.recorded_at, fills.c.id) > since,
+                            *unbooked,
                         )
                     )
                 ).scalars()
@@ -380,7 +385,6 @@ class Reconciler:
             return
         if any(asset != quote and amount != ZERO for asset, amount in venue.items()):
             return  # something open at the venue: its cash is not only closed trades
-        now = self.clock.now()
         async with self.db.transaction() as conn:
             books = await ledger.balances(conn, account.id)
             if any(book == "POSITION" and amount != ZERO for (book, _), amount in books.items()):
@@ -396,6 +400,7 @@ class Reconciler:
             diff = v_cash - mine
             if diff == ZERO or abs(diff) >= CENT:
                 return
+            now = self.clock.now()  # after every fill it holds (``books_equal_since``)
             await ledger.post(
                 conn,
                 account_id=account.id,
@@ -766,42 +771,32 @@ def bookable(found: list[mt5_bridge.DealRounding]) -> list[mt5_bridge.DealRoundi
     ]
 
 
-async def books_equal_since(conn: AsyncConnection, account: Any) -> tuple[datetime, uuid.UUID]:
-    """When the books last equalled the broker's balance (S141i): the start of the account's
-    latest check that passed, the S121 rounding or the owner's acceptance last booked, or its
-    opening. A fill recorded before then has its rounding in the books already.
+async def books_equal_since(
+    conn: AsyncConnection, account_id: uuid.UUID
+) -> tuple[datetime | None, datetime | None]:
+    """When the books last equalled the broker's balance (S141i), None for never: when an entry
+    last made them equal (the S121 rounding, the owner's acceptance), and when the account's
+    latest check that passed began. A fill from before has its rounding in the books already.
 
-    A moment is its time and its ID: a trade may close in the very instant a check began, after
-    it (Qodo's review of PR #15), and only the IDs, which only increase, tell the two apart (as
-    in ``venue_balance.gap``)."""
-    passed = (
-        await conn.execute(
-            select(reconciliation_runs.c.started_at, reconciliation_runs.c.id)
-            .where(
-                reconciliation_runs.c.account_id == account.id,
-                reconciliation_runs.c.status == "PASSED",
-            )
-            .order_by(desc(reconciliation_runs.c.started_at), desc(reconciliation_runs.c.id))
-            .limit(1)
+    By time alone: two programs' IDs of one instant do not say which came first (Qodo's reviews
+    of PR #15). Such an entry holds every fill recorded until its own time, that instant
+    included: it is never dated before a fill it holds. A check that passed holds what was
+    recorded before it began; a fill of that very instant may have come after, so it is looked
+    at again, and its rounding is booked once (the deal's number is its reference)."""
+    entry: datetime | None = await conn.scalar(
+        select(func.max(ledger_txns.c.created_at)).where(
+            ledger_txns.c.account_id == account_id,
+            ledger_txns.c.kind == "ADJUSTMENT_RECONCILE",
+            ledger_txns.c.ref_type.in_((ledger.CENT_ROUNDING, ledger.BALANCE_ACCEPTED)),
         )
-    ).first()
-    squared = (
-        await conn.execute(
-            select(ledger_txns.c.created_at, ledger_txns.c.id)
-            .where(
-                ledger_txns.c.account_id == account.id,
-                ledger_txns.c.kind == "ADJUSTMENT_RECONCILE",
-                ledger_txns.c.ref_type.in_((ledger.CENT_ROUNDING, ledger.BALANCE_ACCEPTED)),
-            )
-            .order_by(desc(ledger_txns.c.created_at), desc(ledger_txns.c.id))
-            .limit(1)
+    )
+    check: datetime | None = await conn.scalar(
+        select(func.max(reconciliation_runs.c.started_at)).where(
+            reconciliation_runs.c.account_id == account_id,
+            reconciliation_runs.c.status == "PASSED",
         )
-    ).first()
-    moments: list[tuple[datetime, uuid.UUID]] = [(account.created_at, account.id)]
-    for row in (passed, squared):
-        if row is not None:
-            moments.append((row[0], row[1]))
-    return max(moments)
+    )
+    return entry, check
 
 
 async def latest_run(conn: AsyncConnection, account_id: uuid.UUID) -> Any:

@@ -168,8 +168,8 @@ def size(
 # Robot B's START on its own demo (S125, ADR-046). Since S134 (the owner's choice of 2026-12-04,
 # "take 10 % of the balance for each trade", after the 2 USD a trade of their 100 USD rules of
 # 2026-11-10): 10 % of its balance at each trade, of at most 100 USD (never more than 10 USD a
-# trade); no new trade after a day's loss of three trades' worth (and, in learning mode, after
-# three losses in a row); a stop for good after 60 % of its money lost; two trades open at most.
+# trade); no new trade after its rule's own day's loss (30 USD, the owner's decision of
+# 2026-12-14); a stop for good after 60 % of its money lost; two trades open at most.
 ROBOT_B_AMOUNT = Decimal(100)
 ROBOT_B_RISK_PCT = Decimal(10)
 ROBOT_B_TOTAL_PCT = Decimal(60)
@@ -212,6 +212,7 @@ def robot_b_terms(
     alias: str, gold: str = GOLD, money: Decimal = ROBOT_B_AMOUNT
 ) -> mandates.MandateTerms:
     """What START grants Robot B on its own demo account, of ``money`` (at most 100 USD)."""
+    total = (money * ROBOT_B_TOTAL_PCT / 100).quantize(Decimal("0.01"), ROUND_DOWN)
     return mandates.terms_from_money(
         account_alias=alias,
         money=money,
@@ -223,9 +224,10 @@ def robot_b_terms(
         days=mandates.UNTIL_STOPPED_DAYS,
         risk_pct=ROBOT_B_RISK_PCT,
         open_positions=ROBOT_B_OPEN,
-        total_loss=(money * ROBOT_B_TOTAL_PCT / 100).quantize(Decimal("0.01"), ROUND_DOWN),
-        # its own daily loss limit, on demo and on real alike (the owner, 2026-12-14)
-        daily_loss=mandates.RULE_DAILY_LOSS_LIMIT[mandates.GOLD_M1],
+        total_loss=total,
+        # its own daily loss limit, on demo and on real alike (the owner, 2026-12-14); below 50
+        # USD its stop for good comes first, and a term above that was refused: no START (S141k)
+        daily_loss=min(mandates.RULE_DAILY_LOSS_LIMIT[mandates.GOLD_M1], total),
     )
 
 
@@ -324,10 +326,9 @@ async def start_robot_b(
     actor: Actor | None = None,
 ) -> uuid.UUID:
     """START Robot B on its own demo account (S125): its mandate (with the owner's code now, or
-    from their approval in advance: ``owner`` and ``actor``) and its rules beside it (a stop for
-    the day after three losses in a row, in learning mode; a 1:2 target). Since S134: 10 % of
-    its balance a trade, its demo's own limits in the risk policy. Robot A's account is never
-    touched."""
+    from their approval in advance: ``owner`` and ``actor``) and its rules beside it (its rule's
+    own day, 30 USD; a 1:2 target). Since S134: 10 % of its balance a trade, its demo's own
+    limits in the risk policy. Robot A's account is never touched."""
     running = await conn.scalar(
         select(trading_mandates.c.id).where(
             trading_mandates.c.account_id == account.id,

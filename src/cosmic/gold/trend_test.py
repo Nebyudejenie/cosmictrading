@@ -19,9 +19,9 @@
   not. Either way the owner is told, on Telegram, what it did and why. **On a demo in learning
   mode** (S124, ``gold.learning``, the owner's choice of 2026-11-28) it takes every signal by
   itself, below 30 % and without a positive record too; its money limits still hold.
-- **The owner's rules** (``gold.controls``): the daily loss limit is never passed by one more
-  trade, and three losses in a row pause it until the owner resumes (in learning mode both stop
-  it for the rest of the day only). The account's own limits
+- **The owner's rules** (``gold.controls``): the daily loss limit (100 USD, its rule's own since
+  2026-12-14) is never passed by one more trade and stops it for the rest of the day only;
+  losses in a row never stop it. The account's own limits
   (the policy's ``account_limits``, set at START): a stop at 60 % below its best.
 - **A learning run (S138) stops for good 30 % below its best since START** (S139a, Directive v3's
   demo breaker): two locks, each enough alone. Its own step (``below_best``, ``breaker``) measures

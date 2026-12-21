@@ -892,8 +892,8 @@ async def gold_hfm_hundred_limits(request: Request) -> Response:
 async def gold_test_start(request: Request) -> Response:
     """START Robot A on its own HFM demo (S98; S110, the owner's choice of 2026-11-20, "real demo
     orders at 1 oz"), with the owner's code: real orders on the second HFM demo account, BUY and
-    SELL, HFM's smallest gold trade (1 ounce), at most 30 USD of its 100 a trade, one losing
-    trade's worth a day, a pause after three losses in a row, its stop after 60 USD lost, and the
+    SELL, HFM's smallest gold trade (1 ounce), at most 30 USD of its 100 a trade, its
+    rule's own day (100 USD; the owner, 2026-12-14), its stop after 60 USD lost, and the
     account's own stop 60 % below its best (set in the risk policy for that demo account alone).
     It opens by itself where its record made money: the owner's approval, given once here.
     Robot A's simulation stops; the robots of terminal 1 are never touched."""
@@ -1013,7 +1013,7 @@ async def gold_robot_b_arm(request: Request) -> Response:
     """START when ready for Robot B (S125, ADR-046): the owner approves, with their code, that
     Robot B starts the moment its own Exness demo on terminal 1 is ready (its safety check
     passed and its account opened by itself), with the terms shown: since S134 10 % of its
-    balance a trade (of at most 100 USD), three trades' worth a day, a stop after 60 % lost;
+    balance a trade (of at most 100 USD), its rule's own day (30 USD), a stop after 60 % lost;
     learning mode on the demo. Its demo's own limits go into the risk policy now. Used once; the
     owner may cancel it; it lapses after three days. Robot A's account is never touched."""
     st = state(request)

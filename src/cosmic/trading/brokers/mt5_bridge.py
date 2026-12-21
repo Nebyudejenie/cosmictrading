@@ -777,8 +777,29 @@ class HfmBridgeAdapter:
             if time.monotonic() > deadline:
                 if mutating and row.status == "SENT":
                     raise BrokerAmbiguousError("the bridge did not answer: outcome unknown")
+                if row.status == "PENDING":
+                    if not await self._taken_back(command_id):
+                        continue  # a bridge took it just now: read again what became of it
+                    raise BrokerUnavailableError("the bridge did not take the request in time")
                 raise BrokerUnavailableError("the bridge did not answer in time")
             await asyncio.sleep(self.poll_seconds)
+
+    async def _taken_back(self, command_id: uuid.UUID) -> bool:
+        """A command no bridge has taken, withdrawn for good before it is called unsent: from now
+        on none can take it (``bridge_sync`` hands out only what still waits). False when one just
+        has: then it may have been sent (S141k)."""
+        async with self.db.transaction() as conn:
+            row = (
+                await conn.execute(
+                    update(bridge_commands)
+                    .where(
+                        bridge_commands.c.id == command_id, bridge_commands.c.status == "PENDING"
+                    )
+                    .values(status="EXPIRED", finished_at=self.clock.now())
+                    .returning(bridge_commands.c.id)
+                )
+            ).first()
+        return row is not None
 
     async def _shown(self, cmd: Any) -> None:
         """Wait until the stored report shows what this command did (``reflects``). Before the
@@ -895,13 +916,16 @@ class HfmBridgeAdapter:
             # sent: not from here, not handed to the bridge (the command expires then), and not
             # by the bridge (``ttl_ms``, what is left when it is handed out, counted there from
             # its arrival: no clock but the bridge's own is needed).
-            left = req.send_by - self.clock.now()
-            if left <= timedelta(0):
+            now = self.clock.now()
+            if req.send_by <= now:
                 return SubmitResult(
                     False, None, "not sent: its time to leave for the broker had passed (too late)"
                 )
-            payload["ttl_ms"] = int(left.total_seconds() * 1000)
-            expires = req.send_by
+            # Never longer than any command waits for its bridge (S141k, Qodo's sixth review of
+            # PR #10): the limit may be a news window days ahead, and an order already recorded as
+            # not sent was then still taken, and sent, when its terminal came back.
+            expires = min(req.send_by, now + COMMAND_TTL)
+            payload["ttl_ms"] = int((expires - now).total_seconds() * 1000)
         times: dict[str, Any] = {}
         res = await self._command("SUBMIT", payload, mutating=True, expires_at=expires, times=times)
         status = res.get("status")

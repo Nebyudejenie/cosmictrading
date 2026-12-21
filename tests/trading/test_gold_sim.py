@@ -836,3 +836,22 @@ def test_the_timing_says_the_session_and_the_next_busy_window() -> None:
     )
     assert timing.timing(WED, quiet, D("0.30"), True).suitability == timing.QUIET
     assert t.news.startswith("News: the next news window:")  # S141d: the calendar's line
+
+
+async def test_the_gold_page_still_shows_without_a_risk_policy(db: Database) -> None:
+    """With no readable risk policy every risk check fails closed: the page still shows, with no
+    number it cannot read: the account's lock, and the daily robot's cost of 1 ounce once its
+    daily candles are stored (S141k; the authorization test found the page at 409)."""
+    async with db.transaction() as conn:
+        await ensure_registry(conn, WED)
+    await World(db, FrozenClock(WED), uuid7()).candles("1d", [4000.0 + i for i in range(60)], 20)
+    async with db.connect() as conn:
+        b = await board.build(conn, WED)
+    assert b.loss_lock is None and b.daily is not None and b.daily.one_ounce is None
+    assert b.daily.reading.stop_distance is not None  # the card reads the day's stop
+    async with db.transaction() as conn:
+        await ensure_default_policy(conn, WED)
+    async with db.connect() as conn:
+        b = await board.build(conn, WED)
+    assert b.loss_lock == 4  # the policy's own R08 number
+    assert b.daily is not None and b.daily.one_ounce is not None

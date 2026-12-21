@@ -511,6 +511,9 @@ async def apply_sync(
         if demo:
             await _ingest_own(db, clock, sync, bridge, now)
             await _candles(db, sync, bridge, now)  # S125: Exness's candles, from one bridge
+        # The clock read again: storing this report took time, and an order is judged at the
+        # moment it is handed out, never by when the report came (S141k, a review).
+        now = clock.now()
         leave = FAST_KINDS if await _lane_up(db, sync.bridge, now) else None
         return await _claim(db, sync.bridge, now, settings, trading=demo, leave=leave)
     offset = sync.server_utc_offset_ms
@@ -550,7 +553,9 @@ async def apply_sync(
         await ingest.ingest_venue_status(STATUS_SOURCE)
     # While the bridge's fast lane is up, orders are left to it (S87): it takes one within
     # milliseconds, and an order then always travels the same way. The lane silent for a
-    # second: the report carries them again, as before bridge 8.
+    # second: the report carries them again, as before bridge 8. The clock is read again, as
+    # above: an order is judged at the moment it is handed out (S141k).
+    now = clock.now()
     leave = FAST_KINDS if await _lane_up(db, sync.bridge, now) else None
     return await _claim(db, sync.bridge, now, settings, trading=demo, leave=leave)
 

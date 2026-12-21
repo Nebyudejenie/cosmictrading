@@ -297,13 +297,17 @@ async def daily_trader(conn: AsyncConnection, now: datetime) -> DailyTrader:
         held = len(await hfm_demo._held_entries(conn, account, inst.id, {str(m.id)}))
     one_ounce = suggested = None
     if reading.stop_distance is not None and reading.close is not None:
-        _, policy = await active_policy(conn)
-        fee = 2 * reading.close * policy.fee_bps_for("HFM") / 10_000
-        one_ounce = (reading.stop_distance + fee).quantize(CENT, ROUND_CEILING)
-        suggested = min(
-            max((one_ounce * 100 / DAILY_AMOUNT).to_integral_value(ROUND_CEILING), Decimal(1)),
-            mandates.GOLD_DAILY_MAX_RISK,
-        )
+        try:
+            _, policy = await active_policy(conn)
+        except ConflictError:  # no readable risk policy: the card still shows, without its cost
+            pass
+        else:
+            fee = 2 * reading.close * policy.fee_bps_for("HFM") / 10_000
+            one_ounce = (reading.stop_distance + fee).quantize(CENT, ROUND_CEILING)
+            suggested = min(
+                max((one_ounce * 100 / DAILY_AMOUNT).to_integral_value(ROUND_CEILING), Decimal(1)),
+                mandates.GOLD_DAILY_MAX_RISK,
+            )
     seen = await conn.scalar(
         select(bridge_state.c.received_at).where(bridge_state.c.bridge == BRIDGE_2)
     )
@@ -368,6 +372,11 @@ class TestTrader:
     def stop_pct(self) -> Decimal:
         """A learning run stops for good this far below its best since START (S139a)."""
         return trend_test.LEARNING_TOTAL_PCT
+
+    @property
+    def day_limit(self) -> Decimal:
+        """The most a day may lose, its rule's own (the owner, 2026-12-14): said at its START."""
+        return mandates.RULE_DAILY_LOSS_LIMIT[mandates.GOLD_TREND_BUY]
 
 
 async def test_trader(conn: AsyncConnection, now: datetime) -> TestTrader:
@@ -536,6 +545,11 @@ class RobotBSetup:
     def total_pct(self) -> Decimal:
         return hfm_demo.ROBOT_B_TOTAL_PCT
 
+    @property
+    def day_limit(self) -> Decimal:
+        """The most a day may lose, its rule's own (the owner, 2026-12-14): said at its START."""
+        return mandates.RULE_DAILY_LOSS_LIMIT[mandates.GOLD_M1]
+
 
 async def _stopped_today(
     conn: AsyncConnection, m: mandates.Mandate, rules: controls.Controls, now: datetime
@@ -588,6 +602,9 @@ class Board:
     test: TestTrader | None = None  # the TEST robot on the second HFM demo (S98)
     robot_b: RobotBSetup | None = None  # S125: Robot B's own Exness demo, setting itself up
     test_sim: trend_sim.Panel | None = None  # Robot A, the TEST robot, simulated (S102)
+    # R08: an account takes no new trade after this many losses in a row; None when the risk
+    # policy is unreadable (every risk check then fails closed, and the page still shows)
+    loss_lock: int | None = None
 
     @property
     def running(self) -> bool:
@@ -681,6 +698,10 @@ async def build(conn: AsyncConnection, now: datetime, amount: Decimal | None = N
     board.test = await test_trader(conn, now)
     board.robot_b = await robot_b_setup(conn, now)
     board.test_sim = await trend_sim.panel(conn, now)
+    try:
+        board.loss_lock = (await active_policy(conn))[1].max_loss_streak
+    except ConflictError:  # no readable risk policy: the page still shows, without it
+        board.loss_lock = None
     rows = list(
         await conn.execute(
             select(gold_sim_accounts)

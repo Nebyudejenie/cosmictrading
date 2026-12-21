@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 
 import pytest
 
@@ -74,6 +74,18 @@ def test_robot_bs_start_grants_10_percent_of_the_balance_its_demo_holds() -> Non
             strategy_key=mandates.GOLD_M1,
             risk_pct=D(11),
         )
+
+
+@pytest.mark.parametrize("left", ["49.99", "40", "12.50"])
+def test_robot_b_starts_again_on_less_than_50_usd(left: str) -> None:
+    """After its stop for good (60 % of 100 USD lost) its demo holds about 40 USD, and its 30 USD
+    day was more than it could lose in all: every START was refused (Qodo's sixth review of
+    PR #10). Its stored day term is then that stop, which comes first; the day the checks keep
+    is its rule's own, 30 USD (tests/unit/test_robots_own_day.py)."""
+    terms = hfm_demo.robot_b_terms("exness-demo-1", GOLD, D(left))
+    total = (D(left) * D("0.6")).quantize(D("0.01"), ROUND_DOWN)
+    assert terms.daily_loss_limit == terms.total_limit == total < D(30)
+    assert terms.max_loss_per_trade == (D(left) / 10).quantize(D("0.01"), ROUND_DOWN)
 
 
 def test_each_trade_risks_10_percent_of_the_balance_at_that_trade_never_more() -> None:

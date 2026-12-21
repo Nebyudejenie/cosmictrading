@@ -25,6 +25,7 @@ from cosmic.gold import hfm_demo, robot_setup
 from cosmic.trading import mandates
 from cosmic.trading.brokers.base import BrokerAmbiguousError, SubmitRequest, SubmitResult
 from cosmic.trading.brokers.mt5_bridge import BRIDGE_EXNESS_1, BRIDGE_EXNESS_2, HfmBridgeAdapter
+from cosmic.trading.policy import active_policy, change_policy
 from cosmic.web.app import create_app
 from tests.helpers import client_for, full_login, principal_for
 from tests.mt5_emulator import POSITION_TYPE_BUY, MT5Emulator
@@ -269,6 +270,21 @@ def test_an_entry_s_time_to_leave_is_read_as_the_execution_reads_it() -> None:
     assert not mandates.too_late({"decided_at": "soon", "send_within_ms": 1000}, at)
 
 
+async def _streak_lock(h: Hfm, settings: Settings, losses: int) -> None:
+    """The risk policy's lock: no new trade on an account after this many losses in a row (R08)."""
+    async with h.env.db.transaction() as conn:
+        version, policy = await active_policy(conn)
+        await change_policy(
+            conn,
+            principal=principal_for(h.env.owner, h.env.clock),
+            new_params=policy.model_dump() | {"max_loss_streak": losses},
+            reason="another lock, for the test",
+            now=h.env.clock.now(),
+            settings=settings,
+            expected_version=version,
+        )
+
+
 async def test_each_robot_s_card_shows_its_own_day(
     settings: Settings, db: Database, tmp_path: Path
 ) -> None:
@@ -285,6 +301,11 @@ async def test_each_robot_s_card_shows_its_own_day(
             await full_login(c, h.env.owner, h.env.clock)
             home = (await c.get("/")).text
             gold = (await c.get("/gold/sim")).text
+            await _streak_lock(h, settings, 7)
+            locked_at_7 = [(await c.get(p)).text for p in ("/", "/gold/sim")]
+    # S141k (Qodo's review of PR #10): the account's lock is the risk policy's number, not a word
+    assert all("(the account stops after 7 in a row)" in page for page in locked_at_7)
+    assert not any("after 10 in a row" in page for page in locked_at_7)
     assert (
         "loss limit 30.00" in home
         and (

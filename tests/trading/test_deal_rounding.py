@@ -6,6 +6,8 @@ booked as Exness reports it, deal by deal, with trades open or not."""
 
 from __future__ import annotations
 
+import uuid
+from datetime import timedelta
 from decimal import ROUND_CEILING
 from decimal import Decimal as D
 from pathlib import Path
@@ -17,8 +19,10 @@ from sqlalchemy import select
 from cosmic.core.config import Settings
 from cosmic.db.engine import Database
 from cosmic.db.schema_trading import ledger_entries, ledger_txns
-from cosmic.trading import ledger
+from cosmic.trading import ledger, venue_balance
+from cosmic.trading.accounts import get_account
 from cosmic.trading.brokers.mt5_bridge import HfmBridgeAdapter
+from tests.helpers import principal_for
 from tests.mt5_emulator import MT5Emulator
 from tests.trading.test_hfm import (
     XAU,
@@ -163,8 +167,8 @@ async def test_what_happens_in_one_instant_is_told_apart(
     settings: Settings, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Qodo's review of PR #15: a trade that closes in the very instant a check that passed
-    began, but after it. The times are equal; which came first is told by the IDs, which only
-    increase. The test's clock stands still between the moves of ``_at``."""
+    began, but after it, is still booked; one that such an instant's sum holds is not booked
+    again. The test's clock stands still between the moves of ``_at``."""
     emu = MT5Emulator()
     emu.cent_profits, emu.cent_rounding = True, ROUND_CEILING
     h = await build(settings, db, emu)
@@ -201,3 +205,43 @@ async def test_what_happens_in_one_instant_is_told_apart(
         *earlier, (kind, _, amount) = await _roundings(h)
         assert earlier == booked
         assert (kind, amount) == (ledger.CENT_ROUNDING, D("0.008"))
+
+
+@pytest.mark.parametrize("before_ms", [0, 20])
+async def test_an_acceptance_holds_what_closed_before_it(
+    settings: Settings,
+    db: Database,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    before_ms: int,
+) -> None:
+    """Qodo's second review of PR #15: the portal books the owner's acceptance, the worker the
+    trades, and two programs' IDs do not say which came first. A trade closes and the owner
+    accepts Exness's balance in the same instant, or the portal had taken its time 20 ms before
+    and waited: the trade is in the balance accepted, its rounding is not booked again."""
+    emu = MT5Emulator()
+    emu.cent_profits, emu.cent_rounding = True, ROUND_CEILING
+    h = await build(settings, db, emu)
+    async with bridge_running(db, h.env.clock, emu, tmp_path):
+        await open_account(h)
+        await _at(h, "4100.989")
+        await _buy(h)
+        emu.balance += D("5.00")  # money put in from outside: the check fails on it alone
+        await next_report(emu)
+        assert len(await h.reconcile()) == 1
+        await _fallen_to(h, "4098.991")  # -1.998, booked -1.99
+        await next_report(emu)
+        mine = ledger.uuid7
+        with monkeypatch.context() as m:  # the other program's ID, which sorts before the fill's
+            m.setattr(ledger, "uuid7", lambda: uuid.UUID(int=mine().int - (3_600_000 << 80)))
+            async with db.transaction() as conn:
+                account = await get_account(conn, account_id=h.env.account_id)
+                await venue_balance.accept(
+                    conn,
+                    account,
+                    actor=principal_for(h.env.owner, h.env.clock).actor,
+                    now=h.env.clock.now() - timedelta(milliseconds=before_ms),
+                )
+        assert await h.reconcile() == ()
+        assert await _roundings(h) == []
+        assert await h.book("CASH", "USD") + await h.book("UNMANAGED", "USD") == emu.balance
