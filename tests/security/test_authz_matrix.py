@@ -33,6 +33,7 @@ ACCESS = {
     "/strategies/library/{key}": "V",
     "/golive": "V",
     "/ops": "V",
+    "/health": "V",  # S141e: System health, green or red for each part
     "/ai": "V",
     "/ai/connections": "O",  # AI API keys: ADMINISTER_SYSTEM
     "/brokers": "O",  # Broker Connections (S83): ADMINISTER_SYSTEM
@@ -221,6 +222,9 @@ async def test_privileged_posts_refused_for_viewer(settings: Settings, db: Datab
             "/golive/revoke",
             "/golive/auto-trader",
             "/golive/auto-trader/stop",
+            "/health/watchdog",  # S141e
+            "/health/watchdog/remove",
+            "/health/access-token",
         ):
             r = await c.post(
                 path,

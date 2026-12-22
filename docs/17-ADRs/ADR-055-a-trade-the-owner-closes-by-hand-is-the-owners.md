@@ -1,6 +1,6 @@
 # ADR-055: A trade the owner closes by hand is the owner's
 
-- **Status:** proposed, 2026-12-11 (S141c, the owner's request of that day). It changes what the robots' records and their measured edge count, so it goes live only with the owner's OK.
+- **Status:** live since 2026-12-16, 14:36 UTC, on the owner's typed "deploy S141c" (f0fe6eb). Written 2026-12-11 (S141c, the owner's request of that day). It changes what the robots' records and their measured edge count.
 - **Context:** on 2026-12-09 the owner closed Robot A's trade T-20261209-AEKW by hand in MT5, on purpose, to see how the robot handles it. Production showed (read-only, 2026-12-11):
   - **Detected** in about 5 s: Exness's deal at 12:53:58 UTC, the stop seen gone at 12:54:02, the close booked from Exness's own deal at 12:54:03 by the next order cycle (`reconcile.adopt_venue_close`, S71 and S86).
   - **Booked exactly:** +14.22 USD, Exness's own profit for that deal (commission and swap 0); the three reconciliations after it passed; it counted in the day and in Robot A's limits.

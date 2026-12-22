@@ -142,3 +142,13 @@ The owner's rule (2026-11-12): an order leaves for HFM within one second of its 
   - The server cancels it when its time is up.
 - **Where:** terminal 3's demo bridge (`exness-demo`) only. The server never sends such an order to an older bridge: an older bridge would take it as a limit and fill it at once.
 - **Nothing to set.** Installing it is the same as every version.
+
+## Version 18: the time limit looked at again, and a capped log (S141e)
+
+- **Why:**
+  - An order that must leave within its time (`ttl_ms`, version 8) was checked as its command started. Before MT5 is asked, the bridge looks the order up in the account's history (never twice), which took up to 0.2 s (Qodo's review of 2026-12-15). The news guard's window opens 15 minutes before the news, so this was harmless, but "never late" should hold to the moment the order is sent.
+  - `bridge.log` had no cap: it grew for as long as the bridge ran (the reliability report of 2026-12-13).
+- **Now:**
+  - The time limit is looked at again at the very moment MT5 is asked. Past it, the order fails with "late: … nothing was sent", as before.
+  - `bridge.log` holds at most 10 MB. It then becomes `bridge.log.1`, the older ones move up to `bridge.log.5`, and the oldest is dropped: 60 MB at most. If Windows refuses the move (the file held open by another program), every line still goes to `bridge.log`, and the move is tried again a minute later.
+- **Nothing to set.** Installing it is the same as every version, while gold is closed.

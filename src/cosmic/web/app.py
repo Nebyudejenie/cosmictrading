@@ -35,6 +35,7 @@ from cosmic.web.routes import (
     portal,
     rehearsal,
     research,
+    system_health,
     trading,
 )
 from cosmic.web.security import (
@@ -95,6 +96,7 @@ def create_app(
     install_error_handlers(app)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     app.include_router(health.router)
+    app.include_router(system_health.router)
     app.include_router(auth.router)
     app.include_router(portal.router)
     app.include_router(market.router)

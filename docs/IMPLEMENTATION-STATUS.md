@@ -4032,6 +4032,8 @@ The owner's decision of 2026-12-15: "make Robot B's order step faster. No rule, 
 
 ## S141c — A trade the owner closes by hand is the owner's (2026-12-11)
 
+**Live since 2026-12-16, 14:36 UTC** (f0fe6eb, the owner's typed "deploy S141c").
+
 The owner closed Robot A's trade T-20261209-AEKW by hand in MT5 on 2026-12-09, on purpose, and asked for evidence on five points; production showed it detected in about 5 s, booked exactly (+14.22 USD, Exness's own deal), counted in the day and the limits, and the robot going on, but counted as Robot A's own win everywhere it is judged and told in three messages that never said the owner closed it (ADR-055).
 - **The mark:** `trading.hand_close.closed_by_owner`, from the exit's own first event (`closed_by_hand`, written as the broker's deal is booked), so past trades are read the same; a new review records `closed_by_owner`.
 - **Not in the robot's record:** the learning card and its Telegram card (`learning._closed`), Robot A's measured edge (`edge.robot_a`), the morning report's won, lost and R (`morning.closed_trades`, its own line "closed by you in MT5"), the training page's statistics, for the rules it lists, Robot B's (`gold_training.report`; the trade stays listed, "closed by you in MT5", its CSV outcome CLOSED BY OWNER; Robot A's rule is not on that page).
@@ -4046,6 +4048,8 @@ The owner closed Robot A's trade T-20261209-AEKW by hand in MT5 on 2026-12-09, o
 - **GitHub's automatic check is green again:** every test passed there, but its last step failed on three style notes of an older shellcheck (0.9.0, SC2015) in the deploy scripts. The three lines are written as if/then, with the same logic.
 
 ## S141d — The news guard (2026-12-11)
+
+**Live since 2026-12-17, 18:51 UTC** (239b5cb, the owner's typed "deploy S141d").
 
 The owner asked twice on 2026-12-11 whether the robots skip new trades around big US news, and then typed "build the news guard", as its own slice after S141c (ADR-056).
 - **The calendar:** `trading.news`, the official dates of the US jobs report and the CPI (the BLS schedules, 8:30 a.m. New York), of GDP with the PCE prices (the BEA's schedules, released together at 8:30 a.m., one window) and of the Fed's decisions (the Federal Reserve's meeting calendar, 2:00 p.m. on the second day), December 2026 to December 2027 (48 releases), read 2026-12-11; New York time to UTC with its own clock. The rest of December 2026: GDP with PCE on the 23rd, 13:15 to 13:45 UTC.
@@ -4122,3 +4126,91 @@ The owner's command of 2026-12-21: "Both robots trade NOW on their demos, with t
 - **Robot B, its smallest trade:** it stood still from 2026-12-18 12:25 UTC at 65.29 USD, its smallest trade (1 ounce, about 2.00 USD at its stop) being 3.06 % of its money, over the 3 % a demo allowed the broker's smallest trade (`adaptive_risk.CONSTANTS`, `probe_max`). A demo now allows it up to 5 %, the ceiling no demo trade passes: Robot B trades 1 ounce down to about 40 USD. A real account is unchanged (0: no trade below the minimum).
 - **Unchanged:** stop-loss and take-profit held by Exness, the daily loss limits (A 100 USD, B 30 USD), the news guard, every risk check (R01-R20), the stops for good, the account's lock after 10 losses in a row; no migration.
 - **Tests:** `tests/unit/test_gold_trend_buy.py` (option a: the 4-hour trend UP and the 1-hour DOWN is a BUY, nothing with both trends; the SELL mirror; the 4-hour trend against the turn: nothing, and why); `tests/trading/test_owner_command_2026_12_21.py` (Robot B at 65.29 and at 40.00 USD buys 1 ounce with its stop and target at Exness; at 39.99 its own size refuses, and says why; all three fail with the 3 % cap); `tests/unit/test_adaptive_risk.py` and `tests/trading/test_gold_trend_test.py` updated.
+
+## S141e — Reliability: an outside watchdog, long-run alarms, System health (2026-12-13)
+
+The owner's reliability request of 2026-12-11: "safety work, allowed under my 10 Dec stop" (ADR-057). Every alarm that existed was listed for them, with its trigger, its speed to Telegram and its test, in the reliability report of 2026-12-13.
+- **The outside watchdog:** the owner's own free Healthchecks.io check.
+  - Every minute the worker sends it "alive" (`ops.watchdog`, the job `ops.watchdog_ping`). When Telegram's own sending has stopped, it sends "failed" and why, and the owner hears it by email. Stopped means a message waiting over 10 minutes, one failed in the last hour, or the bot silent for 5 minutes. It is judged only where an owner is linked to Telegram (never on staging, which runs no bot).
+  - The check's own grace time (10 minutes) tells the owner when the signal stops: the server, the worker, the database, the home internet or the power down.
+  - The ping address is typed by the owner on the System health page with their code. It is sealed at once and shown, and audited, only by its last four characters. Only `https://hc-ping.com/…` is accepted (`notify.watchdog`).
+  - If the check cannot be reached for 10 minutes, a WARNING here.
+- **Long-run alarms** (`ops.long_run`, the job `ops.long_run_health`, every 5 minutes):
+  - the disk's 14-day trend (sampled hourly into `ops_samples`, migration 0043): a WARNING 60 days before 85 % is used, CRITICAL 21 days before;
+  - the domain's expiry date (RDAP) and the site certificate's (a handshake), read daily; the Cloudflare access token's, typed by the owner. Each warned at 45/14 days, the certificate at 14/5;
+  - the AI approvals, 7 days before the last one in use ends;
+  - Telegram's sending stopped: CRITICAL.
+- **Releases** now remove the old programs' images, and the build cache older than 7 days (`deploy.sh`, once the release is healthy). They keep the newest three, and every program production or staging ran in its last three releases (one Docker for both: a rollback always finds its program). About 30 GB of the disk's 49 % today is old programs.
+- **The System health page** (`/health`, "System health" in the menu; the former page is "Operations" under More): GREEN or RED for each part, the time of its last good signal, and why it is red. The parts are:
+  - the website, the database, the worker, Telegram;
+  - the morning report, the backups, the restore drill;
+  - terminals 1–3, Exness gold prices;
+  - each robot, and each robot's books against Exness;
+  - the disk; the domain, certificate and access token; the AI approval;
+  - the outside watchdog, and the alarms.
+
+  A silent bridge is red, never "market closed".
+- **A robot that stands still says so** (added 2026-12-19). On 2026-12-18 at 12:25 UTC Robot B's 65.29 USD fell under the 66.67 its own size rule needs for the smallest trade (one ounce loses 2.00 USD at its stop, and that may be at most 3 % of its money). It refused 17 setups that afternoon. With nothing open its money could not change by itself, and the owner only read "17× the robot's own size". Now `hfm_demo.stands_still` asks the question by the same rule as the decision, read-only:
+  - the morning report says BLOCKED, what it has and what it needs;
+  - System health shows the robot red, and its card says it;
+  - one message a day, as it refuses a setup.
+
+  Nothing about its size or its trades changes.
+- **Robot B's START says what its smallest trade needs, and STARTED gives its run's own amounts** (added 2026-12-21; the independent review of S141k, START-1 and PAGE-3). Since S141k a START below 50 USD is granted, and from 50 to 66.67 USD it always was, yet such a run opens nothing; and START WHEN READY was worded, and its STARTED message sent, with the amounts of 100 USD (at 45 USD: "a stop after 60.00 lost", when its run stops after 27.00). Now:
+  - each START and START WHEN READY on the gold page says what its smallest trade loses at its stop now, the least money its own size rule allows that on, and, when its money is known and under that, that it would start but open nothing (`hfm_demo.smallest`, the same reading `stands_still` now uses);
+  - an approved START WHEN READY says its terms in % (10 % a trade, 30 USD a day at most, a stop after 60 % lost, of its balance then, at most 100 USD), with the amounts on 100 USD given as such;
+  - the STARTED message is built from the run it was granted (`robot_setup._start`): its money, its share, at most what a trade, a day and in all.
+
+  No rule changes: such a run is granted and fails closed, as before.
+- **The alarms that had no test have one** (added 2026-12-19, the owner's order of that day), and four faults found by writing them are fixed (ADR-057 §6):
+  - the fast lanes of the robots' own Exness terminals are watched, each by its own report (`market.jobs._lanes`): since S125 only the owner's terminal was, and once closed it was told as "still sends its report";
+  - the audit alarm says that new trades are refused on every account while it is open (R15 does that);
+  - the "unprotected remainder" alarm ends once a stop covers the remainder (`execution/protection.py`);
+  - a failed safety check says why ("Algo Trading is off in MT5"), not "DEGRADED" (`brokers/hfm_check.py`).
+- **Bridge 18** (ADR-057 §7), installed on the Windows computer while gold is closed; the server needs nothing of it:
+  - `bridge.log` is capped at 10 MB, with the five before it kept (60 MB at most); a move Windows refuses keeps every line and every older file, and is tried again a minute later (`_CappedLog`);
+  - an order's time limit is looked at again at the very moment MT5 is asked (`Bridge._order_send`; Qodo's review of 2026-12-15).
+- **The Auto-trader page shows SELL trades too** (the owner's OK of 2026-12-16). It was written before shorts and left every SELL out: 27 closed trades for Robot B, where its own card said 37. A SELL's prices, result and stop are read its own way, and a Side column tells them apart.
+- **The independent review of S141e (2026-12-22; two reviewers that did not write it, each finding checked by a third): no P0 or P1; four P2, all fixed:**
+  - System health showed a terminal green on a fresh report alone, while Algo Trading was off in MT5, MT5 had lost the broker, or its fast lane was silent (then no robot can send an order). Now a terminal is green only when MT5 would take an order: `system_health.terminal_part` reads `mt5_bridge.trading_off` and the lane by the lane alarm's own rule (60 s, bridges from 8).
+  - One read that failed (an unreadable risk policy) failed the whole page, Robot B's card and the morning report. Now `hfm_demo.stands_still` says the policy or gold's terms cannot be read (its decision fails closed on the same read), and each group of parts is read in a savepoint of its own: a failure turns only that group red.
+  - An RDAP answer of another shape (a list, odd events) raised out of the long-run job before its alarms were judged, every 5 minutes. Now `expiry.expiry_in` takes any shape as no date, the certificate's date is guarded the same way, and each reader in `ops.long_run_health` fails alone.
+  - Bridge 18's log: after a refused move of an older file, the next move put bridge.log onto bridge.log.moving and its lines were lost. Now the earlier move is finished first, and until it can be every line still goes to bridge.log.
+- **Tests:**
+  - `tests/unit/test_reliability.py`: the ping address's checks; a refused address never called; the disk's forecast; the RDAP date; the public host and its domain.
+  - `tests/integration/test_reliability.py`:
+    - the address sealed and the signal "alive", or "failed" with the reason, when a Telegram message waits 11 minutes; the same as a CRITICAL here;
+    - the watchdog out of reach: no alarm at 9 minutes, a WARNING at 10, resolved when it answers; nothing sent without an address;
+    - the disk's WARNING, CRITICAL, or nothing when not growing; the expiry dates at 100, 30 and 10 days; the AI approval 3 days before it ends;
+    - samples once an hour, expiry dates once a day, an unread date never stored;
+    - the database keeps every address and sample (one in use; no delete; no change; known measures only).
+    - where no owner is linked to Telegram (staging), no Telegram alarm; once linked, a silent bot is one;
+    - both jobs as the worker runs them (every minute at safety priority; every five minutes after trading), the dates read and their alarm raised.
+  - `tests/e2e/test_system_health.py`:
+    - the page green and red by part (a worker heartbeat 2 minutes old red, and why);
+    - the owner's address set (refused unless at hc-ping.com; never on the page; its last four only, in the audit too), the watchdog green after a signal, then removed;
+    - the access token's date (21 days red, a year green, a wrong date refused);
+    - the menu;
+    - a viewer reads the page and sets nothing.
+  - `tests/unit/test_deploy_artifacts.py`: the release's cleanup, run against a fake Docker: the newest three and both roots' last three releases kept, the others removed; a failed listing removes nothing and the release still succeeds.
+  - The authz matrix classifies `/health` and its three forms.
+  - `tests/trading/test_robot_b_stands_still.py`: with 66.66 USD no trade, one message a day, and the morning report, System health and the card say why; with 66.67 it trades and none of them says it. Both STARTED messages give the run's own amounts. At 45 USD: the page's START WHEN READY says what its smallest trade needs and that it would stand still, the approval its terms in %, and STARTED 4.50 a trade and a stop after 27.00.
+  - `tests/trading/test_trader_page_sides.py`: a SELL beside a BUY, open and closed.
+  - The alarms that had none (`tests/alarms.py` reads an alarm as the owner gets it, on the portal and on Telegram):
+    - `tests/integration/test_alarms.py`: the audit chain broken (a stored event altered) and verified again; the disk at 15 and 10 % free; the memory at 85 and 95 %, and a reading that cannot be had;
+    - `tests/integration/test_ai_gateway.py`: an outgoing AI prompt blocked, told without the blocked text;
+    - `tests/trading/test_alarms.py`: an oversell, a fill the wrong way, a fee as large as its fill (none of them booked); a stop the checks refuse; a remainder too small for a stop; an order state that cannot be;
+    - `tests/trading/test_terminal_alarms.py`: a robot's own silent lane; a closed terminal, not told as a lane; no Exness terminal reporting;
+    - `tests/trading/test_robot_alarms.py`: a failed safety check, a demo without money, an account that cannot open, a refused START WHEN READY, and Robot A's signal refused while the audit alarm is open.
+  - `tests/unit/test_mt5_bridge.py` (bridge 18): an order whose time passes while it is looked up is not sent, and not on a second delivery, while a stop after it is placed; `bridge.log` and the five before it, never a sixth, in order; a move Windows refuses loses no line and no older file, and is tried once a minute.
+- **The independent review (2026-12-13), ten findings, all fixed (ADR-057 §4):**
+  - the AI warning reads the model approvals' review dates as well as the attestations;
+  - a "failed" the watchdog took counts as reaching it, and a removed or replaced address ends the unreachable alarm;
+  - a non-numeric port is refused in words;
+  - the typed token date is never cleaned up;
+  - the disk is measured as `df` counts it;
+  - a stalled feed in market hours is red;
+  - a failed match with Exness is red at once;
+  - the morning report is green only once sent;
+  - the e2e test's two dates are a second apart.
+  - Tests: `tests/unit/test_reliability.py` (port, stalled feed, failed match, df measure) and `tests/integration/test_reliability.py` (the AI's five cases and "stopped", a taken "failed", the kept date, the morning report).

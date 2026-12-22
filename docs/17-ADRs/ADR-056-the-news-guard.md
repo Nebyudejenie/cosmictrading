@@ -1,6 +1,6 @@
 # ADR-056: The news guard
 
-- **Status:** proposed, 2026-12-11 (S141d, the owner's "build the news guard", typed by them that day). It changes when a new trade may open, so it goes live only with the owner's OK.
+- **Status:** live since 2026-12-17, 18:51 UTC, on the owner's typed "deploy S141d" (239b5cb). Written 2026-12-11 (S141d, the owner's "build the news guard", typed by them that day). It changes when a new trade may open.
 - **Context:** the owner asked whether both robots skip new trades 15 minutes before and after big US news (jobs data, inflation, Fed decisions). They did not: no news window had ever been set (13 versions of the risk policy, none with one; R13 had refused 0 of 307 checks), and no economic calendar was connected. On 2026-12-09 at 19:00:01 UTC, the second of the Fed's decision, Robot A sent a BUY; Exness requoted it.
 
 ## Decision

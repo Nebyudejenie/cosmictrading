@@ -76,7 +76,7 @@ COMMANDS = (
     "/gold",
 )
 # Never opened by the crawl: leaving, and what is not a page (files, the bridge's own API)
-NOT_PAGES = ("/logout", "/static/", "/api/", "/bridge/", "/health", "/ready", "/metrics")
+NOT_PAGES = ("/logout", "/static/", "/api/", "/bridge/", "/healthz", "/ready", "/metrics")
 # Pages as they read right after one of the owner's presses: reached by a redirect, not a link
 AFTER_A_PRESS = (
     "/?balance=accepted",

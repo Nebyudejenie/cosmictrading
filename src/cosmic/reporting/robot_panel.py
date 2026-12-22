@@ -75,6 +75,7 @@ class Robot:
     ticket: Any | None = None  # the owner's approval waiting for its next trade (S85)
     last_decision: Any | None = None
     learning: learning.Card | None = None  # S124: a demo in learning mode, its card
+    still: str | None = None  # S141e: its money is too small for its smallest trade
 
     @property
     def own_day(self) -> bool:
@@ -430,6 +431,7 @@ async def build(conn: AsyncConnection, now: datetime) -> Panel:
                 trades_today=int(trades_today or 0),
                 ticket=await predictions.waiting(conn, m.id, now, expire=False),
                 learning=await learning.card(conn, m) if learning.on(account) else None,
+                still=await hfm_demo.stands_still(conn, m, account, now),
                 last_decision=(
                     await conn.execute(
                         select(gold_hfm_decisions)

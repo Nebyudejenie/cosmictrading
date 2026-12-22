@@ -1,6 +1,6 @@
 # ADR-054: A trade's own result, and a demo's free margin
 
-- **Status:** proposed, 2026-12-10 (S141b). Decisions 1 and 2 change what the robots count and what Robot B may open, so they go live only with the owner's OK.
+- **Status:** live since 2026-12-15, 06:21 UTC, on the owner's typed "deploy S141b" (f1435c4). Written 2026-12-10 (S141b). Decisions 1 and 2 change what the robots count and what Robot B may open.
 - **Context:** faults in how trades are recorded and allowed, three found while answering Qodo's review of PR #8 and one by this slice's own review. All are older than S141.
   - **The books hold one average cost.** An account's position in gold has one average entry price (`fills.apply_fill`), and a trade's review took its result from it. With two trades open at once, a part of one's result was written to the other: ounces bought at 4100 and 4104, the first closed at 4101, read as 1.00 lost instead of 1.00 won. The total was always right. Of the robots' 17 closed trades up to 2026-12-10, two overlapped (2026-12-08); each was recorded 0.021 USD off, and no win or loss changed places.
   - **The books hold a demo CFD as if paid in full** (ADR-028), and the cash check (R07) read their cash. With 1 ounce bought, that cash is about 3,700 USD below zero, so a second BUY was always refused: three times since 2026-11-30 ("needs 7.56 … free cash is -3684.83"). With 1 ounce sold, it is as much above zero, so for a second SELL the check said nothing. Robot B's rule allows two trades open.

@@ -82,11 +82,11 @@
   <h2>Open trades</h2>
   {% if b.open %}
   <div class="scroll"><table>
-    <thead><tr><th scope="col">Market</th><th scope="col" class="num">Size</th><th scope="col" class="num">Bought at</th><th scope="col" class="num">Now</th><th scope="col" class="num">Result now</th><th scope="col" class="num">Stop</th><th scope="col" class="num">If the stop hits</th><th scope="col">Open for</th></tr></thead>
+    <thead><tr><th scope="col">Market</th><th scope="col">Side</th><th scope="col" class="num">Size</th><th scope="col" class="num">Opened at</th><th scope="col" class="num">Now</th><th scope="col" class="num">Result now</th><th scope="col" class="num">Stop</th><th scope="col" class="num">If the stop hits</th><th scope="col">Open for</th></tr></thead>
     <tbody>
     {% for o in b.open %}
       <tr><td><strong>{{ o.market }}</strong> {% if o.auto %}<span class="tag tag-sim">AUTO</span>{% endif %}</td>
-        <td class="num">{{ o.quantity|dec }}</td><td class="num">{{ o.entry|dec(2) }}</td><td class="num">{{ o.price_now|dec(2) }}</td>
+        <td>{{ o.side }}</td><td class="num">{{ o.quantity|dec }}</td><td class="num">{{ o.entry|dec(2) }}</td><td class="num">{{ o.price_now|dec(2) }}</td>
         <td class="num {{ 'pos' if o.result_now and o.result_now > 0 else ('neg' if o.result_now and o.result_now < 0 else '') }}">{{ o.result_now|signed }}</td>
         <td class="num">{{ o.stop|dec(2) }}</td><td class="num neg">{% if o.loss_if_stopped is not none %}−{{ o.loss_if_stopped|dec(2) }}{% else %}—{% endif %}</td>
         <td>{{ since(o.opened_at, now) }}</td></tr>
@@ -148,12 +148,12 @@
   <h2>Trade history</h2>
   {% if b.closed %}
   <div class="scroll"><table>
-    <thead><tr><th scope="col">Closed</th><th scope="col">Market</th><th scope="col">Who</th><th scope="col" class="num">Size</th><th scope="col" class="num">Bought</th><th scope="col" class="num">Sold</th><th scope="col" class="num">Result</th><th scope="col">How it ended</th></tr></thead>
+    <thead><tr><th scope="col">Closed</th><th scope="col">Market</th><th scope="col">Who</th><th scope="col">Side</th><th scope="col" class="num">Size</th><th scope="col" class="num">Bought</th><th scope="col" class="num">Sold</th><th scope="col" class="num">Result</th><th scope="col">How it ended</th></tr></thead>
     <tbody>
     {% for c in b.closed %}
       <tr><td>{{ c.closed_at|ts }}</td><td><strong>{{ c.market }}</strong> <span class="muted">{{ c.code }}</span></td>
         <td>{% if c.auto %}<span class="tag tag-sim">AUTO</span>{% else %}you{% endif %}</td>
-        <td class="num">{{ c.quantity|dec }}</td><td class="num">{{ c.entry|dec(2) }}</td><td class="num">{{ c.exit|dec(2) }}</td>
+        <td>{{ c.side }}</td><td class="num">{{ c.quantity|dec }}</td><td class="num">{{ c.bought|dec(2) }}</td><td class="num">{{ c.sold|dec(2) }}</td>
         <td class="num result {{ 'pos' if c.pnl > 0 else ('neg' if c.pnl < 0 else '') }}"><strong>{{ c.pnl|signed }}</strong> {{ '✅' if c.outcome == 'WIN' else ('❌' if c.outcome == 'LOSS' else '') }}</td>
         <td>{{ c.how }}</td></tr>
     {% endfor %}

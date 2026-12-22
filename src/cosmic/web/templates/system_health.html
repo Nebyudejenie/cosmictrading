@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% from "_macros.html" import code_field %}
+{% block title %}System health · COSMICTRADING QUANT{% endblock %}
+{% block content %}
+<h1>System health</h1>
+{% if request.query_params.get("watchdog") == "set" %}<p class="pos" role="status">✓ Your outside watchdog is set: the server sends it its alive signal every minute.</p>{% elif request.query_params.get("watchdog") == "removed" %}<p class="pos" role="status">✓ The outside watchdog's address is removed: no signal is sent.</p>{% elif request.query_params.get("token") == "set" %}<p class="pos" role="status">✓ The access token's expiry date is saved.</p>{% endif %}
+<p role="status"><strong>{{ "All green" if red == 0 else red ~ " part" ~ ("s" if red != 1 else "") ~ " red" }}</strong> · as of {{ now.strftime("%d %b %H:%M:%S") }} UTC. A part is green when its last good signal is recent enough; a red part says why.</p>
+<div class="scroll"><table>
+  <thead><tr><th scope="col">Part</th><th scope="col">State</th><th scope="col">Last good signal (UTC)</th><th scope="col">Detail</th></tr></thead>
+  <tbody>{% for p in parts %}<tr><th scope="row">{{ p.name }}</th><td><span class="pill {{ 'pill-on' if p.ok else 'pill-bad' }}"><span class="dot" aria-hidden="true"></span>{{ "GREEN" if p.ok else "RED" }}</span></td><td>{{ p.last_good.strftime("%d %b %H:%M:%S") if p.last_good else "—" }}</td><td>{{ p.detail }}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% if principal.has("ADMINISTER_SYSTEM") %}
+<section class="card" aria-labelledby="dog-h">
+  <h2 id="dog-h">Outside watchdog</h2>
+  <p>A free check at Healthchecks.io receives the server's "alive" signal every minute. If the signal stops (the server, the home internet or the power is down), it tells you by email. If Telegram stops sending, the server tells it that it failed, and why.</p>
+  {% if dog %}<p>In use: the address ending …{{ dog.last4 }}, set {{ dog.set_at.strftime("%d %b %Y %H:%M") }} UTC.</p>{% endif %}
+  <form method="post" action="/health/watchdog" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="dog-address">Your check's ping address (it starts with https://hc-ping.com/)</label>
+    <input id="dog-address" name="address" type="url" required maxlength="300" autocomplete="off" spellcheck="false">
+    {{ code_field(mfa_fresh, "code-watchdog") }}
+    <button type="submit">{{ "Replace the address" if dog else "Start the signal" }}</button>
+  </form>
+  {% if dog %}<form method="post" action="/health/watchdog/remove" class="hero-actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{ code_field(mfa_fresh, "code-watchdog-remove") }}
+    <button type="submit" class="secondary">Stop the signal</button>
+  </form>{% endif %}
+</section>
+<section class="card" aria-labelledby="token-h">
+  <h2 id="token-h">Cloudflare access token</h2>
+  <p>The bridge's internet way and the releases use it, and it lasts a year. Its date cannot be read without its secret: copy it from Cloudflare (Zero Trust, Access, Service auth), and the page warns you 45 days before.</p>
+  <form method="post" action="/health/access-token" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="token-date">It expires on</label>
+    <input id="token-date" name="expires" type="date" required>
+    {{ code_field(mfa_fresh, "code-token") }}
+    <button type="submit">Save the date</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

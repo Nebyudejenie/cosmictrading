@@ -40,6 +40,7 @@
   {% endif %}
   {% for r in robots.robots %}{% set res = r.outcome %}{% set g = r.goal %}
   <p role="status"><strong>{{ r.status.replace("_", " ") }}</strong> — {{ r.name }} · {{ r.account_alias }}: {{ "DEMO account" if r.demo else "NOT A DEMO ACCOUNT" }}; {{ r.broker }} {{ "connected" if r.broker_ok else "NOT REPORTING" }}; MT5 {{ "connected, trading allowed" if r.mt5_ok else "NOT READY" }}{% if r.rules %}; {{ r.rules.status_reason }}{% endif %}.</p>
+  {% if r.still and r.status == "RUNNING" %}<p class="neg" role="alert"><strong>{{ r.short_name }} stands still:</strong> {{ r.still }}.</p>{% endif %}
   <div class="hero-grid">
     <div><span class="k">Balance · equity</span><span class="v">{{ r.balance|dec(2) if r.balance is not none else "—" }}</span><span class="s">equity {{ r.equity|dec(2) if r.equity is not none else "—" }}; the robot's amount {{ r.mandate.capital|dec(2) if r.mandate.capital else "—" }}</span></div>
     <div><span class="k">Today, net</span><span class="v">{{ res.today|dec(2) if res else "—" }}</span><span class="s">loss limit {{ r.mandate.day_limit|dec(2) }}: {{ r.loss_used|plain }} % used; {{ r.budget|dec(2) }} of today's risk budget left</span></div>

@@ -16,6 +16,7 @@ from cosmic.db.engine import Database
 from cosmic.db.schema import incidents
 from cosmic.db.schema_ai import ai_provider_state, ai_usage
 from tests.ai_fake import FakeAI
+from tests.alarms import alarm, on_telegram, told
 from tests.helpers import make_user, principal_for
 
 GROQ_KEY = "gsk_" + "k" * 40
@@ -425,8 +426,16 @@ async def test_outbound_scanner_blocks(
     fake = FakeAI()
     await setup_routes(db, ai_settings, clock)
     gw = AIGateway(db, clock, ai_settings, transport=fake.transport(), retry_base_seconds=0)
+    await on_telegram(db)
     r = await gw.run(task(content=content, classification=classification))
     assert r.status == "BLOCKED" and fake.calls == []
+    # S141e: the owner is told, and what was blocked is not repeated to them
+    said = await alarm(db, "ai.outbound_blocked:market_researcher")
+    assert said is not None
+    assert (said.severity, said.category, said.status) == ("WARNING", "SECURITY", "OPEN")
+    assert said.title == "AI request blocked by the outbound scanner"
+    assert said.sent == told("WARNING")
+    assert content not in str(said.says)
 
 
 async def test_keys_only_in_auth_header_never_in_usage_or_body(

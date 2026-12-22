@@ -39,6 +39,7 @@ same engine and replaces the reading above for robots started since:
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import ROUND_CEILING, ROUND_DOWN, Decimal
 from typing import Any
@@ -49,7 +50,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from cosmic.audit.service import Actor
 from cosmic.core import exness_only
 from cosmic.core.config import Settings
-from cosmic.core.errors import ConflictError
+from cosmic.core.errors import ConflictError, NotFoundError
 from cosmic.core.ids import uuid7
 from cosmic.core.money import ZERO
 from cosmic.db.engine import Database
@@ -313,6 +314,127 @@ async def balance_base(conn: AsyncConnection, account: Account, now: datetime) -
         balance += p.quantity * p.avg_cost  # what the books paid (a short: received) for it
         equity += p.quantity * mark
     return min(balance, equity)
+
+
+def _needs(loss: Decimal, kind: adaptive_risk.Kind) -> Decimal | None:
+    """The least money on which a robot's own size rule allows a trade that loses ``loss`` at its
+    stop, to the cent above; None when the rule allows no such trade."""
+    most = adaptive_risk.constants(kind).probe_max
+    return (loss / most).quantize(Decimal("0.01"), ROUND_CEILING) if most > 0 else None
+
+
+def too_small(
+    chosen: adaptive_risk.RiskChoice, money: Decimal, kind: adaptive_risk.Kind, loss: Decimal
+) -> str | None:
+    """S141e: a robot's own size refused even the broker's smallest trade, which loses ``loss`` at
+    its stop: what its money lacks, in the owner's words. None for any other answer."""
+    most = adaptive_risk.constants(kind).probe_max
+    needs = _needs(loss, kind)
+    if chosen.branch is not adaptive_risk.Branch.REJ_SIZE_BELOW_MIN or needs is None or money <= 0:
+        return None
+    return (
+        f"it has {money:.2f} USD and needs {needs:.2f}: its smallest trade would lose {loss:.2f} "
+        f"USD at its stop, more than the {(most * 100).normalize():f} % of its money that its own "
+        "size rule allows. It opens nothing until then"
+    )
+
+
+@dataclass(frozen=True)
+class Smallest:
+    """S141e: Robot B's smallest trade at the last price, shaped and costed as its decision
+    (``_decide_m1``) would: what it loses at its stop, and the money its own size rule needs."""
+
+    found: probability.Levels
+    fee: Decimal  # its costs an ounce, both ways
+    kind: adaptive_risk.Kind
+    step: Decimal
+    minimum: Decimal  # the broker's smallest trade, in ounces
+
+    @property
+    def loss(self) -> Decimal:
+        return self.minimum * (abs(self.found.limit - self.found.stop) + self.fee)
+
+    @property
+    def needs(self) -> Decimal | None:
+        return _needs(self.loss, self.kind)
+
+    @property
+    def most_pct(self) -> Decimal:
+        """The most of its money its own size rule lets that trade lose, in %."""
+        return adaptive_risk.constants(self.kind).probe_max * 100
+
+
+async def smallest(
+    conn: AsyncConnection, account_kind: str, inst: md.InstrumentView, now: datetime
+) -> Smallest | None:
+    """Robot B's smallest trade on an account of ``account_kind`` at the last price; None while
+    no price is known, or its spread is wider than its rule trades at."""
+    quote = await md.latest_quote(conn, inst.id, now)
+    if quote.bid is None or inst.tick_size is None:
+        return None
+    model = probability.MODEL
+    # its trade's shape at the last price, at the spread it was measured with
+    found = probability.levels(
+        model, analysis.BUY, quote.bid, quote.bid + model.spread, inst.tick_size
+    )
+    if isinstance(found, str):
+        return None
+    _, policy = await active_policy(conn)
+    fee = (2 * found.limit * policy.fee_bps_for(inst.venue_key) / 10_000).quantize(
+        Decimal("0.01"), ROUND_CEILING
+    )
+    step = inst.lot_size or Decimal(1)
+    return Smallest(found, fee, adaptive_risk.kind_of(account_kind), step, inst.min_qty or step)
+
+
+# The review: an unreadable risk policy failed the card, the morning report and System health.
+# Its decision reads the same, so it opens nothing either (``_decide_m1`` fails closed).
+UNREADABLE = "its risk policy or gold's terms cannot be read, and its decisions need them"
+
+
+async def stands_still(
+    conn: AsyncConnection, m: mandates.Mandate, account: Account, now: datetime
+) -> str | None:
+    """S141e: why Robot B can open nothing until its money grows, or None. Found on 2026-12-19: at
+    65.29 USD its own size refused every setup from 2026-12-18 12:25 UTC on, and no line said so.
+    With nothing open its money cannot change by itself. Only reads, by the same rule as its
+    decision (``_decide_m1``); None too while a trade is open or on its way, or when its balance or
+    a price is not known."""
+    if m.strategy_key != mandates.GOLD_M1:
+        return None
+    if flags.adaptive_risk(m.strategy_key) is not flags.Mode.ENFORCE:
+        return None
+    try:
+        inst = await md.instrument_by_key(conn, home_of(account).gold)
+    except NotFoundError:
+        return UNREADABLE
+    if await _in_flight(conn, account, inst.id):
+        return None
+    if await _held_entries(conn, account, inst.id, {str(m.id)}):
+        return None
+    money = await balance_base(conn, account, now)
+    if money is None:
+        return None
+    try:
+        small = await smallest(conn, account.kind, inst, now)
+    except (ConflictError, NotFoundError):
+        return UNREADABLE
+    if small is None:
+        return None
+    found = small.found
+    chosen = adaptive_risk.choose(
+        kind=small.kind,
+        equity=money,
+        entry=found.limit,
+        stop=found.stop,
+        take_profit=found.take_profit,
+        cost_per_unit=small.fee,
+        step=small.step,
+        minimum=small.minimum,
+        open_risk=ZERO,
+        edge=await edge.robot_b(conn, now, probability.MODEL),
+    )
+    return too_small(chosen, money, small.kind, small.loss)
 
 
 async def start_robot_b(
@@ -939,6 +1061,21 @@ async def _decide_m1(
         )
         if sizing_mode is flags.Mode.ENFORCE:
             if chosen.refused:
+                if not held:  # S141e: nothing open can change its money: the owner is told
+                    kind = adaptive_risk.kind_of(account.kind)
+                    smallest = (inst.min_qty or inst.lot_size or Decimal(1)) * unit
+                    still = too_small(chosen, equity or ZERO, kind, smallest)
+                    if still is not None:
+                        await notify_owners(  # once a day, not every setup
+                            conn,
+                            kind="gold_sim",
+                            payload={
+                                "text": f"⚠️ {controls.robot_name(m.strategy_key)} stands still: "
+                                f"{still}."
+                            },
+                            now=now,
+                            dedup_key=f"gold-hfm:{m.id}:own-size:{now:%Y-%m-%d}",
+                        )
                 return no(f"WAIT — the robot's own size: {chosen.reason}")
             qty = min(qty, chosen.quantity)
         else:

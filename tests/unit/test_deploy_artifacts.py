@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import base64
+import os
 import re
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -475,3 +477,67 @@ def test_only_one_plain_ed25519_key_and_one_address_are_taken_for_the_link(tmp_p
     assert check("ssh-ed25519 AAAAnotakey\n", "192.0.2.202") != 0
     for address in ("192.0.2.0/24", "192.0.2.999", "*", "host.example", '1.2.3.4",from="*'):
         assert check(good, address) != 0, address
+
+
+FAKE_DOCKER = """
+docker() {
+  case "$1 $2" in
+    "image ls") [ -z "${FAIL_LS:-}" ] || return 1
+      for n in 1 2 3 4 5 6 7 8 9; do echo "2026-12-0$n 10:00:00 +0000 UTC|t$n"; done ;;
+    "image rm") echo "rm $3 $4" >> "$LOG" ;;
+    "builder prune") echo "prune $3 $4 $5" >> "$LOG" ;;
+  esac
+}
+"""
+
+
+@pytest.mark.parametrize("listing_fails", [False, True])
+def test_a_release_keeps_the_last_three_programs_and_every_rollback(
+    tmp_path: Path, listing_fails: bool
+) -> None:
+    """S141e: every release's program stayed on the disk (168, 30 GB on 2026-12-11). After a
+    healthy release (never in a dry run, never after failed smoke tests) the old ones go: never
+    the newest three, nor any production or staging ran in their last three releases (they share
+    one Docker, so a staging release never takes production's rollback). A failed listing removes
+    nothing and never fails the release."""
+    deploy = (ROOT / "deploy/deploy.sh").read_text()
+    dry = deploy.index('if [ "$DRY" -eq 1 ]; then\n  echo "deploy: DRY RUN')
+    healthy = deploy.index('elif [ "$ok" -eq 1 ]; then')
+    start = deploy.index('echo "# old programs"')
+    end = deploy.index('echo "deploy: $TAG is running and healthy"')
+    assert dry < healthy < start < end < deploy.index("SMOKE TESTS FAILED")
+    production, staging, log = tmp_path / "prod", tmp_path / "staging", tmp_path / "docker.log"
+    for root, lines in (
+        (
+            production,
+            [
+                "2026-12-01T09:00:00Z deployed t0 (previous none)",
+                "2026-12-02T09:00:00Z deployed t1 (previous t0)",
+                "2026-12-03T09:00:00Z deployed t2 (previous t1)",
+                "2026-12-05T09:00:00Z deployed t4 (previous t2) UNTESTED",
+            ],
+        ),
+        (staging, ["2026-12-09T09:00:00Z deployed t8 (previous t6)"]),
+    ):
+        (root / "config").mkdir(parents=True)
+        (root / "config/deploy-history.log").write_text("\n".join(lines) + "\n")
+    script = "set -euo pipefail\n" + FAKE_DOCKER + 'TAG=t9; previous=t8; R="$STAGING"\n'
+    env = {
+        "PATH": os.environ["PATH"],
+        "LOG": str(log),
+        "STAGING": str(staging),
+        "COSMIC_RELEASE_ROOTS": f"{production} {staging}",
+        **({"FAIL_LS": "1"} if listing_fails else {}),
+    }
+    run = subprocess.run(
+        ["bash", "-c", script + deploy[start:end]], env=env, capture_output=True, text=True
+    )
+    assert run.returncode == 0, run.stderr
+    done = log.read_text().splitlines()
+    prune = "prune -f --filter until=168h"
+    if listing_fails:
+        assert done == [prune] and "none was removed" in run.stderr
+    else:  # t9, t8, t7 newest; t6 staging's rollback; t1, t2, t4 production's last three
+        assert done == [f"rm cosmictrading:{t} cosmictrading-backup:{t}" for t in ("t5", "t3")] + [
+            prune
+        ]

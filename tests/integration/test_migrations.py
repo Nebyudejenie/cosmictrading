@@ -1325,7 +1325,10 @@ async def test_metadata_matches_migrated_schema(settings: Settings, _database: s
 
 # Expression (full-text) indexes from migration 0007: Alembic cannot compare expression
 # indexes reliably, so they are checked by name below and by query plan in test_search.py.
-EXPRESSION_INDEXES = frozenset({"claims_fts", "artifacts_report_fts", "trade_intents_fts"})
+# S141e (0043): one outside watchdog address in use, an index on the expression (true).
+EXPRESSION_INDEXES = frozenset(
+    {"claims_fts", "artifacts_report_fts", "trade_intents_fts", "ops_watchdog_one_in_use"}
+)
 
 
 def _ignorable(diff: object) -> bool:

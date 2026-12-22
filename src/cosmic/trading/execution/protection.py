@@ -689,7 +689,9 @@ class ProtectionManager(ExecutionBase):
         if purpose == "STOP_LOSS" and outcome.code == "ACKNOWLEDGED":
             async with self.db.transaction() as conn:
                 await self._set_protection(conn, intent, "ACTIVE", self.clock.now())
-                for prefix in STOP_ALARMS[:2]:  # the stop is in place again (S88)
+                # The stop is in place again (S88), and it covers everything that had none: an
+                # unprotected remainder too (S141e).
+                for prefix in STOP_ALARMS:
                     await resolve_by_key(
                         conn,
                         dedup_key=f"{prefix}{intent.id}",

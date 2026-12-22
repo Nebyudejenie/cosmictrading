@@ -10,6 +10,8 @@ structlog JSON to stdout: `ts` (UTC), `level`, `event`, `logger`, `process`, `co
 - `worker_heartbeats` every 15 s; the command center, `/api/v1/status` and `/internal/metrics` show heartbeat age, and the command center lists a heartbeat older than 60 s under "needs attention". No incident row is written for it (a dead worker cannot write one). Recovery is automatic instead: the container healthcheck fails when the heartbeat file is older than 60 s, and a watchdog thread exits the worker when its loop makes no progress for 120 s, so `restart: unless-stopped` starts a fresh worker whose startup recovery resolves uncertain orders (Docker alone only *marks* an unhealthy container).
 - `/internal/metrics` (token-protected, blocked at the tunnel): process uptime, HTTP request counts by status class, job queue depth and oldest age by kind, job failures, source freshness age per source, AI calls/errors/rate-limited state per provider, AI reported cost (must be 0), orders by status, unknown orders, last reconciliation age and status per account, open incidents by severity, disk free %, DB size.
 - A full Prometheus/Grafana stack is not deployed initially (resource budget); the endpoint makes it possible later.
+- **The System health page** (S141e, ADR-057, `/health`): GREEN or RED for each part, with the time of its last good signal: the website, the database, the worker, Telegram, the morning report, the backups, the restore drill, terminals 1–3, Exness gold prices, each robot and its books against Exness, the disk, the domain, certificate and access token, the AI approval, the outside watchdog and the alarms.
+- **The outside watchdog** (S141e): the worker tells the owner's own Healthchecks.io check "alive" every minute, or "failed" and why when Telegram's own sending stops. The check tells the owner by email when the signal stops for its grace time (10 minutes): the one alarm that needs nothing of this system (runbook §16).
 
 ## 3. Incidents and alerts
 
@@ -17,7 +19,12 @@ structlog JSON to stdout: `ts` (UTC), `level`, `event`, `logger`, `process`, `co
 
 **Alerts (S11, `notify/alerts.py`).** Every alert is an `Alert` with six required answers — what happened, what is verified, what is uncertain, the risk now, what the system already did, and what the owner must do; an empty answer is rejected. `raise_incident` *requires* an `Alert` (the type checker enforces it at all 15 call sites), stores it with the incident, and notifies the owners only when the incident opens or escalates — repeats are counted, not re-sent. Alerts that are not incidents (emergency stop, blocked execution, escalated task) use the same type. Informational messages (approval requested, fills, trade closed, proposal expired) keep their own short format. `test_every_alert_answers_the_six_questions` drives a lost venue answer, a failed protective stop and the kill switch and checks every alert.
 
-**Where alerts appear.** The portal **Alerts** page (unread first, mark as read; the command center shows the unread count) — available whether or not Telegram is configured — and Telegram for owners who linked an account. Incident sources: reconciliation failed; unknown order state; protective order degraded or blocked; unprotected remainder; illegal venue transition; overfill/oversell; kill switch activated; AI billing signal; AI outbound block; audit chain broken; source stale > 3× limit; disk < 15 % / < 10 %; configuration cap breach; orders in flight at restart.
+**Where alerts appear.** The portal **Alerts** page (unread first, mark as read; the command center shows the unread count) — available whether or not Telegram is configured — and Telegram for owners who linked an account. Incident sources: reconciliation failed; unknown order state; protective order degraded or blocked; unprotected remainder; illegal venue transition; overfill/oversell; kill switch activated; AI billing signal; AI outbound block; audit chain broken; source stale > 3× limit; disk < 15 % / < 10 %; configuration cap breach; orders in flight at restart. Since S141e, well before a limit (`ops.long_run`):
+- the disk's 14-day trend, 60 and 21 days before 85 % is used;
+- the domain's, the site certificate's and the Cloudflare access token's expiry dates (45/14 days; the certificate's 14/5);
+- the AI approvals, 7 days before the last one in use ends;
+- Telegram's own sending stopped (CRITICAL; the outside watchdog emails the owner too);
+- the outside watchdog unreachable for 10 minutes.
 
 ## 4. Backups (implemented in S9; `deploy/backup/`)
 

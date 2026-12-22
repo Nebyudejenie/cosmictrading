@@ -26,12 +26,12 @@ from decimal import ROUND_CEILING, Decimal
 from enum import Enum
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.core.errors import ConflictError, NotFoundError
 from cosmic.core.money import BPS, ZERO
-from cosmic.db.schema_execution import orders, post_trade_reviews, trade_intents
+from cosmic.db.schema_execution import fills, orders, post_trade_reviews, trade_intents
 from cosmic.market import data as md
 from cosmic.research.library import auto, expect, ta
 from cosmic.research.library.catalog import BY_KEY, Spec
@@ -68,6 +68,15 @@ class ClosedTrade:
     pnl: Decimal
     how: str  # stop-loss | rule exit | take-profit | exit | closed by you in MT5
     by_owner: bool = False  # S141c: closed by the owner by hand: in the money, not the record
+    side: str = "BUY"  # S141e: SELL for a short: sold first, bought back later
+
+    @property
+    def bought(self) -> Decimal | None:
+        return self.entry if self.side == "BUY" else self.exit
+
+    @property
+    def sold(self) -> Decimal | None:
+        return self.exit if self.side == "BUY" else self.entry
 
     @property
     def outcome(self) -> str:
@@ -89,6 +98,7 @@ class OpenTrade:
     stop: Decimal | None
     result_now: Decimal | None  # before fees
     loss_if_stopped: Decimal | None
+    side: str = "BUY"  # S141e: SELL for a short (its price now is the ask, its stop above)
 
 
 @dataclass(frozen=True)
@@ -363,16 +373,39 @@ async def boards(conn: AsyncConnection, now: datetime) -> list[Board]:
     return out
 
 
+def _exit_prices() -> Any:
+    """Each trade's exit price: the average of the fills that closed it. A SELL's review written
+    before S141b holds its entry price there."""
+    qty = func.sum(fills.c.quantity)
+    return (
+        select(
+            orders.c.intent_id, (func.sum(fills.c.quantity * fills.c.price) / qty).label("price")
+        )
+        .join(fills, fills.c.order_id == orders.c.id)
+        .where(orders.c.purpose != "ENTRY")
+        .group_by(orders.c.intent_id)
+        .subquery("exit_prices")
+    )
+
+
 async def _trades(conn: AsyncConnection, board: Board, account: Account, now: datetime) -> None:
+    """Every trade the account opened, BUY and SELL (S141e: the page was written before shorts and
+    left out every SELL; an exit, the other side of an open trade, is no trade of its own)."""
+    closing = _exit_prices()
     rows = list(
         await conn.execute(
             select(trade_intents, post_trade_reviews.c.realized_pnl, post_trade_reviews.c.actual)
             .add_columns(
                 post_trade_reviews.c.created_at.label("closed_at"),
                 closed_by_owner(trade_intents.c.id).label("by_owner"),
+                closing.c.price.label("exit_price"),
             )
             .outerjoin(post_trade_reviews, post_trade_reviews.c.intent_id == trade_intents.c.id)
-            .where(trade_intents.c.account_id == account.id, trade_intents.c.side == "BUY")
+            .outerjoin(closing, closing.c.intent_id == trade_intents.c.id)
+            .where(
+                trade_intents.c.account_id == account.id,
+                trade_intents.c.effect.in_(("OPEN", "INCREASE")),
+            )
             .order_by(trade_intents.c.created_at)
         )
     )
@@ -397,10 +430,13 @@ async def _trades(conn: AsyncConnection, board: Board, account: Account, now: da
                     closed_at=r.closed_at,
                     quantity=_dec(actual.get("entry_filled")) or r.quantity,
                     entry=_dec(actual.get("entry_avg_price")),
-                    exit=_dec(actual.get("exit_avg_price")),
+                    exit=r.exit_price
+                    if r.exit_price is not None
+                    else _dec(actual.get("exit_avg_price")),
                     pnl=pnl,
                     how=_how(actual, by_owner=r.by_owner),
                     by_owner=r.by_owner,
+                    side=r.side,
                 )
             )
             cumulative += pnl
@@ -424,8 +460,13 @@ async def _trades(conn: AsyncConnection, board: Board, account: Account, now: da
         )
         stop = _dec(((r.management_plan or {}).get("stop_loss") or {}).get("stop_price"))
         q = await md.latest_quote(conn, inst.id, now)
-        result = (held * (q.bid - entry_price)).quantize(CENT) if q.bid and entry_price else None
-        risk = (held * (entry_price - stop)).quantize(CENT) if stop and entry_price else None
+        # a buy is closed at the bid; a short is bought back at the ask, its stop above its entry
+        price = q.bid if r.side == "BUY" else q.ask
+        way = 1 if r.side == "BUY" else -1
+        result = (
+            (way * held * (price - entry_price)).quantize(CENT) if price and entry_price else None
+        )
+        risk = (way * held * (entry_price - stop)).quantize(CENT) if stop and entry_price else None
         board.open.append(
             OpenTrade(
                 r.trade_code,
@@ -435,10 +476,11 @@ async def _trades(conn: AsyncConnection, board: Board, account: Account, now: da
                 r.created_at,
                 held,
                 entry_price,
-                q.bid,
+                price,
                 stop,
                 result,
                 risk,
+                r.side,
             )
         )
     # The robot's record leaves out the trades the owner closed by hand (ADR-055); the money
@@ -1195,7 +1237,7 @@ def telegram_lines(b: Board, now: datetime, e: Expectation | None = None) -> lis
     )
     for o in b.open:
         res = f"{o.result_now:+,.2f}" if o.result_now is not None else "?"
-        lines.append(f"Open: {o.market} {o.quantity} · now {res} · stop {o.stop}")
+        lines.append(f"Open: {o.side} {o.market} {o.quantity} · now {res} · stop {o.stop}")
     for w in b.watch:
         if w.distance is not None:
             lines.append(

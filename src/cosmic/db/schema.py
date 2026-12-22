@@ -167,4 +167,29 @@ notifications = Table(
     Index("notifications_pending", "created_at", postgresql_where=text("status = 'PENDING'")),
 )
 
+# S141e (migration 0043): the outside watchdog's address, sealed, and the long-run samples.
+ops_watchdog = Table(
+    "ops_watchdog",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("nonce", LargeBinary, nullable=False),
+    Column("ciphertext", LargeBinary, nullable=False),
+    Column("last4", Text, nullable=False),
+    Column("set_at", TS, nullable=False),
+    Column("set_by", Uuid, ForeignKey("users.id"), nullable=False),
+    Column("removed_at", TS),
+    Column("removed_by", Uuid, ForeignKey("users.id")),
+    Column("last_ping_at", TS),
+    Column("last_fail_at", TS),
+    Column("last_error", Text),
+)
+
+ops_samples = Table(
+    "ops_samples",
+    metadata,
+    Column("what", Text, primary_key=True),
+    Column("taken_at", TS, primary_key=True),
+    Column("value", NUM, nullable=False),
+)
+
 __all__ = ["NUM", "TS", "metadata"]

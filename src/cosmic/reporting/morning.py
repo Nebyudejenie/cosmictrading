@@ -517,6 +517,10 @@ async def robot(
             allowed, refused = False, "the trading mode is not known"
         if not allowed:
             warnings.append(f"  BLOCKED by the trading mode: {short(refused, REASON_WIDTH)}")
+        # S141e: its money is too small for its smallest trade (Robot B, 2026-12-18)
+        still = await hfm_demo.stands_still(conn, m, account, now)
+        if still is not None:
+            warnings.append(f"  BLOCKED: {still}")
     # realized results only (the day's stop and "since START"): no price needed (S140, Qodo)
     res = (
         await controls.results(conn, m, ctl, now, [], ZERO, ZERO)

@@ -202,6 +202,30 @@ elif [ "$ok" -eq 1 ]; then
     run systemctl start "$timer"
   fi
   run sh -c "echo '$(date -u +%FT%TZ) deployed $TAG (previous ${previous:-none})$untested' >> '$R/config/deploy-history.log'"
+  # S141e: every release's program stayed on the disk (168 of them, 30 GB, and 19 GB of build
+  # cache on 2026-12-11). Keep the newest KEEP_PROGRAMS, and every program production or staging
+  # ran in its last three releases (they share this machine's Docker: a rollback of either always
+  # finds its program); remove the others, and the build cache older than a week. Docker refuses
+  # to remove a program a container still uses. Never a failure of the release.
+  echo "# old programs"
+  KEEP_PROGRAMS=3
+  kept=" $TAG ${previous:-} "
+  for root in "$R" ${COSMIC_RELEASE_ROOTS:-/srv/cosmic /srv/cosmic-staging}; do
+    [ -r "$root/config/deploy-history.log" ] || continue
+    kept+="$(tail -n 3 "$root/config/deploy-history.log" | awk '{
+      for (i = 1; i < NF; i++) if ($i == "deployed" || $i == "(previous") {
+        t = $(i + 1); gsub(/[()]/, "", t); printf " %s ", t } }') "
+  done
+  {
+    docker image ls cosmictrading --format '{{.CreatedAt}}|{{.Tag}}' | sort -r |
+      awk -F'|' -v keep="$KEEP_PROGRAMS" 'NR > keep {print $2}' |
+      while read -r old; do
+        case "$kept" in *" $old "*) continue ;; esac
+        [ -n "$old" ] || continue
+        docker image rm "cosmictrading:$old" "cosmictrading-backup:$old" >/dev/null 2>&1 || true
+      done
+  } || echo "  WARNING: the old programs could not be listed; none was removed" >&2
+  docker builder prune -f --filter until=168h >/dev/null 2>&1 || true
   echo "deploy: $TAG is running and healthy"
 else
   cat >&2 <<ROLLBACK

@@ -68,7 +68,7 @@ Resume: complete the recovery checklist (reconciliation passed after the stop, n
 | Reconciliation failed | Do not resume. Open the run, compare broker vs internal items, check fills imported, contact venue if needed. |
 | Unknown order state | Wait for reconciliation; never resubmit manually; if unresolved, query the venue directly and record the outcome. |
 | AI billing signal | Provider is auto-disabled. Check the provider account for billing/credits; remove the payment method; re-attest only when free status is confirmed. |
-| Audit chain broken | Treat as a security incident: stop, preserve the database (backup now), do not "fix" rows, investigate access logs. |
+| Audit chain broken | Treat as a security incident: stop, preserve the database (backup now), do not "fix" rows, investigate access logs. While the alarm is open, check R15 refuses new trades on every account; open trades keep their stops. |
 | Secret leak suspected | Revoke/rotate the secret at the provider, replace the secret file, restart services, revoke all sessions, review audit. |
 | Disk critical | Background work pauses automatically; prune old backups per retention, check log sizes, extend the disk. |
 | Memory short | The worker measures its own container's memory against its limit every 5 minutes (S115): from 85 % in use background work pauses and an incident opens (critical from 95 %), resolved once it falls back. At the limit Docker kills and restarts the container; work in hand is retried and reconciliation runs before trading resumes. If it repeats, find the job that grows (`docker stats`, the worker log) before raising the limit in the compose file. |
@@ -661,3 +661,27 @@ The robots open no new trade 15 minutes before and after the US jobs report, the
 - **After that day** every new trade waits (R13 is UNKNOWN): no news is never assumed. Exits, stop-losses and take-profits are never held back.
 - **A date the BLS moves** (its pages say a date can change, usually at least a week before): correct it in `news.py` and release.
 - **Where the owner sees it:** the robot cockpit on the dashboard (the window now, or the next one) and the morning report (the next window, and the last that held a signal).
+
+## 16. The outside watchdog and System health (S141e, ADR-057)
+
+Every alarm of this system is sent by the system itself. The outside watchdog is the one that is not: the owner's own free check at Healthchecks.io, told "alive" by the worker every minute.
+
+**Setting it up (the owner, once):**
+1. Sign up at healthchecks.io (free) and add a check: period 1 minute, grace time 10 minutes. Its email alerts go to the address you signed up with.
+2. Copy the check's ping address. It starts with `https://hc-ping.com/`. Treat it as a secret: whoever has it can silence the check.
+3. On the dashboard, open System health, then Outside watchdog: paste the address, type your authenticator code, then "Start the signal". Within a minute the "Outside watchdog" row turns green, and the check shows "up" at healthchecks.io.
+
+**What its emails mean:**
+- **"down":** no signal for over 10 minutes. The server, its worker, the database, the home internet or the power is down. Open the dashboard: if it does not open, the server or the internet is down; if it opens, the System health page shows which part is red.
+- **"failed", with a reason:** the system runs, but Telegram's own sending has stopped. The reason says which: messages waiting, messages failed, or the bot silent. Telegram alarms do not reach you until it is fixed. The portal's Alerts page still has them all.
+
+**Changing or stopping it:** the same form replaces the address. "Stop the signal" stops it; the check at healthchecks.io then reports "down", as it should. Each change needs your code.
+
+**The access token's date:** the Cloudflare access token (used by the bridge's internet way and by releases) lasts a year, and its date cannot be read without its secret. Copy its expiry date from Cloudflare into System health, then "Cloudflare access token", with your code. The page warns 45 and 14 days before.
+
+**The disk:**
+- The worker samples it every hour. It warns 60 days, then 21 days, before 85 % is used; a release is refused from 85 %.
+- Each healthy release removes the old programs' images, and the build cache older than 7 days (`deploy/deploy.sh`). It keeps the newest three, and every program production or staging ran in its last three releases, so a rollback of either stays possible. A listing that fails removes nothing and never fails the release.
+- `docker system df` on the server shows what is left.
+
+**The System health page:** one row per part, GREEN or RED, with the time of its last good signal and why it is red. A red row is acted on as its words say. Its other alarms reach you as before: the Alerts page, and Telegram if linked.

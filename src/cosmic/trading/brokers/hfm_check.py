@@ -26,7 +26,7 @@ from cosmic.trading.brokers.base import (
     VenueOrderStatus,
 )
 from cosmic.trading.brokers.binance_check import Step
-from cosmic.trading.brokers.mt5_bridge import HfmBridgeAdapter, magic
+from cosmic.trading.brokers.mt5_bridge import HfmBridgeAdapter, magic, trading_off
 
 INSTRUMENT = "CFD:XAU/USD@HFM"
 SYMBOL = "XAUUSD"
@@ -72,7 +72,11 @@ async def _run(adapter: HfmBridgeAdapter, steps: list[Step]) -> None:
         return ok
 
     status = await adapter.venue_status()
-    why = status if status != "UNKNOWN" else (await adapter.unavailable_reason() or status)
+    why = status
+    if status == "UNKNOWN":
+        why = await adapter.unavailable_reason() or status
+    elif status == "DEGRADED":  # said to the owner as it is: "Algo Trading is off in MT5" (S141e)
+        why = trading_off(await adapter.report()) or status
     if not check("the bridge reports a connected demo terminal", status == "OPERATIONAL", why):
         return
     instrument, symbol = gold_of(adapter)

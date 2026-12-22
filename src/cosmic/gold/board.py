@@ -12,7 +12,7 @@ from typing import Any
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from cosmic.core.errors import ConflictError
+from cosmic.core.errors import ConflictError, NotFoundError
 from cosmic.core.money import ZERO
 from cosmic.db.schema_execution import trade_intents
 from cosmic.db.schema_gold import gold_hfm_decisions, gold_sim_accounts, gold_sim_decisions
@@ -34,7 +34,7 @@ from cosmic.gold import (
 )
 from cosmic.gold.home import of as home_of
 from cosmic.market import data as md
-from cosmic.trading import mandates, venue_balance
+from cosmic.trading import flags, mandates, venue_balance
 from cosmic.trading.accounts import get_account
 from cosmic.trading.brokers.mt5_bridge import ADAPTER_2, BRIDGE_2
 from cosmic.trading.policy import active_policy
@@ -504,6 +504,17 @@ class RobotBSetup:
     account_open: bool = False
     rules: controls.Controls | None = None  # S141a: its controls while it runs (PAUSE, RESUME)
     today: str | None = None  # why it opens nothing more today, RUNNING (``controls.day_stop``)
+    # S141e (the review of S141k, START-1): its smallest trade at the last price, and its money
+    # once its account is open, so its START says what that trade needs
+    smallest: hfm_demo.Smallest | None = None
+    money: Decimal | None = None
+
+    @property
+    def stands_still(self) -> bool:
+        """Its money is known and under what its smallest trade needs: a START would grant a run
+        that opens nothing until its money grows."""
+        needs = self.smallest.needs if self.smallest is not None else None
+        return needs is not None and self.money is not None and self.money < needs
 
     @property
     def stage(self) -> str:
@@ -578,14 +589,38 @@ async def robot_b_setup(conn: AsyncConnection, now: datetime) -> RobotBSetup | N
     running = await robot_setup.running(conn, now, spec)
     m = running[0] if running else None
     rules = await controls.get(conn, m.id) if m is not None else None
+    own = await robot_setup.own_account(conn, spec)
+    small, money = await _smallest(conn, spec, own, now)
     return RobotBSetup(
         await robot_setup.status(conn, now, spec),
         bool(running),
         m,
-        await robot_setup.own_account(conn, spec) is not None,
+        own is not None,
         rules,
         await _stopped_today(conn, m, rules, now) if m is not None and rules is not None else None,
+        small,
+        money,
     )
+
+
+async def _smallest(
+    conn: AsyncConnection, spec: robot_setup.Spec, account_id: Any, now: datetime
+) -> tuple[hfm_demo.Smallest | None, Decimal | None]:
+    """Robot B's smallest trade at the last price while its own size decides (S137), and its
+    money once its account is open (what START grants it of, at most 100 USD). Nothing when the
+    risk policy is unreadable: the page still shows (S141k)."""
+    if flags.adaptive_risk(spec.rule) is not flags.Mode.ENFORCE:
+        return None, None
+    account = await get_account(conn, account_id=account_id) if account_id is not None else None
+    try:
+        inst = await md.instrument_by_key(conn, spec.gold)
+        small = await hfm_demo.smallest(conn, account.kind if account else "SANDBOX", inst, now)
+    except (ConflictError, NotFoundError):
+        return None, None
+    money = await hfm_demo.balance_base(conn, account, now) if account is not None else None
+    if money is not None:
+        money = min(money, hfm_demo.ROBOT_B_AMOUNT).quantize(Decimal("0.01"), ROUND_DOWN)
+    return small, money
 
 
 @dataclass

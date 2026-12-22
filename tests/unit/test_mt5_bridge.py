@@ -1370,3 +1370,141 @@ def test_before_bridge_12_a_held_window_stopped_every_thread_that_wrote(tmp_path
         stopped.join(timeout=5)
         for h in list(log.handlers):
             log.removeHandler(h)
+
+
+# ---- version 18 (S141e): the time limit at the moment MT5 is asked, and a capped log ----------
+
+
+def test_an_order_whose_time_passes_while_it_is_looked_up_is_not_sent(tmp_path: Path) -> None:
+    """Qodo's review of 2026-12-15: the time limit was looked at only as the command started, and
+    looking the order up in the account's history (never twice) took up to 0.2 s before MT5 was
+    asked. Now it is looked at again at that moment: past it, nothing is sent, and that answer is
+    journalled, so a second delivery is never sent either. A stop, which has no limit of its own,
+    is never held to the order's before it."""
+    bridge, emu, _ = make(tmp_path)
+    read = emu.history_deals_get
+
+    def long_history(start: datetime, end: datetime) -> Any:
+        time.sleep(0.3)
+        return read(start, end)
+
+    emu.history_deals_get = long_history  # type: ignore[method-assign]
+    fast = entry(time_in_force="IOC", attached_sl="4098.40", attached_tp="4104.30")
+    late = command("c1", "SUBMIT", emu, **fast, ttl_ms=200)
+    r = bridge.run_command(late, received=time.monotonic(), lane="fast")  # in time as it starts
+    assert r["status"] == "FAILED" and r["error"] == program.LATE and not emu.sent
+    bridge.journal.record(r)
+    assert bridge.run_command(late)["error"] == program.LATE and not emu.sent
+    ok = command("c2", "SUBMIT", emu, **fast, ttl_ms=5_000)
+    r = bridge.run_command(ok, received=time.monotonic(), lane="fast")
+    assert r["result"]["status"] == "FILLED" and len(emu.sent) == 1
+    stop = entry(side="SELL", purpose="STOP_LOSS", stop_price="4097.00", limit_price="4096.00")
+    r = bridge.run_command(command("c3", "SUBMIT", emu, **stop), received=time.monotonic() - 9)
+    assert r["result"]["status"] == "PLACED" and len(emu.sent) == 2
+    (pos,) = emu.positions.values()
+    assert pos.sl == D("4097.00")
+
+
+def _capped(tmp_path: Path, own_logging: list[Any], monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The bridge's logging with a 2,000-byte cap, and its file handler."""
+    import io
+    import logging
+
+    monkeypatch.setattr(program, "LOG_BYTES", 2_000)
+    own_logging.append(program.logging_to(tmp_path, io.StringIO()))
+    (handler,) = [h for h in logging.getLogger().handlers if isinstance(h, program._CappedLog)]
+    return handler
+
+
+def _lines(tmp_path: Path, name: str) -> list[str]:
+    path = tmp_path / name
+    return path.read_text().splitlines() if path.exists() else []
+
+
+def test_bridge_log_keeps_at_most_its_cap_and_the_five_before_it(
+    tmp_path: Path, own_logging: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _capped(tmp_path, own_logging, monkeypatch)
+    for i in range(600):
+        program.log.info("line %04d of the bridge's log, about sixty bytes long", i)
+    kept = ["bridge.log", *(f"bridge.log.{n}" for n in range(1, 6))]
+    names = sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("bridge.log"))
+    assert names == sorted(kept)  # never a sixth, never one left half moved
+    for name in kept:
+        assert (tmp_path / name).stat().st_size <= 2_000 + 100
+    newest_first = [line for name in kept for line in reversed(_lines(tmp_path, name))]
+    numbers = [int(line.split("line ")[1][:4]) for line in newest_first]
+    assert numbers[0] == 599 and numbers == list(range(599, 599 - len(numbers), -1))
+
+
+def test_a_log_windows_refuses_to_move_loses_no_line_and_no_older_file(
+    tmp_path: Path, own_logging: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows refuses to move a file another program holds open. Then nothing moves (Python's own
+    rotation would have moved the older files first, and dropped the oldest at every try), every
+    line still goes to bridge.log, and the move is tried again a minute later, not at each line."""
+    handler = _capped(tmp_path, own_logging, monkeypatch)
+    now = [100.0]
+    handler.clock = lambda: now[0]
+    for i in range(200):
+        program.log.info("line %04d of the bridge's log, about sixty bytes long", i)
+    before = {n: _lines(tmp_path, f"bridge.log.{n}") for n in range(1, 6)}
+    assert all(before.values())
+    tries: list[str] = []
+    real = handler.move
+
+    def held(src: str, dst: str) -> None:
+        if src == handler.baseFilename:
+            tries.append(dst)
+            raise PermissionError(32, "The process cannot access the file")
+        real(src, dst)
+
+    handler.move = held
+    for i in range(200, 400):
+        program.log.info("line %04d of the bridge's log, about sixty bytes long", i)
+    assert len(tries) == 1  # once, then not before a minute has passed
+    assert {n: _lines(tmp_path, f"bridge.log.{n}") for n in range(1, 6)} == before
+    current = _lines(tmp_path, "bridge.log")
+    assert [line.split("line ")[1][:4] for line in current[-200:]] == [
+        f"{i:04d}" for i in range(200, 400)
+    ]
+    now[0] += 61  # the program that held it let go
+    handler.move = real
+    program.log.info("the first line after the move")
+    assert len(tries) == 1 and _lines(tmp_path, "bridge.log.1") == current
+    assert _lines(tmp_path, "bridge.log")[-1].endswith("the first line after the move")
+    assert not (tmp_path / "bridge.log.moving").exists()
+
+
+def test_an_older_log_held_open_never_costs_the_lines_waiting_to_move(
+    tmp_path: Path, own_logging: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The review: with bridge.log.3 held open, a move left bridge.log's lines in
+    bridge.log.moving, and the next move put bridge.log onto it: those lines were gone. Now the
+    earlier move is finished first; until it can be, every line still goes to bridge.log."""
+    handler = _capped(tmp_path, own_logging, monkeypatch)
+    now = [100.0]
+    handler.clock = lambda: now[0]
+    for i in range(200):
+        program.log.info("line %04d of the bridge's log, about sixty bytes long", i)
+    real = handler.move
+
+    def held(src: str, dst: str) -> None:
+        if src.endswith("bridge.log.3"):
+            raise PermissionError(32, "The process cannot access the file")
+        real(src, dst)
+
+    handler.move = held
+    for i in range(200, 800):  # ten minutes: a move is tried again every minute, and refused
+        program.log.info("line %04d of the bridge's log, about sixty bytes long", i)
+        now[0] += 1
+    handler.move = real  # the program that held it let go
+    now[0] += 61
+    for i in range(800, 802):
+        program.log.info("line %04d of the bridge's log, about sixty bytes long", i)
+    assert not (tmp_path / "bridge.log.moving").exists()
+    kept = ["bridge.log", *(f"bridge.log.{n}" for n in range(1, 6))]
+    newest_first = [line for name in kept for line in reversed(_lines(tmp_path, name))]
+    numbers = [int(line.split("line ")[1][:4]) for line in newest_first]
+    assert numbers[0] == 801 and numbers == list(range(801, 801 - len(numbers), -1))
+    assert 200 in numbers  # every line written while it was held is still there

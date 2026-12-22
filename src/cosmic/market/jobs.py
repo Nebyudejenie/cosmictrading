@@ -192,6 +192,7 @@ async def check_source_freshness(ctx: WorkerContext) -> None:
                 await _source_freshness(conn, s, now)
         for bridge, srcs in sorted(bridges.items()):
             await _bridge_freshness(conn, bridge, srcs, now)
+        await _lanes(conn, now)
 
 
 DORMANT = "HFM's code is dormant: CosmicTrading uses Exness only (S139)"
@@ -245,22 +246,48 @@ async def _source_freshness(conn: AsyncConnection, s: Any, now: datetime) -> Non
     )
 
 
-async def _lane_freshness(conn: AsyncConnection, bridge: str, now: datetime) -> None:
+async def _lanes(conn: AsyncConnection, now: datetime) -> None:
+    """Every trading bridge that has a fast lane, by its own report and its own lane (S141e). The
+    robots' Exness terminals store their prices under the owner's demo's sources (S125), so a
+    watch by source never looked at their lanes, and said of the owner's terminal, switched off,
+    that it "still sends its report" (the robots' heartbeats kept the source fresh)."""
+    for r in await conn.execute(
+        select(
+            bridge_fast.c.bridge,
+            bridge_fast.c.received_at.label("heard"),
+            bridge_state.c.received_at.label("reported"),
+            bridge_state.c.snapshot["version"].astext.label("version"),
+        )
+        .join(bridge_state, bridge_state.c.bridge == bridge_fast.c.bridge)
+        .order_by(bridge_fast.c.bridge)
+    ):
+        if not exness_only.hidden(r.bridge):  # HFM's are dormant: ``rest_dormant_hfm``
+            await _lane_freshness(conn, r.bridge, r.heard, r.reported, r.version, now)
+
+
+async def _lane_freshness(
+    conn: AsyncConnection,
+    bridge: str,
+    heard: datetime,
+    reported: datetime,
+    version: str | None,
+    now: datetime,
+) -> None:
     """The bridge reports, but its fast lane is silent (S96). On 2026-11-17 the lanes stopped
     at 05:19 UTC and the report only at 05:59: for 40 minutes the robot could open nothing
     (an order must leave within a second, S87) and nothing said so. Only for a bridge that has
     a lane: one that used it (the server keeps lanes for trading bridges alone) and still runs
-    a version that has it."""
+    a version that has it. A bridge silent altogether is one alarm of its own (its terminal's,
+    ``broker.connection``, within a minute; or "not reporting"), never this one beside it."""
     key = f"data.fast_lane_silent:{bridge}"
-    heard = await conn.scalar(
-        select(bridge_fast.c.received_at).where(bridge_fast.c.bridge == bridge)
-    )
-    version = await conn.scalar(
-        select(bridge_state.c.snapshot["version"].astext).where(bridge_state.c.bridge == bridge)
-    )
     has_lane = str(version or "0").isdigit() and int(version or 0) >= LANE_VERSION
-    if heard is None or not has_lane or now - heard <= LANE_SILENT:
+    if not has_lane or now - heard <= LANE_SILENT:
         await resolve_by_key(conn, dedup_key=key, now=now, resolution="the fast lane runs again")
+        return
+    if now - reported > LANE_SILENT:
+        await resolve_by_key(
+            conn, dedup_key=key, now=now, resolution="the whole bridge is silent: its own alarm"
+        )
         return
     await raise_incident(
         conn,
@@ -274,8 +301,8 @@ async def _lane_freshness(conn: AsyncConnection, bridge: str, now: datetime) -> 
             f"{int(LANE_SILENT.total_seconds())} seconds.",
             verified=f"Its last request on the fast lane: {heard:%Y-%m-%d %H:%M:%S} UTC.",
             uncertain="Whether the bridge's window is held, or the bridge is stuck otherwise.",
-            risk_now="The robot opens no trade: an order could not leave for the broker within a "
-            "second. Open positions keep the stop-losses the broker holds.",
+            risk_now="No robot opens a trade there: its order could not leave for the broker "
+            "within a second. Open positions keep the stop-losses the broker holds.",
             action_taken="Nothing is sent on the lane; the robot waits for it.",
             owner_action="On the Windows VM, click into the bridge's window and press Esc. If "
             "the lane stays silent, restart the bridge (bridge/README.md).",
@@ -297,7 +324,6 @@ async def _bridge_freshness(
         return  # a bridge that has never connected: nothing to watch yet
     if not beats or not any(_stale(s, now) for s in beats):
         await resolve_by_key(conn, dedup_key=key, now=now, resolution="the bridge reports again")
-        await _lane_freshness(conn, bridge, now)
         for s in srcs:
             if s not in beats:
                 await _source_freshness(conn, s, now)

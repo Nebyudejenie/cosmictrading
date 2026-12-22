@@ -15,7 +15,8 @@ Rules it keeps whatever the server asks:
   client order ID and is looked up before it is sent and after any uncertain result.
 - Never stale: a command past its deadline is not started.
 - Never late (version 8): an order that names how long it may still be sent (``ttl_ms``, counted
-  from the moment it arrived here) is refused, unsent, once that has passed.
+  from the moment it arrived here) is refused, unsent, once that has passed; since version 18
+  looked at again at the very moment MT5 is asked.
 - Never on another account (version 7): an order names the account it is for
   (``expected_account``, a fingerprint) and is refused when MT5 is signed in to any other.
 - Read-only terminal (version 7, ``"read_only": true`` in config.json): it only reports and
@@ -77,6 +78,7 @@ import http.client
 import json
 import logging
 import logging.handlers
+import os
 import queue
 import re
 import socket
@@ -102,7 +104,7 @@ RATE_TIMEFRAMES = {
     "D1": "TIMEFRAME_D1",
 }
 MAX_RATES = 2000  # candles in one answer
-VERSION = "17"  # 2: the stop-loss travels with the entry (attached_sl); 3: swap mode and day;
+VERSION = "18"  # 2: the stop-loss travels with the entry (attached_sl); 3: swap mode and day;
 # 4: HFM's own candles on request (RATES), read-only; 5: a SELL entry opens a short (its stop
 # above), and a stop, exit or take-profit acts on the entry's position, long or short; 6: RATES
 # may read further back ("before"), so the server can store HFM's older candles page by page;
@@ -134,6 +136,9 @@ VERSION = "17"  # 2: the stop-loss travels with the entry (attached_sl); 3: swap
 # 17: an entry that waits at the broker for gold to reach its level (``order_type``
 # STOP_LIMIT: a BUY STOP above the price, a SELL STOP below it), with its stop-loss and
 # take-profit; never placed when the price is already there
+# 18: an order's time limit (``ttl_ms``) is looked at again at the very moment MT5 is asked, not
+# only as the command starts (looking it up in the account's history takes up to 0.2 s); and
+# bridge.log keeps at most ``LOG_BYTES``, with the ``LOG_KEPT`` files before it
 SYMBOLS_EVERY_S = 600.0  # 13: a symbol pattern ("XAUUSD*") is read again this often
 MAX_EXPANDED = 5  # names one pattern may stand for
 HERE = Path(__file__).resolve().parent
@@ -379,6 +384,10 @@ class Away(RuntimeError):
     """Another account than this bridge's own demo is signed in (bridge 15): it waits, silent."""
 
 
+class Late(RuntimeError):
+    """An order's time to be sent passed before MT5 was asked (bridge 18): nothing was sent."""
+
+
 class Bridge:
     def __init__(
         self,
@@ -415,6 +424,7 @@ class Bridge:
         self.path_info: dict[str, dict[str, Any]] = {}
         self.timing: dict[str, Any] = {}  # how long the last report took, sent with the next
         self._sent_at: tuple[float, float] | None = None  # the last order_send: start, end
+        self._send_by: float | None = None  # 18: the command's own time limit (monotonic)
         self._away = False  # 15: another account than its own demo was signed in (said once)
         # 8: the order of things. With two lanes a command's result and the report that shows
         # what it did no longer travel together, so each is numbered: this run of the bridge
@@ -842,6 +852,7 @@ class Bridge:
         Called by the one thread that calls MT5."""
         arrived = time.monotonic() if received is None else received
         self._sent_at = None
+        self._send_by = None
         entry = self._run(command, arrived)
         fresh = "seq" not in (entry.get("result") or {})  # not one answered before
         if fresh:  # its number: reports read from now on show what it did
@@ -903,13 +914,17 @@ class Bridge:
             if kind == "SUBMIT":
                 ttl = payload.get("ttl_ms")  # 8: how long it may still be sent, from arrival
                 if ttl is not None and (time.monotonic() - arrived) * 1000 > float(ttl):
-                    return _failed(cid, "late: its time to be sent had passed; nothing was sent")
+                    return _failed(cid, LATE)
+                if ttl is not None:  # 18: and at the moment MT5 is asked (``_order_send``)
+                    self._send_by = arrived + float(ttl) / 1000
                 return _done(cid, self.submit(payload))
             if kind == "CANCEL":
                 return _done(cid, self.cancel(payload))
             if kind == "RATES":
                 return _done(cid, self.rates(payload))
             return _failed(cid, f"unknown command {kind}")
+        except Late:  # 18: before MT5 was asked; journalled as it is, so never sent later
+            return _failed(cid, LATE)
         except Exception as exc:  # report every failure; the server decides what it means
             log.exception("command %s failed", cid)
             return _failed(cid, f"{type(exc).__name__}: {exc}"[:400])
@@ -1181,6 +1196,8 @@ class Bridge:
         traded on."""
         if self.config.read_only or not self.on_own_account():
             raise PermissionError("not sent: read-only, or another account is signed in now")
+        if self._send_by is not None and time.monotonic() > self._send_by:
+            raise Late()  # 18: its time passed while the bridge looked it up
         return self.mt5.order_send(request)
 
     def _send(self, request: dict[str, Any], m: int) -> dict[str, Any]:
@@ -1347,6 +1364,9 @@ def _done(cid: str, result: dict[str, Any]) -> dict[str, Any]:
 
 def _failed(cid: str, error: str) -> dict[str, Any]:
     return {"command_id": cid, "status": "FAILED", "result": {}, "error": error}
+
+
+LATE = "late: its time to be sent had passed; nothing was sent"
 
 
 def https_post(config: Config) -> Callable[[dict[str, Any]], dict[str, Any]]:
@@ -1941,6 +1961,46 @@ def single_instance(path: Path) -> Any:
 
 
 WINDOW_LINES = 500  # 12: lines waiting for the bridge's window before further ones are dropped
+LOG_BYTES = 10_000_000  # 18: bridge.log's size before it is moved to bridge.log.1
+LOG_KEPT = 5  # 18: bridge.log.1 to .5 are kept (60 MB at most, as the server's logs: 10 MB x 5)
+LOG_RETRY_S = 60.0  # 18: a move Windows refused is tried again this much later
+
+
+class _CappedLog(logging.handlers.RotatingFileHandler):
+    """18: bridge.log had no cap; it grew for as long as the bridge ran. Now, past ``LOG_BYTES``,
+    it becomes bridge.log.1, the older ones move up to bridge.log.``LOG_KEPT`` (the oldest is
+    dropped) and a new one starts. Windows refuses to move a file another program holds open (an
+    editor, a tail): then nothing is moved, every line still goes to the same bridge.log, and the
+    move is tried again ``LOG_RETRY_S`` later, never at each line. bridge.log is moved first, so a
+    refusal never costs an older file (Python's own rotation moves those first)."""
+
+    def __init__(self, path: Path, clock: Callable[[], float] = time.monotonic) -> None:
+        super().__init__(path, maxBytes=LOG_BYTES, backupCount=LOG_KEPT)
+        self.clock = clock
+        self.move: Callable[[str, str], None] = os.replace
+        self.retry_at = 0.0
+
+    def shouldRollover(self, record: logging.LogRecord) -> int:
+        return int(self.clock() >= self.retry_at and bool(super().shouldRollover(record)))
+
+    def doRollover(self) -> None:
+        if self.stream:
+            self.stream.close()
+            self.stream = None
+        base, moving = self.baseFilename, f"{self.baseFilename}.moving"
+        try:
+            # A refusal of an older file left bridge.log.moving: that move is finished first, and
+            # bridge.log is never moved onto it (the review: its lines were lost). Until then
+            # every line still goes to bridge.log.
+            if not os.path.exists(moving):
+                self.move(base, moving)
+            for i in range(self.backupCount - 1, 0, -1):
+                if os.path.exists(f"{base}.{i}"):
+                    self.move(f"{base}.{i}", f"{base}.{i + 1}")
+            self.move(moving, f"{base}.1")
+        except OSError:  # held open elsewhere: what moved waits, nothing is overwritten
+            self.retry_at = self.clock() + LOG_RETRY_S
+        self.stream = self._open()  # a new bridge.log, or the same one from its end
 
 
 class _ToWindow(logging.handlers.QueueHandler):
@@ -1976,10 +2036,11 @@ class _ToWindow(logging.handlers.QueueHandler):
 
 
 def logging_to(folder: Path, window: Any = None) -> logging.handlers.QueueListener:
-    """12: every line to ``bridge.log`` at once, and to the window (``window``: a stream; the
-    console when not given) by way of ``_ToWindow``. Returns the window's writer, started."""
+    """12: every line to ``bridge.log`` at once (18: capped, ``_CappedLog``), and to the window
+    (``window``: a stream; the console when not given) by way of ``_ToWindow``. Returns the
+    window's writer, started."""
     shape = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
-    to_file = logging.FileHandler(folder / "bridge.log")
+    to_file = _CappedLog(folder / "bridge.log")  # 18: at most LOG_BYTES, LOG_KEPT kept
     to_file.setFormatter(shape)
     on_screen = logging.StreamHandler(window)
     on_screen.setFormatter(shape)

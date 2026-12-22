@@ -6,8 +6,10 @@ import asyncio
 from typing import Any
 
 from cosmic.audit.service import verify_chain
+from cosmic.core.logs import get_logger
 from cosmic.notify.alerts import Alert, Severity
 from cosmic.notify.outbox import notify_owners
+from cosmic.ops import long_run, watchdog
 from cosmic.ops.backup_check import KEYS as BACKUP_KEYS
 from cosmic.ops.backup_check import backup_alerts
 from cosmic.ops.backups import read_backups
@@ -25,6 +27,8 @@ from cosmic.worker.queue import (
     prune_finished,
 )
 from cosmic.worker.registry import Periodic, Registry
+
+log = get_logger(__name__)
 
 
 def build_registry(ctx: WorkerContext) -> Registry:
@@ -129,7 +133,8 @@ def _register_ops(registry: Registry) -> None:
                         uncertain="Whether rows were altered, deleted or written out of order, "
                         "and by whom.",
                         risk_now="The record of decisions and orders cannot be trusted until this "
-                        "is explained. Trading itself is not stopped automatically.",
+                        "is explained. New trades are refused on every account while this alarm is "
+                        "open; open trades keep their stop-losses.",
                         action_taken="Incident opened; nothing was modified or repaired.",
                         owner_action="Treat as a security incident: take a backup now, do not edit "
                         "rows, consider the emergency stop, follow docs/15 'Audit chain broken'.",
@@ -316,3 +321,33 @@ def _register_ops(registry: Registry) -> None:
     registry.every(Periodic("ops.disk_check", 300, PRIORITY_SAFETY))
     registry.every(Periodic("ops.memory_check", 300, PRIORITY_SAFETY))
     registry.every(Periodic("ops.backup_check", 1800, PRIORITY_SAFETY))
+
+    @registry.handler("ops.watchdog_ping")
+    async def watchdog_ping(ctx: WorkerContext, _payload: dict[str, Any]) -> None:
+        """S141e: the outside watchdog's signal, every minute ("alive", or "failed" and why)."""
+        said = await watchdog.tick(ctx.db, ctx.settings, ctx.clock.now())
+        if said is not None and said != "alive":
+            log.info("watchdog_signal", said=said[:200])
+
+    @registry.handler("ops.long_run_health")
+    async def long_run_health(ctx: WorkerContext, _payload: dict[str, Any]) -> None:
+        """S141e: the disk's trend, the database's size, the expiry dates and Telegram's own
+        sending; the expiry dates are read outside any transaction (network calls)."""
+        now = ctx.clock.now()
+        async with ctx.db.transaction() as conn:
+            await long_run.sample(conn, ctx.settings, now)
+            due = await long_run.expiries_due(conn, ctx.settings, now)
+        found: dict[str, Any] = {}
+        for what, reader in due:  # one reader that fails never stops the alarms (the review)
+            try:
+                found[what] = await reader()
+            except Exception as exc:
+                log.warning("long_run_reader_failed", what=what, error=type(exc).__name__)
+                found[what] = None
+        async with ctx.db.transaction() as conn:
+            await long_run.store_expiries(conn, found, now)
+            await long_run.check(conn, ctx.settings, now)
+
+    registry.every(Periodic("ops.watchdog_ping", watchdog.EVERY, PRIORITY_SAFETY))
+    # After trading: its daily expiry reads may take a slot for up to 30 s (never shed).
+    registry.every(Periodic("ops.long_run_health", 300, PRIORITY_DEFAULT))

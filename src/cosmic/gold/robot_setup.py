@@ -718,16 +718,19 @@ async def _start(
         return "start refused"
     await _end(conn, armed.id, STARTED, now, mandate_id=mandate_id)
     await retire(conn, now, spec)  # S128: its earlier run opens nothing more from now on
-    m_terms = armed.terms or {}
+    # the run it was granted, of its money now: the terms approved in advance were worded for
+    # 100 USD (the review of S141k, PAGE-3)
+    m = await mandates.get_mandate(conn, mandate_id)
+    share = f"{m.risk_pct.normalize():f}" if m.risk_pct is not None else "—"
+    money = f"{m.capital:,.2f} USD, " if m.capital is not None else ""
     await _tell(
         conn,
         f"robot-start:{armed.id}:started",
         f"{upper} STARTED on its own {spec.broker} demo ({account.alias}), as you approved in "
-        f"advance on {armed.armed_at:%d %b %H:%M} UTC: "
-        f"{spec.size_words(m_terms.get('risk_pct', '—'))}, BUY or SELL at its "
-        f"signal, at most {m_terms.get('max_loss_per_trade', '—')} USD at risk a trade, a stop "
-        f"after {m_terms.get('total_loss_limit', '—')} USD lost. Learning mode on the demo: it "
-        "takes every signal of its own rule by itself.",
+        f"advance on {armed.armed_at:%d %b %H:%M} UTC: {money}{spec.size_words(share)}, BUY or "
+        f"SELL at its signal, at most {m.max_loss_per_trade:,.2f} USD at risk a trade, "
+        f"{m.day_limit:,.2f} a day, a stop after {m.total_limit:,.2f} USD lost. Learning mode on "
+        "the demo: it takes every signal of its own rule by itself.",
         now,
     )
     return "started"
