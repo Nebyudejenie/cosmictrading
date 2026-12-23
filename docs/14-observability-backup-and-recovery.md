@@ -24,7 +24,10 @@ structlog JSON to stdout: `ts` (UTC), `level`, `event`, `logger`, `process`, `co
 - the domain's, the site certificate's and the Cloudflare access token's expiry dates (45/14 days; the certificate's 14/5);
 - the AI approvals, 7 days before the last one in use ends;
 - Telegram's own sending stopped (CRITICAL; the outside watchdog emails the owner too);
-- the outside watchdog unreachable for 10 minutes.
+- the outside watchdog unreachable for 10 minutes;
+- the off-site copy (S141e2): two failed tries in a row, a read-back that fails or differs, no set of the last 48 h in B2 (CRITICAL), the bucket at 8 GB.
+
+Telegram's own sending counts as stopped (S141e2) only when two messages failed after all their tries (six over about 12 minutes) with none sent since, a message waited 15 minutes, or the bot is silent; one message sent ends it.
 
 ## 4. Backups (implemented in S9; `deploy/backup/`)
 
@@ -32,6 +35,7 @@ structlog JSON to stdout: `ts` (UTC), `level`, `event`, `logger`, `process`, `co
 |---|---|---|---|
 | Database | `pg_dump -Fc` as `cosmic_owner` from a backup container built on the **same** `postgres:17-alpine` digest as the server, streamed straight into `age` public-key encryption (recipient in `/srv/cosmic/config/backup-recipients.txt`; the private key never lives on the VM). No plaintext dump is ever written to disk. | daily 02:30 UTC (`cosmic-backup.timer`) + before each deploy (`deploy.sh`) | 14 daily, 8 weekly, 6 monthly, and always the 3 newest sets (so a pre-deploy backup survives a later backup the same day) — `cosmic backup prune`, unit-tested |
 | Configuration | `/srv/cosmic/config` (non-secret `cosmic.env`, `compose.env`, recipients, deploy history) as an encrypted tar. Compose files and code are in git. | with each DB backup | same |
+| Off-site copy (S141e2, ADR-060) | The newest complete set, as it is (encrypted), to the owner's Backblaze B2 bucket under `backups/<stem>/`, only while gold is closed (the home internet line is the trading computer's); read back monthly (SHA256). A second copy on the owner's workstation over the home network (`scripts/copy-backups-home.sh`). | B2 once a day; the workstation daily | B2: locked 14 days, deleted after about 15 (bucket lifecycle); workstation: 7 daily, 4 weekly, 3 monthly |
 | Secrets | **not** included. The owner keeps them in a password manager; docs/15 lists which secrets to re-create. | — | — |
 
 Each backup set is four files sharing a stem `cosmic-<UTC>`: `.dump.age`, `.config.tar.age`, `.sha256` (verifiable with `sha256sum -c`) and `.manifest.json` (schema revision, `pg_dump` and `age` versions, the audit head sequence and hash taken before the dump, row counts of every table taken before the dump, file sizes and SHA-256). Counts and audit head are recorded *before* the dump starts, so they are lower bounds for the consistent snapshot that follows. VM snapshots (if the owner enables them in Proxmox) are an extra layer, not a substitute.
@@ -44,7 +48,7 @@ Production restore (`deploy/backup/restore.sh <dir> <stem> <new-db> <identity|->
 
 ## 6. Recovery objectives (initial, single VM)
 
-- **RPO:** 24 h for routine data (daily dump); 0 for broker-side truth because reconciliation re-imports broker-confirmed orders/fills. Lower RPO needs WAL archiving to off-VM storage (not configured).
+- **RPO:** 24 h for routine data (daily dump); 0 for broker-side truth because reconciliation re-imports broker-confirmed orders/fills. Lower RPO needs WAL archiving to off-VM storage (not configured). If the server's disk is lost too (S141e2): the newest copy outside is at most about 2 days old in B2 (copied in gold's next break) and about a day on the workstation when it is on.
 - **RTO:** ~1 h to rebuild a VM from the documented steps and restore the latest backup, given the secrets.
 
 ## 7. Migrations

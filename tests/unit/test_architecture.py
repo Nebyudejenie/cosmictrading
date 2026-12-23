@@ -84,6 +84,9 @@ def test_only_adapters_import_http_clients() -> None:
     # S141e: the outside watchdog's adapter, one host (Healthchecks.io's ping host), the owner's
     # own address; and the connectors' expiry reader (sources/connectors, already allowed)
     allowed.add("notify/watchdog.py")
+    # S141e2: the off-site backup copy's adapter, Backblaze B2 only (its sign-in host and the
+    # API, upload and download hosts its answer names, each checked against Backblaze's domains)
+    allowed.add("ops/b2.py")
     problems = []
     for path in SRC.rglob("*.py"):
         rel = str(path.relative_to(SRC))

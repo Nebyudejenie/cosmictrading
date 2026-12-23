@@ -93,6 +93,11 @@ set +a
 previous="${COSMIC_IMAGE_TAG:-}"
 export COSMIC_SECRETS_DIR="$R/secrets" COSMIC_CONFIG_DIR="$R/config" COSMIC_BACKUP_DIR="$R/backups" \
        COSMIC_ENV_FILE="$R/config/cosmic.env"
+# S141e2: the workstation's own backup copy (scripts/copy-backups-home.sh) appends one line per
+# copy here as the admin, who cannot create files in backups/ (VMs set up before it need this).
+if [ -d "$R/backups" ] && [ ! -e "$R/backups/home-copies.jsonl" ]; then
+  run install -m 0660 -o 10001 -g 10001 /dev/null "$R/backups/home-copies.jsonl"
+fi
 overlay="${COSMIC_COMPOSE_OVERLAY:-}"  # e.g. deploy/compose.staging.yaml (relative to repo)
 [ -z "$overlay" ] || [ -f "$src/$overlay" ] || fail "overlay not found: $overlay"
 # The HFM bridge's direct link (S91, deploy/vm/bridge-link.sh): production only. The admin hands

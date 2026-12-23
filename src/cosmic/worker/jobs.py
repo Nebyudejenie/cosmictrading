@@ -9,7 +9,7 @@ from cosmic.audit.service import verify_chain
 from cosmic.core.logs import get_logger
 from cosmic.notify.alerts import Alert, Severity
 from cosmic.notify.outbox import notify_owners
-from cosmic.ops import long_run, watchdog
+from cosmic.ops import long_run, offsite, watchdog
 from cosmic.ops.backup_check import KEYS as BACKUP_KEYS
 from cosmic.ops.backup_check import backup_alerts
 from cosmic.ops.backups import read_backups
@@ -321,6 +321,19 @@ def _register_ops(registry: Registry) -> None:
     registry.every(Periodic("ops.disk_check", 300, PRIORITY_SAFETY))
     registry.every(Periodic("ops.memory_check", 300, PRIORITY_SAFETY))
     registry.every(Periodic("ops.backup_check", 1800, PRIORITY_SAFETY))
+
+    @registry.handler("ops.offsite_copy")
+    async def offsite_copy(ctx: WorkerContext, _payload: dict[str, Any]) -> None:
+        """S141e2: the newest backup set to the owner's B2 bucket, only while gold is closed (the
+        upload runs in a thread and shares the home line with the trading computer)."""
+        directory = ctx.settings.backup_check_dir
+        if directory is None:
+            return
+        said = await offsite.run(ctx.db, ctx.settings, directory, ctx.clock.now())
+        if said not in ("no B2 key", "nothing to do") and not said.startswith("waits"):
+            log.info("offsite_copy_done", said=said[:300])
+
+    registry.every(Periodic("ops.offsite_copy", 300, PRIORITY_BACKGROUND))
 
     @registry.handler("ops.watchdog_ping")
     async def watchdog_ping(ctx: WorkerContext, _payload: dict[str, Any]) -> None:

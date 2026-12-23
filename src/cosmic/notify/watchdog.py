@@ -21,8 +21,11 @@ MAX_REASON = 1000
 def problem(url: str) -> str | None:
     """Why ``url`` is not a Healthchecks.io ping address, or None: https, its own host, a path,
     nothing else (no other host, port, query or fragment)."""
+    url = url.strip()
+    if any(c.isspace() or not c.isprintable() for c in url):  # S141e2 (the review's P3)
+        return "it has spaces or hidden characters inside: paste the address alone"
     try:
-        parts = urlsplit(url.strip())
+        parts = urlsplit(url)
         port = parts.port  # raises for a port that is not a number (the review): never logged
     except ValueError:
         return "it is not a web address"
@@ -50,6 +53,8 @@ async def ping(
         else:
             async with httpx.AsyncClient(timeout=TIMEOUT) as own:
                 answer = await own.post(target, content=body)
+    except httpx.InvalidURL:  # not an HTTPError (S141e2, the review's P3)
+        return "the watchdog's address is not a ping address"
     except httpx.HTTPError as exc:
         return f"the watchdog could not be reached ({type(exc).__name__})"
     if 200 <= answer.status_code < 300:

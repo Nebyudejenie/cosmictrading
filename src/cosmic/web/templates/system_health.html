@@ -3,7 +3,7 @@
 {% block title %}System health · COSMICTRADING QUANT{% endblock %}
 {% block content %}
 <h1>System health</h1>
-{% if request.query_params.get("watchdog") == "set" %}<p class="pos" role="status">✓ Your outside watchdog is set: the server sends it its alive signal every minute.</p>{% elif request.query_params.get("watchdog") == "removed" %}<p class="pos" role="status">✓ The outside watchdog's address is removed: no signal is sent.</p>{% elif request.query_params.get("token") == "set" %}<p class="pos" role="status">✓ The access token's expiry date is saved.</p>{% endif %}
+{% if request.query_params.get("watchdog") == "set" %}<p class="pos" role="status">✓ Your outside watchdog is set: the server sends it its alive signal every minute.</p>{% elif request.query_params.get("watchdog") == "removed" %}<p class="pos" role="status">✓ The outside watchdog's address is removed: no signal is sent.</p>{% elif request.query_params.get("token") == "set" %}<p class="pos" role="status">✓ The access token's expiry date is saved.</p>{% elif request.query_params.get("offsite") == "set" %}<p class="pos" role="status">✓ Your B2 key works: a test file was saved in your bucket, and the key is kept sealed. The first backup copy goes at gold's next break.</p>{% elif request.query_params.get("offsite") == "removed" %}<p class="pos" role="status">✓ The B2 key is removed: no more copies are sent. The copies already in your bucket stay until B2 deletes them.</p>{% endif %}
 <p role="status"><strong>{{ "All green" if red == 0 else red ~ " part" ~ ("s" if red != 1 else "") ~ " red" }}</strong> · as of {{ now.strftime("%d %b %H:%M:%S") }} UTC. A part is green when its last good signal is recent enough; a red part says why.</p>
 <div class="scroll"><table>
   <thead><tr><th scope="col">Part</th><th scope="col">State</th><th scope="col">Last good signal (UTC)</th><th scope="col">Detail</th></tr></thead>
@@ -25,6 +25,26 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     {{ code_field(mfa_fresh, "code-watchdog-remove") }}
     <button type="submit" class="secondary">Stop the signal</button>
+  </form>{% endif %}
+</section>
+<section class="card" aria-labelledby="b2-h">
+  <h2 id="b2-h">Off-site backup copy (Backblaze B2)</h2>
+  <p>Each day, while gold is closed, the newest backup (already encrypted here) is copied to your B2 bucket, outside the house. B2 keeps each copy locked for 14 days, then deletes it. Your computer keeps a second copy.</p>
+  {% if b2key %}<p>In use: bucket {{ b2key.bucket_name }}, the key ID ending …{{ b2key.last4 }}, set {{ b2key.set_at.strftime("%d %b %Y %H:%M") }} UTC.</p>
+  {% if b2warnings %}<p class="neg">This key may do more than a copy needs: {{ b2warnings | join("; ") }}. It still works; a key with only "Read and Write" on this one bucket is enough.</p>{% endif %}{% endif %}
+  <form method="post" action="/health/offsite" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="b2-key-id">keyID (from Backblaze, Application Keys)</label>
+    <input id="b2-key-id" name="key_id" type="text" required maxlength="64" autocomplete="off" spellcheck="false">
+    <label for="b2-key">applicationKey (shown once by Backblaze)</label>
+    <input id="b2-key" name="key" type="password" required maxlength="100" autocomplete="off" spellcheck="false">
+    {{ code_field(mfa_fresh, "code-b2") }}
+    <button type="submit">{{ "Replace the key" if b2key else "Check and save the key" }}</button>
+  </form>
+  {% if b2key %}<form method="post" action="/health/offsite/remove" class="hero-actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{ code_field(mfa_fresh, "code-b2-remove") }}
+    <button type="submit" class="secondary">Stop the off-site copy</button>
   </form>{% endif %}
 </section>
 <section class="card" aria-labelledby="token-h">

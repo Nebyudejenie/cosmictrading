@@ -132,8 +132,14 @@ class Worker:
             "jobs": self.jobs.as_info(self.schedules, now),
         }
         if self.ctx.settings.backup_check_dir is not None:
-            report = await asyncio.to_thread(read_backups, self.ctx.settings.backup_check_dir, now)
-            info["backups"] = report.as_info()
+            try:  # S141e2 (the review): the backups' report never stops the heartbeat
+                report = await asyncio.to_thread(
+                    read_backups, self.ctx.settings.backup_check_dir, now
+                )
+                info["backups"] = report.as_info()
+            except Exception as exc:
+                log.warning("backup_report_failed", error=type(exc).__name__)
+                info["backups"] = {"error": f"the report could not be read ({type(exc).__name__})"}
         stmt = pg_insert(worker_heartbeats).values(
             worker_id=self.ctx.worker_id,
             process="worker",

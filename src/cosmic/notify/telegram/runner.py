@@ -6,6 +6,8 @@ import asyncio
 import contextlib
 import os
 import socket
+import time
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -17,7 +19,7 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     Message,
 )
-from sqlalchemy import select, update
+from sqlalchemy import ColumnElement, and_, or_, select, update
 
 from cosmic.core.clock import SystemClock
 from cosmic.core.config import Settings
@@ -34,6 +36,42 @@ from cosmic.trading.services import TradingServices
 
 log = get_logger(__name__)
 OUTBOX_INTERVAL = 5
+# S141e2 (the owner's decision of 2026-12-23): a message that cannot be sent is tried again after
+# 30 s, then 1, 2, 4 and 5 minutes: six tries over about 12 minutes, so a short internet drop
+# delays it instead of losing it. Only then is it FAILED (``ops.watchdog`` judges failures).
+RETRY_GAPS = (
+    timedelta(seconds=30),
+    timedelta(minutes=1),
+    timedelta(minutes=2),
+    timedelta(minutes=4),
+    timedelta(minutes=5),
+)
+TRIES = len(RETRY_GAPS) + 1
+# A send that hangs (a drop where connections stall, not fail) waits at most SEND_TIMEOUT, and a
+# batch stops after BATCH_SECONDS: the bot's heartbeat, written between batches, never falls
+# silent for a slow Telegram (the review of S141e2; the "bot silent" alarm is 5 minutes).
+SEND_TIMEOUT = 15
+BATCH_SECONDS = 60.0
+
+
+def due(attempts: int, tried_at: datetime | None, now: datetime) -> bool:
+    """Whether a waiting message is tried now: at once the first time, then after its gap."""
+    if tried_at is None or attempts <= 0:
+        return True
+    return now - tried_at >= RETRY_GAPS[min(attempts, len(RETRY_GAPS)) - 1]
+
+
+def _due_clause(now: datetime) -> ColumnElement[bool]:
+    """``due`` in SQL, so waiting messages never crowd the due ones out of a batch."""
+    clauses: list[ColumnElement[bool]] = [
+        notifications.c.tried_at.is_(None),
+        notifications.c.attempts <= 0,
+    ]
+    for i, gap in enumerate(RETRY_GAPS, start=1):
+        last = i == len(RETRY_GAPS)
+        count = notifications.c.attempts >= i if last else notifications.c.attempts == i
+        clauses.append(and_(count, notifications.c.tried_at <= now - gap))
+    return or_(*clauses)
 
 
 def _markup(reply: Reply) -> InlineKeyboardMarkup | None:
@@ -170,19 +208,35 @@ def notification_text(kind: str, payload: dict[str, Any]) -> str:
     return f"{kind}: {payload.get('trade_code', '')}{on}"
 
 
-async def deliver_outbox(bot: Bot, db: Database, handlers: TelegramHandlers) -> int:
+async def deliver_outbox(
+    bot: Bot, db: Database, handlers: TelegramHandlers, now: datetime | None = None
+) -> int:
+    """Send the Telegram messages that are due (``due``), oldest first, 20 at most. ``now`` is
+    for tests: each try is stamped with it; otherwise with the clock at the try."""
     sent = 0
+    clock = SystemClock()
+
+    def stamp() -> datetime:
+        return clock.now() if now is None else now
+
     async with db.connect() as conn:
         rows = list(
             await conn.execute(
                 select(notifications, users.c.telegram_user_id)
                 .join(users, users.c.id == notifications.c.user_id)
-                .where(notifications.c.channel == "TELEGRAM", notifications.c.status == "PENDING")
+                .where(
+                    notifications.c.channel == "TELEGRAM",
+                    notifications.c.status == "PENDING",
+                    _due_clause(stamp()),
+                )
                 .order_by(notifications.c.created_at)
                 .limit(20)
             )
         )
+    began = time.monotonic()
     for n in rows:
+        if time.monotonic() - began > BATCH_SECONDS:
+            break  # the rest wait for the next batch, untried
         try:
             if n.telegram_user_id is None:
                 raise RuntimeError("user is no longer linked")
@@ -198,19 +252,28 @@ async def deliver_outbox(bot: Bot, db: Database, handlers: TelegramHandlers) -> 
             if not reply.text:  # S136: said by the message that follows (a trade's close)
                 values = {"status": "SKIPPED", "last_error": "said by the close message"}
             else:
-                await bot.send_message(reply.chat_id, reply.text, reply_markup=_markup(reply))
-                values = {"status": "SENT", "sent_at": SystemClock().now()}
+                await bot.send_message(
+                    reply.chat_id,
+                    reply.text,
+                    reply_markup=_markup(reply),
+                    request_timeout=SEND_TIMEOUT,
+                )
+                values = {"status": "SENT", "sent_at": stamp()}
                 sent += 1
         except Exception as exc:  # delivery failures are recorded, never hidden
             values = {
-                "status": "FAILED" if n.attempts >= 4 else "PENDING",
+                "status": "FAILED" if n.attempts + 1 >= TRIES else "PENDING",
                 "last_error": scrub_text(str(exc))[:500],
             }
         async with db.transaction() as conn:
             await conn.execute(
                 update(notifications)
-                .where(notifications.c.id == n.id)
-                .values(attempts=notifications.c.attempts + 1, **values)
+                .where(notifications.c.id == n.id, notifications.c.status == "PENDING")
+                .values(
+                    attempts=notifications.c.attempts + 1,
+                    tried_at=stamp(),
+                    **values,
+                )
             )
     return sent
 

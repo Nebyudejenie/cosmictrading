@@ -87,7 +87,8 @@ async def test_the_address_is_sealed_and_the_signal_says_alive_or_why_not(
     assert dog is not None and not hasattr(dog, "address")
     assert await watchdog.tick(db, settings, clock.now()) == "alive"
     assert sent == [(ADDRESS, None)]
-    # Telegram's own sending stopped: a message waits 11 minutes; the bot still beats.
+    # Telegram's own sending stopped: a message waits 16 minutes, past its six tries (about
+    # 12 minutes, S141e2); the bot still beats.
     async with db.transaction() as conn:
         await conn.execute(
             notifications.insert().values(
@@ -96,12 +97,12 @@ async def test_the_address_is_sealed_and_the_signal_says_alive_or_why_not(
                 kind="incident",
                 payload={},
                 status="PENDING",
-                created_at=clock.now() - timedelta(minutes=11),
+                created_at=clock.now() - timedelta(minutes=16),
             )
         )
     said = await watchdog.tick(db, settings, clock.now())
-    assert said == "failed: Telegram messages have waited 11 min to be sent"
-    assert sent[-1] == (ADDRESS, "Telegram messages have waited 11 min to be sent")
+    assert said == "failed: Telegram messages have waited 16 min to be sent"
+    assert sent[-1] == (ADDRESS, "Telegram messages have waited 16 min to be sent")
     async with db.connect() as conn:
         row = (await conn.execute(select(ops_watchdog))).one()
     assert row.last_ping_at is not None and row.last_fail_at == clock.now()
@@ -428,17 +429,18 @@ async def test_a_failed_signal_the_watchdog_took_counts_as_reaching_it(
 
     monkeypatch.setattr(adapter, "ping", ping)
     await _watched(db, settings, clock)
-    async with db.transaction() as conn:  # a Telegram message failed: "failed" for an hour
-        await conn.execute(
-            notifications.insert().values(
-                id=uuid7(),
-                channel="TELEGRAM",
-                kind="incident",
-                payload={},
-                status="FAILED",
-                created_at=clock.now(),
+    async with db.transaction() as conn:  # two Telegram messages failed: "failed" for an hour
+        for _ in range(2):  # (one alone is no alarm since S141e2)
+            await conn.execute(
+                notifications.insert().values(
+                    id=uuid7(),
+                    channel="TELEGRAM",
+                    kind="incident",
+                    payload={},
+                    status="FAILED",
+                    created_at=clock.now(),
+                )
             )
-        )
     for _ in range(15):  # each minute a "failed" the watchdog takes
         clock.advance(minutes=1)
         said = await watchdog.tick(db, settings, clock.now())

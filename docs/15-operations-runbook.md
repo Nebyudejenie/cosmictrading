@@ -91,6 +91,15 @@ scripts/drill-backups.sh            # newest set; the age identity is the script
 ```
 It copies the newest encrypted set from `/srv/cosmic/backups` on the VM (`COSMIC_SSH`, default `cosmictrading`). If the workstation lacks the backup image of the release production runs, it builds it from that commit's `deploy/backup` (the VM builds the release images). It runs the drill locally in a network-less container, appends the result to `restore-drills.jsonl` next to the backups (the worker reads it), and deletes the local copy. It must end with `PASS`. Add `--negative` (at least once a quarter) to also prove that the drill can fail: a copy with one flipped byte in the dump and a freshly generated wrong key must both be refused (the result line records `"refused":"tampered,wrong-key"`).
 
+**Off-site copies (S141e2, ADR-060).** Two copies leave the server, both of the encrypted sets as they are (no key opens them there):
+- **Backblaze B2, daily.** The owner types the B2 key once on **System health** with their code (the portal checks it with B2, makes a small test upload under `backups/`, and keeps it sealed). The worker copies the newest complete set under `backups/<stem>/` once a day, only while gold is closed (its daily break or the weekend), and reads the copy back once a month. **System health → Off-site copy** shows the newest copy and the bucket's size. Alarms: two failed tries in a row (the next try then waits 2 hours, a read-back a day); no set of the last 48 h in B2 (CRITICAL); 8 GB stored. To stop it: **Stop the off-site copy** (the copies in B2 stay until B2's lifecycle deletes them, about 15 days).
+- **The workstation, daily** (cron on the workstation, over the home network):
+```bash
+scripts/copy-backups-home.sh          # newest set to ~/cosmic-backups; 7 daily + 4 weekly + 3 monthly
+scripts/copy-backups-home.sh --drill  # then the restore drill on that copy (monthly)
+```
+  It checks each copy with the set's `.sha256`, never keeps one that does not match, and appends one line to `home-copies.jsonl` next to the backups (**System health → Copy on your computer**). It uses `COSMIC_SSH=cosmictrading-lan` by default: never the Cloudflare path, which would send the set over the internet line the trading computer uses. `scripts/drill-backups.sh --from-home <dir>` drills that copy alone.
+
 **Monthly drill (AT-19).** On the VM (the key is streamed in and never stored):
 ```bash
 cd /srv/cosmic/src

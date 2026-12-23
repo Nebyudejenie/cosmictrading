@@ -94,6 +94,8 @@ def prune(
 
 SET_FILES = ("dump.age", "config.tar.age", "sha256", "manifest.json")
 DRILL_LOG = "restore-drills.jsonl"  # one JSON line per drill; never pruned (not a set file)
+# S141e2: one JSON line per copy the owner's workstation took (scripts/copy-backups-home.sh)
+HOME_LOG = "home-copies.jsonl"
 WRITING_GRACE = timedelta(minutes=10)  # a set younger than this may still be being written
 
 
@@ -114,12 +116,23 @@ class DrillRecord:
 
 
 @dataclass(frozen=True)
+class HomeCopy:
+    """The newest copy on the owner's workstation, as its script recorded it here."""
+
+    stem: str
+    copied_at: datetime
+    sets: int | None
+    bytes: int | None
+
+
+@dataclass(frozen=True)
 class BackupReport:
     directory: str
     sets: int
     newest: BackupSet | None
     drill: DrillRecord | None
     error: str | None = None  # the directory could not be read
+    home: HomeCopy | None = None  # S141e2: the newest copy on the owner's workstation
 
     def as_info(self) -> dict[str, Any]:
         """Plain JSON for the worker's heartbeat (no secrets: names, times, sizes)."""
@@ -142,6 +155,14 @@ class BackupReport:
                 "passed": self.drill.passed,
                 "checks": self.drill.checks,
                 "where": self.drill.where,
+            },
+            "home": None
+            if self.home is None
+            else {
+                "stem": self.home.stem,
+                "copied_at": self.home.copied_at.isoformat(),
+                "sets": self.home.sets,
+                "bytes": self.home.bytes,
             },
         }
 
@@ -166,12 +187,26 @@ def _problems(directory: Path, stem: str, names: set[str]) -> list[str]:
     return problems
 
 
-def _last_drill(path: Path) -> DrillRecord | None:
+LOG_TAIL = 64 * 1024  # the records' newest lines: a log that grows never costs more to read
+
+
+def _tail_lines(path: Path) -> list[str]:
+    """The last ``LOG_TAIL`` bytes of a record log, as lines (a cut first line is dropped)."""
     try:
-        lines = [line for line in path.read_text().splitlines() if line.strip()]
+        with path.open("rb") as f:
+            size = f.seek(0, 2)
+            f.seek(max(0, size - LOG_TAIL))
+            data = f.read(LOG_TAIL)
     except OSError:
-        return None
-    for line in reversed(lines):  # the newest readable record
+        return []
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    if size > LOG_TAIL and lines:
+        lines = lines[1:]
+    return [line for line in lines if line.strip()]
+
+
+def _last_drill(path: Path) -> DrillRecord | None:
+    for line in reversed(_tail_lines(path)):  # the newest readable record
         try:
             d = json.loads(line)
             return DrillRecord(
@@ -181,9 +216,32 @@ def _last_drill(path: Path) -> DrillRecord | None:
                 checks=int(d["checks"]) if d.get("checks") is not None else None,
                 where=str(d.get("where") or "unknown"),
             )
-        except (ValueError, KeyError, TypeError):
+        except Exception:  # noqa: S112 - S141e2 (the review): an odd line never fails the beat
             continue
     return None
+
+
+def _last_home(path: Path) -> HomeCopy | None:
+    for line in reversed(_tail_lines(path)):  # the newest readable record
+        try:
+            d = json.loads(line)
+            stem = str(d["stem"])
+            if parse_stem(stem + ".") is None:
+                continue
+            return HomeCopy(
+                stem=stem,
+                copied_at=datetime.fromisoformat(str(d["copied_at"])).astimezone(UTC),
+                sets=int(d["sets"]) if d.get("sets") is not None else None,
+                bytes=int(d["bytes"]) if d.get("bytes") is not None else None,
+            )
+        except Exception:  # noqa: S112 - an odd line (not JSON, Infinity, year 1) is skipped
+            continue
+    return None
+
+
+def set_paths(directory: Path, stem: str) -> list[Path]:
+    """The four files of one backup set, in upload order (the small ones last)."""
+    return [directory / f"{stem}.{suffix}" for suffix in SET_FILES]
 
 
 def read_backups(directory: Path, now: datetime) -> BackupReport:
@@ -206,4 +264,10 @@ def read_backups(directory: Path, now: datetime) -> BackupReport:
             stem = max((s for s in stems if s != stem), key=stems.__getitem__)  # still writing
             problems = _problems(directory, stem, names)
         newest = BackupSet(stem, stems[stem], tuple(problems))
-    return BackupReport(str(directory), len(stems), newest, _last_drill(directory / DRILL_LOG))
+    return BackupReport(
+        str(directory),
+        len(stems),
+        newest,
+        _last_drill(directory / DRILL_LOG),
+        home=_last_home(directory / HOME_LOG),
+    )

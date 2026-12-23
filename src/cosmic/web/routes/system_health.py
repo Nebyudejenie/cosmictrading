@@ -1,9 +1,11 @@
 """The System health page (S141e): green or red for each part, the time of its last good signal,
-and the two settings the owner gives it with their code: the outside watchdog's ping address and
-the Cloudflare access token's expiry date (which cannot be read without its secret)."""
+and the settings the owner gives it with their code: the outside watchdog's ping address, the
+Cloudflare access token's expiry date (which cannot be read without its secret) and, since
+S141e2, the Backblaze B2 key of the off-site backup copy (checked with B2, then sealed)."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Request, Response
@@ -11,7 +13,7 @@ from fastapi.responses import RedirectResponse
 
 from cosmic.core.errors import ValidationFailedError
 from cosmic.identity.capabilities import Capability
-from cosmic.ops import long_run, watchdog
+from cosmic.ops import long_run, offsite, watchdog
 from cosmic.reporting import system_health
 from cosmic.web.deps import authorize, authorize_form, state
 from cosmic.web.views import render
@@ -27,6 +29,7 @@ async def health_page(request: Request) -> Response:
     async with st.db.connect() as conn:
         parts = await system_health.parts(conn, st.settings, now)
         dog = await watchdog.current(conn)
+        b2key = await offsite.current(conn)
     return await render(
         request,
         "system_health.html",
@@ -34,6 +37,10 @@ async def health_page(request: Request) -> Response:
         parts=parts,
         red=sum(1 for p in parts if not p.ok),
         dog=dog,
+        b2key=b2key,
+        b2warnings=[]
+        if b2key is None
+        else [words for cap, words in offsite.RISKY.items() if cap in b2key.capabilities],
         now=now,
     )
 
@@ -84,3 +91,39 @@ async def health_access_token(request: Request) -> Response:
     async with st.db.transaction() as conn:
         await long_run.set_access_token_expiry(conn, day, now)
     return RedirectResponse("/health?token=set", status_code=303)
+
+
+@router.post("/health/offsite", include_in_schema=False)
+async def health_offsite(request: Request) -> Response:
+    """The owner's B2 key, with their code: checked with B2 (one bucket; write, list and read;
+    a small test upload), then sealed. Never shown again but the last four of its key ID."""
+    st = state(request)
+    principal, form = await authorize_form(request, Capability.ADMINISTER_SYSTEM)
+    key_id = str(form.get("key_id") or "")
+    key = str(form.get("key") or "")
+    now = st.clock.now()
+    check = await asyncio.to_thread(offsite.check_key, key_id, key, now)
+    async with st.db.transaction() as conn:
+        await offsite.set_key(
+            conn,
+            st.settings,
+            key_id,
+            key,
+            check,
+            actor=principal.actor,
+            user_id=principal.user_id,
+            now=now,
+        )
+    return RedirectResponse("/health?offsite=set", status_code=303)
+
+
+@router.post("/health/offsite/remove", include_in_schema=False)
+async def health_offsite_remove(request: Request) -> Response:
+    """Stop the off-site copy, with the owner's code (the copies already in B2 stay)."""
+    st = state(request)
+    principal, _ = await authorize_form(request, Capability.ADMINISTER_SYSTEM)
+    async with st.db.transaction() as conn:
+        await offsite.remove(
+            conn, actor=principal.actor, user_id=principal.user_id, now=st.clock.now()
+        )
+    return RedirectResponse("/health?offsite=removed", status_code=303)

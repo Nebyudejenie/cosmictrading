@@ -134,6 +134,9 @@ run install -d -m 0750 -o 10001 -g 10001 "$R/backups"
 # The workstation drill (scripts/drill-backups.sh) appends its result here as the admin.
 [ -e "$R/backups/restore-drills.jsonl" ] ||
   run install -m 0660 -o 10001 -g 10001 /dev/null "$R/backups/restore-drills.jsonl"
+# S141e2: the workstation's own copy (scripts/copy-backups-home.sh) records each copy here.
+[ -e "$R/backups/home-copies.jsonl" ] ||
+  run install -m 0660 -o 10001 -g 10001 /dev/null "$R/backups/home-copies.jsonl"
 pw() { head -c 32 /dev/urandom | base64 | tr -d '/+=\n'; }
 key() { head -c 32 /dev/urandom | base64 | tr -d '\n'; }
 new_secret db_superuser_password pw

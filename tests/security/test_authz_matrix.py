@@ -225,6 +225,8 @@ async def test_privileged_posts_refused_for_viewer(settings: Settings, db: Datab
             "/health/watchdog",  # S141e
             "/health/watchdog/remove",
             "/health/access-token",
+            "/health/offsite",  # S141e2
+            "/health/offsite/remove",
         ):
             r = await c.post(
                 path,

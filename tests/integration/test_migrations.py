@@ -1326,8 +1326,15 @@ async def test_metadata_matches_migrated_schema(settings: Settings, _database: s
 # Expression (full-text) indexes from migration 0007: Alembic cannot compare expression
 # indexes reliably, so they are checked by name below and by query plan in test_search.py.
 # S141e (0043): one outside watchdog address in use, an index on the expression (true).
+# S141e2 (0044): one B2 key in use, the same kind of index.
 EXPRESSION_INDEXES = frozenset(
-    {"claims_fts", "artifacts_report_fts", "trade_intents_fts", "ops_watchdog_one_in_use"}
+    {
+        "claims_fts",
+        "artifacts_report_fts",
+        "trade_intents_fts",
+        "ops_watchdog_one_in_use",
+        "ops_offsite_keys_one_in_use",
+    }
 )
 
 
@@ -1610,5 +1617,143 @@ async def test_a_venues_newest_status_is_read_on_its_own_index(settings: Setting
             ), plan
         finally:
             await conn.close()
+    finally:
+        await bootstrap.drop_database(settings, name)
+
+
+async def test_the_offsite_copy_log_is_append_only_and_the_app_changes_only_what_it_must(
+    settings: Settings,
+) -> None:
+    """0044 (S141e2): the off-site copy's log is never changed; the app may only mark a B2 key
+    removed, and on the watchdog only what ``remove`` and ``tick`` write (the S141e review, P3),
+    never a sealed address; one key in use; the downgrade gives the whole UPDATE back."""
+    name = f"cosmic_migr_{secrets.token_hex(3)}"
+    app = settings.db_app_user
+    await bootstrap.bootstrap(settings, name)
+    try:
+        await asyncio.to_thread(upgrade, settings, "head", name)
+        conn = await _superuser(settings, name)
+        try:
+            owner = uuid.uuid4()
+            await conn.execute(
+                "INSERT INTO users (id, username, display_name, password_hash, roles, "
+                "password_changed_at, created_at, updated_at) VALUES ($1, 'owner', 'o', 'x', "
+                "ARRAY['OWNER'], now(), now(), now())",
+                owner,
+            )
+            key = (
+                "INSERT INTO ops_offsite_keys (id, nonce, ciphertext, last4, bucket_id, "
+                "bucket_name, capabilities, set_at, set_by) VALUES ($1, 'n', 'c', 'abcd', 'b', "
+                "'ct-backup-1', ARRAY['writeFiles'], now(), $2)"
+            )
+            key_id = uuid.uuid4()
+            await conn.execute(key, key_id, owner)
+            with pytest.raises(asyncpg.UniqueViolationError):
+                await conn.execute(key, uuid.uuid4(), owner)
+            copy = (
+                "INSERT INTO ops_offsite_copies (id, key_id, kind, stem, at, ok, error) "
+                "VALUES ($1, $2, $3, $4, now(), $5, $6)"
+            )
+            await conn.execute(
+                copy, uuid.uuid4(), key_id, "UPLOAD", "cosmic-20261223T023000Z", True, None
+            )
+            for bad in (
+                ("UPLOAD", None, True, None),  # a copy names its set
+                ("UPLOAD", "not-a-stem", True, None),
+                ("UPLOAD", "cosmic-20261223T023000Z", False, None),  # a failure says why
+                ("COPY", "cosmic-20261223T023000Z", True, None),
+            ):
+                with pytest.raises(asyncpg.CheckViolationError):
+                    await conn.execute(copy, uuid.uuid4(), key_id, *bad)
+            for sql in (
+                "UPDATE ops_offsite_copies SET ok = false",
+                "DELETE FROM ops_offsite_copies",
+            ):
+                with pytest.raises(asyncpg.RaiseError, match="append-only"):
+                    await conn.execute(sql)
+
+            async def may(table: str, column: str) -> bool:
+                return bool(
+                    await conn.fetchval(
+                        "SELECT has_column_privilege($1, $2, $3, 'UPDATE')", app, table, column
+                    )
+                )
+
+            assert await may("ops_offsite_keys", "removed_at")
+            assert not await may("ops_offsite_keys", "ciphertext")
+            assert not await may("ops_offsite_copies", "ok")
+            for column in (
+                "removed_at",
+                "removed_by",
+                "last_ping_at",
+                "last_fail_at",
+                "last_error",
+            ):
+                assert await may("ops_watchdog", column), column
+            for column in ("nonce", "ciphertext", "last4", "set_at", "set_by"):
+                assert not await may("ops_watchdog", column), column
+            assert await may("notifications", "tried_at")
+        finally:
+            await conn.close()
+        await asyncio.to_thread(downgrade, settings, "0043_reliability", name)
+        conn = await _superuser(settings, name)
+        try:
+            assert await conn.fetchval(
+                "SELECT has_column_privilege($1, 'ops_watchdog', 'ciphertext', 'UPDATE')", app
+            )
+            assert not await conn.fetchval(
+                "SELECT count(*) FROM information_schema.columns "
+                "WHERE table_name = 'notifications' AND column_name = 'tried_at'"
+            )
+        finally:
+            await conn.close()
+        assert "ops_offsite_keys" not in await _tables(settings, name)
+        await asyncio.to_thread(upgrade, settings, "head", name)
+    finally:
+        await bootstrap.drop_database(settings, name)
+
+
+async def test_a_removed_key_or_watchdog_address_stays_removed(settings: Settings) -> None:
+    """0044 (the review of S141e2): the app may mark a key removed, never undo or rewrite it."""
+    name = f"cosmic_migr_{secrets.token_hex(3)}"
+    await bootstrap.bootstrap(settings, name)
+    try:
+        await asyncio.to_thread(upgrade, settings, "head", name)
+        conn = await _superuser(settings, name)
+        try:
+            owner = uuid.uuid4()
+            await conn.execute(
+                "INSERT INTO users (id, username, display_name, password_hash, roles, "
+                "password_changed_at, created_at, updated_at) VALUES ($1, 'owner', 'o', 'x', "
+                "ARRAY['OWNER'], now(), now(), now())",
+                owner,
+            )
+            await conn.execute(
+                "INSERT INTO ops_offsite_keys (id, nonce, ciphertext, last4, bucket_id, "
+                "bucket_name, capabilities, set_at, set_by) VALUES ($1, 'n', 'c', 'abcd', 'b', "
+                "'ct-backup-1', ARRAY['writeFiles'], now(), $2)",
+                uuid.uuid4(),
+                owner,
+            )
+            await conn.execute(
+                "INSERT INTO ops_watchdog (id, nonce, ciphertext, last4, set_at, set_by) "
+                "VALUES ($1, 'n', 'c', 'abcd', now(), $2)",
+                uuid.uuid4(),
+                owner,
+            )
+            for table in ("ops_offsite_keys", "ops_watchdog"):
+                removal = f"UPDATE {table} SET removed_at = now(), removed_by = $1"  # noqa: S608
+                await conn.execute(removal, owner)
+                for change in (
+                    "removed_at = NULL, removed_by = NULL",
+                    "removed_at = now() + interval '1 day'",
+                ):
+                    with pytest.raises(asyncpg.RaiseError, match="stays removed"):
+                        await conn.execute(f"UPDATE {table} SET {change}")  # noqa: S608
+            await conn.execute("UPDATE ops_watchdog SET last_error = 'x'")  # the rest may change
+        finally:
+            await conn.close()
+        await asyncio.to_thread(downgrade, settings, "0043_reliability", name)
+        await asyncio.to_thread(upgrade, settings, "head", name)
     finally:
         await bootstrap.drop_database(settings, name)

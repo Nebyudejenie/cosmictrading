@@ -4214,3 +4214,86 @@ The owner's reliability request of 2026-12-11: "safety work, allowed under my 10
   - the morning report is green only once sent;
   - the e2e test's two dates are a second apart.
   - Tests: `tests/unit/test_reliability.py` (port, stalled feed, failed match, df measure) and `tests/integration/test_reliability.py` (the AI's five cases and "stopped", a taken "failed", the kept date, the morning report).
+
+## S141e2 — The off-site backup copy, and Telegram's patient retries (2026-12-23)
+
+The second part of S141e, on the owner's decisions of 2026-12-22 (the copy goes to Backblaze B2 and their workstation; the key is typed only into the portal) and 2026-12-23 ("A single failed Telegram message should retry, and only repeated failures should raise CRITICAL and the Healthchecks 'down' email"). ADR-060.
+- **The B2 key** is typed by the owner on the System health page with their code (`/health/offsite`). Before it is kept it is checked with B2's native API v4 (`ops.b2`, `ops.offsite.check_key`):
+  - a key for one bucket, allowed to write, list and read, not limited to another folder;
+  - a small test file uploaded under `backups/`.
+
+  What it may do beyond a copy is said and recorded, never refused. It is then sealed (migration 0044, `ops_offsite_keys`) and shown and audited only by the last four characters of its key ID. Errors give B2's status and short code, never its answer, the key or a token.
+- **The daily copy** (`ops.offsite.run`, the job `ops.offsite_copy`, every 5 minutes at background priority):
+  - only while gold is closed (the daily break or the weekend) with 20 minutes of it left, because production and the trading computer share the home internet line; a copy still running 3 minutes before gold reopens stops;
+  - the upload runs in a thread, and the newest complete set goes once under `backups/<stem>/`, with each file's size and SHA1 checked by B2 and reported back the same;
+  - once a month each file is read back from B2 and its SHA256 compared with the set here;
+  - each try is a line in `ops_offsite_copies`, append-only by a trigger.
+- **The workstation's copy** (`scripts/copy-backups-home.sh`, daily by its cron):
+  - over the home network only, checked by the set's own `.sha256`;
+  - 7 daily, 4 weekly and 3 monthly kept;
+  - one line appended to `home-copies.jsonl` on the server (`deploy.sh` creates it, 0660), which the worker reads.
+
+  `scripts/drill-backups.sh --from-home` drills that copy.
+- **Alarms:**
+  - the copy failed two tries in a row (WARNING);
+  - the read-back failed twice or differs (WARNING);
+  - no set made in the last 48 hours is in B2 (CRITICAL: Monday's 02:30 set waits about 44 h for the next weekday break);
+  - the bucket at 8 GB (WARNING).
+
+  Each ends by itself; removing the key ends them all.
+- **System health** shows "Off-site copy (Backblaze B2)" and "Copy on your computer" (green up to 3 days), in a group of their own.
+- **Telegram's patient retries** (`notify.telegram.runner`):
+  - a message that cannot be sent is tried after 30 s, 1, 2, 4 and 5 minutes (six tries, 12.5 minutes) before it is FAILED (`notifications.tried_at`, migration 0044);
+  - `ops.watchdog.not_well` counts failures only when two messages failed with none sent since, a message waited 15 minutes, or the bot is silent;
+  - one sent message ends the CRITICAL alarm and the watchdog's "failed".
+
+  The morning of 2026-12-23 (two messages lost in a few minutes' internet drop, then an hour of CRITICAL while 25 messages went out) would now have delivered both and raised nothing.
+- **The S141e review's two P3:**
+  - the watchdog address refuses spaces and hidden characters inside it, and a ping to an address httpx cannot read is said, not raised;
+  - the app may update only the five watchdog columns `remove` and `tick` write (column-level grant).
+- **Tests:**
+  - `tests/integration/test_offsite.py` (B2 is the in-process fake `tests/b2fake.py`, answering as B2's documentation describes):
+    - the key checked, sealed and never shown;
+    - seven refusals in plain words without a secret;
+    - the newest set copied once, only in gold's break with 20 minutes left, never chunked, then read back, then nothing;
+    - one failed try retried and two in a row an alarm, resolved by a success;
+    - a read-back that differs is an alarm;
+    - a copy that would run into trading stops;
+    - two days without a copy CRITICAL, resolved by a copy, and 8 GB a WARNING;
+    - the key removed: no copy, the alarms resolved;
+    - System health's two lines.
+  - `tests/integration/test_telegram_retries.py`:
+    - the retry times;
+    - one failure then sent on its next try, with no alarm;
+    - six tries over 12 minutes before FAILED;
+    - two failures with none sent, which is CRITICAL plus the watchdog's "failed", then one sent, which resolves both and sends "alive";
+    - one failure alone is no alarm;
+    - a failure before the last sent message is not counted.
+  - `tests/unit/test_offsite.py`:
+    - gold's closed hours, winter and summer time, and the weekend;
+    - the adapter: a new upload address after a refusal, a refusal for good not retried, five refusals ending in words without secrets, the stop time, the size, checksum and file name sent, a stored size that differs refused, the stored total and the read-back hash, B2 out of reach;
+    - Telegram's due times;
+    - the watchdog address's hidden characters, and httpx's InvalidURL.
+  - `tests/unit/test_copy_backups_home.py`: the real script with a stand-in `ssh`:
+    - the newest complete set copied, kept 0600 and recorded, and once only;
+    - 7/4/3 kept;
+    - a set that fails its checksums is never kept or recorded.
+  - `tests/integration/test_migrations.py`: 0044's log append-only and checked, one key in use, the app's column rights (keys: only removed; watchdog: only its five), and the downgrade giving the whole UPDATE back.
+  - `tests/e2e/test_system_health.py`: the owner types the key (a refused key said; never on the page; last four; audited), then removes it; a viewer sets nothing. The authz matrix classifies the two new forms.
+  - The S141e tests now encode the new rule: a message waiting 16 minutes; two failed messages.
+- **The independent review (two reviewers, 2026-12-23; no P0), all fixed and tested:**
+  - P1: two copies could run at once. Now one at a time (`_BUSY`); a job that finds one running does nothing (`test_one_copy_at_a_time`).
+  - P2:
+    - an odd line in `home-copies.jsonl` or `restore-drills.jsonl` raised out of the worker's heartbeat on every beat, so no job ran. Only the last 64 KB is read, an odd line is skipped, and a failing report is an error in the beat, never a stop (`test_a_record_log_with_odd_lines_never_fails_the_backups_report`);
+    - the Telegram alarm cleared itself after an hour while Telegram was still down (and told the watchdog "alive"). The hour is gone (`test_the_alarm_stays_while_no_message_gets_through_however_long`);
+    - a set dated in the future from a compromised server would never be pruned at home. Refused (`test_a_set_dated_in_the_future_is_refused`).
+  - P3:
+    - Backblaze's addresses are matched whole (`test_only_backblazes_own_addresses_are_followed`);
+    - odd answers and unreadable addresses are B2 errors, said as a failed try (`test_odd_answers_and_unreadable_addresses_are_b2_errors`);
+    - a removed key or watchdog address stays removed, by a trigger (`test_a_removed_key_or_watchdog_address_stays_removed`);
+    - a session never shows its token (`test_a_session_never_shows_its_token`);
+    - the home copy unpacks only the set's four files and keeps none if anything is not a plain file (`test_a_set_holding_a_link_is_never_kept`); writes over ssh are tried once; the manifest moves last;
+    - an upload breaks off in the middle of a file when gold's reopening nears (`test_an_upload_still_running_at_its_stop_time_breaks_off_in_the_middle`);
+    - a try after a failure never sends again what B2 holds (`test_a_try_after_a_failure_never_sends_again_what_b2_holds`); after two failed tries the next upload waits 2 h and the next read-back a day (`test_after_two_failed_tries_the_next_waits`);
+    - each Telegram send waits 15 s at most and a batch stops after 60 s (`test_a_batch_that_runs_long_leaves_the_rest_untried`);
+    - the workstation's drill uses the home network too; System health's text no longer names winter hours.

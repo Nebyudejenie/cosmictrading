@@ -21,7 +21,8 @@ from cosmic.db.schema_gold import gold_hfm_decisions
 from cosmic.db.schema_trading import accounts, bridge_fast, bridge_state
 from cosmic.gold import controls, hfm_demo, robot_setup, sim
 from cosmic.market.jobs import LANE_SILENT, LANE_VERSION
-from cosmic.ops import long_run, watchdog
+from cosmic.ops import long_run, offsite, watchdog
+from cosmic.ops.backups import parse_stem
 from cosmic.trading.accounts import get_account
 from cosmic.trading.brokers import mt5_bridge
 from cosmic.trading.brokers.hfm_trade_check import session_closed
@@ -37,6 +38,7 @@ MORNING = timedelta(hours=26)
 BACKUP_FRESH = timedelta(hours=26)
 DRILL_DUE = timedelta(days=35)
 WATCHDOG_FRESH = timedelta(minutes=3)
+HOME_FRESH = timedelta(days=3)  # the workstation may be off for a day or two
 DECIDES = {"Robot A": timedelta(minutes=17), "Robot B": timedelta(minutes=3)}
 TERMINALS = (  # the robots' and the owner's own Exness demos
     ("exness-demo-1", "Terminal 1 · Robot B's demo"),
@@ -386,6 +388,62 @@ async def _long_run(conn: AsyncConnection, settings: Settings, now: datetime) ->
     return out
 
 
+async def _copies(conn: AsyncConnection, now: datetime) -> list[Part]:
+    """S141e2: the two copies outside this server: the owner's B2 bucket and their computer."""
+    out = []
+    key = await offsite.current(conn)
+    if key is None:
+        out.append(
+            Part(
+                "Off-site copy (Backblaze B2)",
+                False,
+                None,
+                "not set up yet: type your B2 key below",
+            )
+        )
+    else:
+        done = await offsite.recent(conn, "UPLOAD", limit=1, ok=True)
+        tries = await offsite.recent(conn, "UPLOAD")
+        made = parse_stem(f"{done[0].stem}.") if done else None
+        failing = len(tries) >= offsite.IN_A_ROW and not any(t.ok for t in tries)
+        fresh = (now - made[1] <= offsite.STALE) if made else now - key.set_at <= offsite.STALE
+        kept = done[0].stored_bytes if done else None
+        full = kept is not None and kept >= offsite.FULL_AT
+        detail = f"bucket {key.bucket_name}, key …{key.last4}; " + (
+            f"newest copy {done[0].stem} (copied {_ago(now, done[0].at)})"
+            if done
+            else "the first copy is made in gold's next break "
+            "(daily 17:00-18:00 New York, or the weekend)"
+        )
+        if kept is not None:
+            detail += f"; {kept / 1_000_000_000:.1f} GB in B2"
+        if failing:
+            detail += f"; the last tries FAILED: {tries[0].error}"
+        out.append(
+            Part(
+                "Off-site copy (Backblaze B2)",
+                fresh and not failing and not full,
+                done[0].at if done else None,
+                detail,
+            )
+        )
+    _, info = await _beat(conn, "worker")
+    home = (info.get("backups") or {}).get("home") or {}
+    copied = _iso(home.get("copied_at"))
+    out.append(
+        Part(
+            "Copy on your computer",
+            copied is not None and now - copied <= HOME_FRESH,
+            copied,
+            "none recorded yet"
+            if copied is None
+            else f"newest {home.get('stem')} (copied {_ago(now, copied)})"
+            + (f"; {home['sets']} sets kept" if home.get("sets") is not None else ""),
+        )
+    )
+    return out
+
+
 async def _alone(
     conn: AsyncConnection, name: str, build: Callable[[], Awaitable[list[Part]]]
 ) -> list[Part]:
@@ -409,4 +467,5 @@ async def parts(conn: AsyncConnection, settings: Settings, now: datetime) -> lis
         *await _alone(
             conn, "Watchdog, disk, backups and dates", lambda: _long_run(conn, settings, now)
         ),
+        *await _alone(conn, "Copies outside this server", lambda: _copies(conn, now)),
     ]

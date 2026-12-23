@@ -164,6 +164,7 @@ notifications = Table(
     Column("last_error", Text),
     Column("created_at", TS, nullable=False),
     Column("sent_at", TS),
+    Column("tried_at", TS),  # S141e2 (0044): a failed Telegram message's next try is later
     Index("notifications_pending", "created_at", postgresql_where=text("status = 'PENDING'")),
 )
 
@@ -182,6 +183,40 @@ ops_watchdog = Table(
     Column("last_ping_at", TS),
     Column("last_fail_at", TS),
     Column("last_error", Text),
+)
+
+# S141e2 (migration 0044): the owner's B2 key, sealed, and the off-site copy's log.
+ops_offsite_keys = Table(
+    "ops_offsite_keys",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("nonce", LargeBinary, nullable=False),
+    Column("ciphertext", LargeBinary, nullable=False),
+    Column("last4", Text, nullable=False),
+    Column("bucket_id", Text, nullable=False),
+    Column("bucket_name", Text, nullable=False),
+    Column("capabilities", ARRAY(Text), nullable=False),
+    Column("set_at", TS, nullable=False),
+    Column("set_by", Uuid, ForeignKey("users.id"), nullable=False),
+    Column("removed_at", TS),
+    Column("removed_by", Uuid, ForeignKey("users.id")),
+)
+
+ops_offsite_copies = Table(
+    "ops_offsite_copies",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("key_id", Uuid, ForeignKey("ops_offsite_keys.id"), nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("stem", Text),
+    Column("at", TS, nullable=False),
+    Column("ok", Boolean, nullable=False),
+    Column("bytes", BigInteger),
+    Column("stored_bytes", BigInteger),
+    Column("retain_until", TS),
+    Column("seconds", NUM),
+    Column("error", Text),
+    Index("ops_offsite_copies_kind_at", "kind", "at"),
 )
 
 ops_samples = Table(

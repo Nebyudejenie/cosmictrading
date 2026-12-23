@@ -15,11 +15,12 @@ from sqlalchemy import func, select, update
 from cosmic.core.clock import FrozenClock
 from cosmic.core.config import Settings
 from cosmic.db.engine import Database
-from cosmic.db.schema import audit_events, ops_watchdog, users
+from cosmic.db.schema import audit_events, ops_offsite_keys, ops_watchdog, users
 from cosmic.identity.capabilities import Role
 from cosmic.notify import watchdog as adapter
-from cosmic.ops import heartbeat, watchdog
+from cosmic.ops import b2, heartbeat, watchdog
 from cosmic.web.app import create_app
+from tests.b2fake import BUCKET, KEY, KEY_ID, FakeB2
 from tests.helpers import client_for, csrf_from, full_login, make_user
 
 ADDRESS = "https://hc-ping.com/0f4d3c4a-8a5e-4a51-9a8e-1b2c3d4e5f60"
@@ -154,12 +155,67 @@ async def test_a_viewer_reads_the_page_and_sets_nothing(
         page = (await c.get("/health")).text
         assert "Outside watchdog" in page and 'action="/health/watchdog"' not in page
         assert 'action="/health/access-token"' not in page
+        assert 'action="/health/offsite"' not in page
         for path, form in (
             ("/health/watchdog", {"address": ADDRESS}),
             ("/health/watchdog/remove", {}),
             ("/health/access-token", {"expires": "2027-10-01"}),
+            ("/health/offsite", {"key_id": KEY_ID, "key": KEY}),
+            ("/health/offsite/remove", {}),
         ):
             r = await c.post(path, data={"csrf_token": token, **form})
             assert r.status_code == 403, (path, r.status_code)
     async with db.connect() as conn:
         assert await conn.scalar(select(func.count()).select_from(ops_watchdog)) == 0
+        assert await conn.scalar(select(func.count()).select_from(ops_offsite_keys)) == 0
+
+
+async def test_the_owner_types_the_b2_key_it_is_checked_with_b2_and_kept_sealed(
+    settings: Settings, db: Database, clock: FrozenClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S141e2: the key of the off-site copy, typed only here with the owner's code; checked with
+    B2 (one bucket; write, list and read; a test upload) before it is kept; never shown again
+    but the last four of its key ID; a key B2 refuses is refused in plain words."""
+    fake = FakeB2()
+    monkeypatch.setattr(b2, "new_client", lambda: fake.client())
+    owner = await make_user(db, clock)
+    app = create_app(settings, db=db, clock=clock)
+    async with client_for(app) as c:
+        await full_login(c, owner, clock)
+        page = (await c.get("/health")).text
+        line = parts(page)["Off-site copy (Backblaze B2)"]
+        assert line[0] == "RED" and "not set up yet" in line[1]
+        assert 'action="/health/offsite"' in page and 'name="key" type="password"' in page
+        token = csrf_from(page)
+        wrong = await c.post(
+            "/health/offsite",
+            data={"csrf_token": token, "key_id": KEY_ID, "key": "K005NotTheRightKey0123456789"},
+        )
+        assert wrong.status_code == 422 and "B2 refused the key" in html.unescape(wrong.text)
+        assert "K005NotTheRightKey0123456789" not in wrong.text
+        r = await c.post(
+            "/health/offsite", data={"csrf_token": token, "key_id": KEY_ID, "key": KEY}
+        )
+        assert r.status_code == 303 and r.headers["location"] == "/health?offsite=set"
+        page = html.unescape((await c.get("/health?offsite=set")).text)
+        assert "Your B2 key works" in page and f"ending …{KEY_ID[-4:]}" in page
+        assert f"bucket {BUCKET}" in page and "change a file's lock" in page
+        assert KEY not in page and KEY_ID not in page
+        assert [n for n in fake.files if n.startswith("backups/key-test-")]
+        line = parts(page)["Off-site copy (Backblaze B2)"]
+        assert line[0] == "GREEN" and "the first copy is made in gold's next break" in line[1]
+        r = await c.post("/health/offsite/remove", data={"csrf_token": token})
+        assert r.status_code == 303 and r.headers["location"] == "/health?offsite=removed"
+        page = (await c.get("/health?offsite=removed")).text
+        assert "The B2 key is removed" in page
+        assert "not set up yet" in parts(page)["Off-site copy (Backblaze B2)"][1]
+    async with db.connect() as conn:
+        said = list(
+            await conn.execute(
+                select(audit_events.c.action, audit_events.c.payload)
+                .where(audit_events.c.action.like("ops.offsite%"))
+                .order_by(audit_events.c.seq)
+            )
+        )
+    assert [a for a, _ in said] == ["ops.offsite_key_set", "ops.offsite_key_removed"]
+    assert said[0][1]["key_id_ends_with"] == KEY_ID[-4:] and KEY not in str(said)

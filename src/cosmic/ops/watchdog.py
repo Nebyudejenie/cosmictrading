@@ -5,8 +5,10 @@ or the power is down), Healthchecks.io tells the owner by email: who tells them 
 here is down.
 
 "Not well" is what Telegram cannot say itself: its own sending stopped (a message waiting more
-than ``STUCK`` or failed in the last hour), or its sender (the bot) silent for ``BOT_SILENT``. Then
-the check is told "failed" with the reason, and the owner hears it by email.
+than ``STUCK``, or ``FAILED_TO_ALARM`` messages failed with none sent since), or its sender (the
+bot) silent for ``BOT_SILENT``. Then the check is told "failed" with the reason, and the owner
+hears it by email. One message that failed alone is no alarm (S141e2, the owner's decision of
+2026-12-23): it was tried six times over about 12 minutes first (``notify.telegram.runner``).
 
 The ping address is the owner's: typed by them in the portal with their code (``set_address``),
 sealed at once (``core.sealing``, bound to its row), shown afterwards only by its last four
@@ -19,7 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import any_, func, literal, select, update
+from sqlalchemy import any_, func, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import Actor, record
@@ -34,8 +36,11 @@ from cosmic.ops.incidents import Category, raise_incident, resolve_by_key
 
 PURPOSE = b"cosmic outside watchdog v1"
 EVERY = 60  # seconds between signals
-STUCK = timedelta(minutes=10)  # a Telegram message waiting longer: its sending stopped
-FAILED_WITHIN = timedelta(hours=1)
+# A Telegram message waiting longer has outlived its retries (about 12 minutes): sending stopped.
+STUCK = timedelta(minutes=15)
+# Messages failed (each after all its tries) with none sent since: however long ago (the review:
+# an hour's limit cleared the alarm while Telegram was still down, then raised it again).
+FAILED_TO_ALARM = 2
 BOT_SILENT = timedelta(minutes=5)
 UNREACHABLE_FOR = timedelta(minutes=10)  # then an alarm here (the watchdog itself unreachable)
 UNREACHABLE = "ops.watchdog_unreachable"
@@ -191,15 +196,21 @@ async def not_well(conn: AsyncConnection, now: datetime) -> list[str]:
     if waiting is not None and now - waiting > STUCK:
         minutes = int((now - waiting).total_seconds() // 60)
         out.append(f"Telegram messages have waited {minutes} min to be sent")
+    failed_at = func.coalesce(notifications.c.tried_at, notifications.c.created_at)
+    last_sent = (
+        select(func.max(notifications.c.sent_at))
+        .where(notifications.c.channel == "TELEGRAM", notifications.c.status == "SENT")
+        .scalar_subquery()
+    )
     failed = await conn.scalar(
         select(func.count()).where(
             notifications.c.channel == "TELEGRAM",
             notifications.c.status == "FAILED",
-            notifications.c.created_at >= now - FAILED_WITHIN,
+            or_(last_sent.is_(None), failed_at > last_sent),
         )
     )
-    if failed:
-        out.append(f"{failed} Telegram message(s) failed in the last hour")
+    if (failed or 0) >= FAILED_TO_ALARM:
+        out.append(f"{failed} Telegram messages failed after all their tries, none sent since")
     beat = await conn.scalar(
         select(func.max(worker_heartbeats.c.last_beat_at)).where(
             worker_heartbeats.c.process == "bot"

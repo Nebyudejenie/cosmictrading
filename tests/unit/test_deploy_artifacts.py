@@ -227,6 +227,9 @@ def test_drill_log_is_provisioned_for_the_admin() -> None:
         text = (ROOT / "deploy/vm" / name).read_text()
         assert "install -m 0660 -o 10001 -g 10001 /dev/null" in text, name
         assert "restore-drills.jsonl" in text, name
+        assert "home-copies.jsonl" in text, name  # S141e2: the workstation's own copy
+    deploy = (ROOT / "deploy/deploy.sh").read_text()  # VMs set up before S141e2
+    assert 'install -m 0660 -o 10001 -g 10001 /dev/null "$R/backups/home-copies.jsonl"' in deploy
 
 
 def test_password_free_sudo_covers_only_the_deploy_and_check_scripts() -> None:
