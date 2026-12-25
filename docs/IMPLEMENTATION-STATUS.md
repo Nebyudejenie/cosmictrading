@@ -4324,3 +4324,15 @@ The owner's request and answers of 2026-12-22 (ADR-061): two more robots on Robo
   - **P3, the migration's words:** the 10 % check cannot see the account (as for `gold_m1` and `gold_trend_buy`); confining `gold_trend_d` to Robot D's demo is S151c's grant code, with a test.
   - Also: `scripts/copy-backups-home.sh` is executable now (S141e2's first copy in production said "Permission denied": its tests run it through bash), with a test; the fast lane refuses each new token as another bridge.
   - Tests: `tests/trading/test_terminals_4_and_5.py` (18), `tests/unit/test_copy_backups_home.py`.
+
+## S151b — Robots C and D, part 2: a demo account's own daily loss %, and Robot D's ceilings (2026-12-25)
+
+The owner's answers of 2026-12-22 (ADR-061, addendum): Robot C's daily limit is 6 % and Robot D's 30 % of the balance at 00:00 UTC; Robot D's demo alone may stop for good 80 % below its best and place up to 500,000 USD of gold an order. No account uses any of it yet (S151d sets C's and D's own limits).
+- **A demo's own daily loss %** (`trading/policy`): `AccountLimits.max_daily_loss_pct` (at most `MAX_ACCOUNT_DAILY_LOSS_PCT`, 30; hashed only when set) and `RiskPolicyParams.daily_loss_limit`: that % of the day's start in cents, rounded down; the policy's `max_daily_loss` (100 USD) for every other account; demo accounts only (`ACCOUNT_LIMIT_KINDS`).
+- **R08** (`risk/checks.loss_limits`): the day's start is today's equity less today's closed and open results (the balance at 00:00 UTC); FAIL at the limit with its % and the start in the words; UNKNOWN when no limit can be worked out; the old words byte for byte without a %.
+- **The portfolio page** (`queries.loss_limit_rows`): each account's daily limit as R08 judges it, UNKNOWN when unknown.
+- **Ceilings:** `MAX_ACCOUNT_DRAWDOWN_PCT` 80 (was 60), `MAX_ACCOUNT_NOTIONAL` 500,000 (was 100,000). Robot B (`ROBOT_B_DRAWDOWN_PCT` 60), the owner's demo (`EXNESS_DRAWDOWN_PCT` 60) and Robot A (`LEARNING_NOTIONAL` 100,000) keep theirs by their own constants.
+- **Storage** (`policy._stored`, a review): the unset later limits are left out of the stored policy, as from the hash, so a rollback to the version before reads it (with a null key it refused the whole policy and blocked every new trade). Money accepted during the day counts in that day's start (said in ADR-061).
+- **A fresh reviewer** (AGENTS.md, a risk change): no P0/P1/P2; both P3s handled (the storage above; the mid-day money written down).
+- **Tests:** `tests/unit/test_demo_own_day_loss.py` (13): C's 6 % and D's 30 % at 599.99/600.00 and 2,999.99/3,000.00 with the words; a day that gained first; unset → 100 USD as before; never on LIVE, PAPER or another demo; cents rounded down, a start of nothing or less; the three ceilings and what they refuse; hashes unchanged while unset, and Robot A's, Robot B's and the owner's demo's policy hashes as on a398a58; the portfolio rows. `tests/unit/test_trading_primitives.py` (the new ceilings). `tests/integration/test_policy_and_ledger.py` (an unset later limit is not stored, a set one is, the same policy and hash read back).
+

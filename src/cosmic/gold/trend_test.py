@@ -81,7 +81,6 @@ from cosmic.trading.brokers.mt5_bridge import (
     bridge_version,
 )
 from cosmic.trading.policy import (
-    MAX_ACCOUNT_NOTIONAL,
     AccountLimits,
     RiskPolicyParams,
     active_policy,
@@ -125,7 +124,9 @@ LEARNING_DAY_PCT = Decimal(6)
 LEARNING_TOTAL_PCT = Decimal(30)
 # Its demo's own size limits on a learning run (R05 to R07): at 10,000 USD its own size is about 4
 # to 20 ounces, 17,000 to 85,000 USD of gold, where the policy allows 5,000 an order.
-LEARNING_NOTIONAL = MAX_ACCOUNT_NOTIONAL  # 100,000 USD of gold an order, held and in all
+# 100,000 USD of gold an order, held and in all; S151b: by its own number since the demo cap rose
+# to 500,000 for Robot D, so Robot A never grows by it.
+LEARNING_NOTIONAL = Decimal(100_000)
 LEARNING_LEVERAGE = Decimal(50)  # 100,000 of gold on 10,000 is 10 x: Exness's demo allows 2,000
 
 
