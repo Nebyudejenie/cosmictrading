@@ -51,3 +51,15 @@
   - S151d: their setups;
   - S151e: their cards, START and runtime;
   - S151f and S151g: the race message and its weekly chart.
+
+## Addendum (S151b, 2026-12-25): a demo account's own daily loss %, and Robot D's ceilings
+
+1. **A demo account's own limits may set a daily loss %** (`AccountLimits.max_daily_loss_pct`, at most 30): R08 then stops new trades once the day's loss reaches that % of the account's **balance at 00:00 UTC** (the owner's answer of 2026-12-22). The balance is worked out as today's equity less today's closed and open results, so a day that gained first does not raise the limit. The amount is in cents, rounded down: never a cent more than the %. Robots C and D get 6 % and 30 % with their setup (S151d); until then no account sets it.
+   - Every other account keeps the policy's `max_daily_loss` (100 USD) and R08's words byte for byte. The % applies only to a demo account (`ACCOUNT_LIMIT_KINDS`, a code constant): a policy can never extend it to real money or a paper account.
+   - The field is left out of a policy's hash while unset (`ACCOUNT_LIMITS_ADDED_LATER`), so every stored policy's hash stays valid.
+   - The portfolio page shows each account's own daily limit as R08 judges it, and UNKNOWN when its figures are missing.
+   - Money the owner accepts into the demo during the day (the balance step, only with nothing open) counts in that day's start, so it raises that day's limit; the next day starts from the new balance.
+   - **Stored without the unset later limits** (a review): a policy keeps an account's own limits added later (S134, S139a, S151b) only while they are set. The version before S151b forbids unknown keys; a stored `"max_daily_loss_pct": null` would make it refuse the whole policy after a rollback and block every new trade. Hashes are unchanged (they already left those keys out).
+2. **The demo ceilings rise for Robot D's own demo:** stop for good up to 80 % below its best (was 60) and up to 500,000 USD of gold an order (was 100,000). The margin ceiling (500x) already covers its 100x.
+3. **Nothing else moves with the ceilings.** The accounts that took the old ceilings keep them by their own constants: Robot B's 60 % stop (`hfm_demo.ROBOT_B_DRAWDOWN_PCT`), the owner's Exness demo's 60 % (`EXNESS_DRAWDOWN_PCT`), and Robot A's 100,000 USD an order (`trend_test.LEARNING_NOTIONAL`). A test pins their policies' hashes as computed on production's code (a398a58).
+

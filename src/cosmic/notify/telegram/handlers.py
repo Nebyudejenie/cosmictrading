@@ -1,6 +1,9 @@
 """Telegram update handling (V6 §1823). Pure logic over domain services; no aiogram here.
 
-* Private chats only; the sender's immutable user ID must be linked to an active user.
+* Private chats only; the sender's immutable user ID must be linked to an active user, and
+  only the OWNER is served (T1, the owner's rule of 2026-12-25: "owner-only").
+* /start opens a button menu (``menu``); its screens come from one registry (``screens``), each
+  read-only and within Telegram's limits; a press opens its screen in the same message.
 * Buttons carry opaque references (intent IDs, challenge IDs) — never credentials.
 * Approval happens in the portal (the owner, 2026-11-04: never an authenticator code typed into
   Telegram): the button says where. Only with ``telegram_approvals`` on: APPROVE EXACT TRADE →
@@ -24,17 +27,14 @@ from cosmic.core.errors import CosmicError
 from cosmic.core.logs import get_logger
 from cosmic.db.engine import Database
 from cosmic.db.schema_execution import approval_challenges, trade_intents
-from cosmic.identity.capabilities import Capability
+from cosmic.identity.capabilities import Capability, Role
 from cosmic.identity.ratelimit import RateLimiter
 from cosmic.identity.service import Principal, verify_totp_for_user
 from cosmic.notify.telegram import format as fmt
-from cosmic.notify.telegram import robots
+from cosmic.notify.telegram import menu, screens
 from cosmic.notify.telegram.linking import link, principal_for_telegram
-from cosmic.reporting import autotrader, decision, edge, gold, rehearsal, road, rule_watch
-from cosmic.reporting.daily import health_lines
-from cosmic.research.library import compete_store
+from cosmic.reporting import decision, gold
 from cosmic.trading import approvals, queries
-from cosmic.trading import rehearsal as trading_rehearsal
 from cosmic.trading.proposals import get_intent, latest_packet
 from cosmic.trading.services import TradingServices
 
@@ -42,18 +42,31 @@ Button = tuple[str, str]
 log = get_logger(__name__)
 PENDING_TTL = timedelta(minutes=3)
 _CODE = re.compile(r"^\d{6}$")
-# S136: under /robots, to look again or ask why
-ROBOT_BUTTONS: list[list[Button]] = [[("🔄 Refresh", "rb:r"), ("❓ Why no trade?", "rb:w")]]
+# S136: under /robots, to look again or ask why (T1: they open in the same message)
+ROBOT_BUTTONS: list[list[Button]] = [
+    [("🔄 Refresh", menu.data("robots")), ("❓ Why no trade?", menu.data("why"))],
+    [("☰ Menu", menu.MENU)],
+]
 HELP = (
     "Your robots and your money, on demand:\n"
-    "/robots — both robots now: balance, what a trade risks, today, open trade, record\n"
+    "/robots — your robots now: balance, what a trade risks, today, open trade, record\n"
     "/why — why each robot did or did not trade\n"
     "/status — is everything running\n"
+    "/news — the next news windows, in your time\n"
     "/approvals — trades waiting for your decision\n"
     "/stop <reason> — emergency stop: no new trades (open trades keep their stops)\n"
-    "More: /gold, /trader, /rehearsal, /golive.\n"
+    "/start — the button menu, so you need not type. More: /gold.\n"
     "Each robot trade is told as it happens: sent, filled or not (and why), and its result. "
 )
+OWNER_ONLY = "This bot serves the owner only."
+# T1 (the owner's choice of 2026-12-25): the old boards left Telegram; the portal keeps them.
+MOVED = {
+    "/trader": "the Trader page",
+    "/rehearsal": "the Rehearsal page",
+    "/golive": "the Go live page",
+}
+PRESSES = 30  # screens a minute, at most: a stuck button never floods the database
+MENU_STOP_REASON = "from the Telegram menu"
 
 
 @dataclass(frozen=True)
@@ -63,6 +76,7 @@ class Update:
     chat_type: str  # private | group | supergroup | channel
     text: str | None = None
     callback_data: str | None = None
+    message_id: int | None = None  # T1: the message a pressed button is on
 
 
 @dataclass(frozen=True)
@@ -70,6 +84,7 @@ class Reply:
     chat_id: int
     text: str
     buttons: list[list[Button]] = field(default_factory=list)
+    edit: int | None = None  # T1: shown in place of this message (a menu press), else a new one
 
 
 @dataclass
@@ -79,6 +94,12 @@ class _Pending:
     packet_hash: str
     expires_at: datetime
     subject: str = ""  # the trade, its account and environment, for the final reply
+
+
+def command(text: str) -> tuple[str, str]:
+    """A command and what follows it: "/robot@CosmicBot  A" gives ("/robot", "A")."""
+    head, _, rest = text.strip().partition(" ")
+    return head.split("@", 1)[0].lower(), rest.strip()
 
 
 def _uuid_or_none(value: str) -> uuid.UUID | None:
@@ -98,6 +119,8 @@ class TelegramHandlers:
         self.trading = trading
         self._pending: dict[int, _Pending] = {}
         self._codes = RateLimiter(10, 300)  # authenticator codes tried, as the portal (audit)
+        self._presses = RateLimiter(PRESSES, 60)
+        self._cache = screens.Cache()
 
     async def handle(self, u: Update) -> list[Reply]:
         if u.chat_type != "private":
@@ -114,6 +137,8 @@ class TelegramHandlers:
                     "This bot only serves its linked operator. Link your account from the portal.",
                 )
             ]
+        if Role.OWNER not in principal.roles:  # T1: whatever else the user may do in the portal
+            return [Reply(u.chat_id, OWNER_ONLY)]
         try:
             if u.callback_data:
                 return await self._callback(u, principal, u.callback_data)
@@ -135,7 +160,10 @@ class TelegramHandlers:
         return Reply(u.chat_id, "Linked. You will receive proposals and alerts here.")
 
     async def _text(self, u: Update, p: Principal, text: str) -> list[Reply]:
-        if text in ("/start", "/help"):
+        cmd, args = command(text)
+        if cmd == "/start":
+            return [Reply(u.chat_id, menu.menu_text(), menu.menu_buttons())]
+        if cmd == "/help":
             return [
                 Reply(
                     u.chat_id,
@@ -147,83 +175,29 @@ class TelegramHandlers:
                         else "Trades are approved in the portal (Approvals), never here; you "
                         "can reject one here."
                     ),
+                    menu.menu_buttons(),
                 )
             ]
-        if text in ("/trader", "/gold", "/rehearsal", "/golive", "/robots", "/why") and not p.has(
-            Capability.READ_ACCOUNT
-        ):
-            return [Reply(u.chat_id, "Not allowed: this needs the right to read accounts.")]
-        if text == "/robots":
-            return [await self._robots(u.chat_id)]
-        if text == "/why":
-            return [await self._why(u.chat_id)]
-        if text == "/trader":
-            now = self.clock.now()
-            parts: list[str] = []
-            async with self.db.connect() as conn:
-                run = await compete_store.latest_run(conn)
-                for board in await autotrader.boards(conn, now):  # each auto-trader apart
-                    expected = await autotrader.mandate_expectation(conn, now, board)
-                    rule = board.mandate.strategy_key if board.mandate else "turtle_20_10"
-                    lines = autotrader.telegram_lines(board, now, expected)
-                    lines.insert(-1, compete_store.verdict_line(run, rule, board.timeframe))
-                    parts.append("\n".join(lines))
-            return [Reply(u.chat_id, "\n\n".join(parts))]
-        if text == "/rehearsal":
-            now = self.clock.now()
-            boards: list[tuple[str, autotrader.Board | None]] = []
-            async with self.db.connect() as conn:
-                for key, v in trading_rehearsal.rehearsals().items():
-                    exists = await trading_rehearsal.account(conn, key) is not None
-                    boards.append(
-                        (v.name, await autotrader.build(conn, now, v.alias) if exists else None)
-                    )
-                in_use = await rule_watch.rules_in_use(conn, now)
-            lines = rehearsal.telegram_lines(boards, now)
-            try:  # the rules' records never stop the answer
-                found = await rule_watch.records(self.db, now, sorted(in_use))
-                lines += edge.telegram_lines(found or [])
-            except Exception as exc:
-                log.warning("rule_records_failed", error=type(exc).__name__)
-                lines.append(
-                    "The rules' records since they were chosen could not be worked out now."
-                )
-            return [Reply(u.chat_id, "\n".join(lines).strip())]
-        if text == "/golive":
-            async with self.db.connect() as conn:
-                way = await road.build(conn, self.settings, self.clock.now())
-            return [Reply(u.chat_id, "\n".join(road.telegram_lines(way)))]
-        if text == "/gold":
-            async with self.db.connect() as conn:
-                gold_board = await gold.build(conn, self.clock.now())
-            return [Reply(u.chat_id, "\n".join(gold.telegram_lines(gold_board)))]
-        if text == "/status":
-            async with self.db.connect() as conn:
-                lines = await health_lines(conn, self.clock.now())
-            return [Reply(u.chat_id, "\n".join(lines))]
-        if text == "/approvals":
-            async with self.db.connect() as conn:
-                waiting = await queries.intent_list(conn, statuses=("PROPOSED",), limit=5)
-            if not waiting:
-                return [Reply(u.chat_id, "No proposals are waiting.")]
-            return [await self._proposal_message(u.chat_id, i["id"]) for i in waiting]
-        if text.startswith("/stop"):
-            reason = text[5:].strip()
-            if len(reason) < 3:
-                return [Reply(u.chat_id, "Usage: /stop <reason>")]
-            if not p.has(Capability.ACTIVATE_EMERGENCY_STOP):
-                return [Reply(u.chat_id, "You are not allowed to activate the emergency stop.")]
-            self._pending[u.user_id] = _Pending(
-                "stop", reason[:200], "", self.clock.now() + PENDING_TTL
-            )
+        if cmd in MOVED:
             return [
                 Reply(
                     u.chat_id,
-                    f"Emergency stop: block all new exposure. Existing positions are NOT closed.\n"
-                    f"Reason: {reason[:200]}",
-                    [[("CONFIRM EMERGENCY STOP", "k")]],
+                    f"That board is in the portal now ({MOVED[cmd]}). Here: your robots, /start.",
                 )
             ]
+        screen = screens.SCREENS.get(cmd[1:]) if cmd.startswith("/") else None
+        if screen is not None:
+            return [await self._screen(u, p, screen, args, edit=False)]
+        if cmd == "/gold":
+            async with self.db.connect() as conn:
+                gold_board = await gold.build(conn, self.clock.now())
+            return [Reply(u.chat_id, "\n".join(gold.telegram_lines(gold_board)))]
+        if cmd == "/approvals":
+            return await self._approvals(u.chat_id)
+        if cmd == "/stop":
+            if len(args) < 3:
+                return [Reply(u.chat_id, "Usage: /stop <reason> (or the menu's Emergency stop)")]
+            return [self._stop(u, p, args)]
         pending = self._pending.get(u.user_id)
         if pending and pending.kind == "approve" and _CODE.match(text):
             return [await self._finish_approval(u, p, pending, text)]
@@ -233,26 +207,72 @@ class TelegramHandlers:
 
     # ---- callbacks ----------------------------------------------------------------------
 
-    async def _robots(self, chat_id: int) -> Reply:
-        async with self.db.connect() as conn:
-            text = await robots.card(conn, self.clock.now())
-        return Reply(chat_id, text, ROBOT_BUTTONS)
+    async def _screen(
+        self, u: Update, p: Principal, screen: screens.Screen, args: str, *, edit: bool
+    ) -> Reply:
+        """A registered screen, in place of the pressed message (``edit``) or as a new one."""
+        if not self._presses.allow(f"screen:{p.user_id}"):
+            return Reply(u.chat_id, "Too many presses; wait a minute and press again.")
+        shown = await screens.show(
+            screen,
+            db=self.db,
+            clock=self.clock,
+            settings=self.settings,
+            args=args,
+            cache=self._cache,
+        )
+        below = ROBOT_BUTTONS if screen.key == "robots" else menu.under(screen.key)
+        return Reply(
+            u.chat_id,
+            shown.text,
+            shown.buttons + below,
+            edit=u.message_id if edit else None,
+        )
 
-    async def _why(self, chat_id: int) -> Reply:
+    async def _approvals(self, chat_id: int) -> list[Reply]:
         async with self.db.connect() as conn:
-            text = await robots.why(conn, self.clock.now())
-        return Reply(chat_id, text, [[("🤖 Robots now", "rb:r")]])
+            waiting = await queries.intent_list(conn, statuses=("PROPOSED",), limit=5)
+        if not waiting:
+            return [Reply(chat_id, "No proposals are waiting.")]
+        return [await self._proposal_message(chat_id, i["id"]) for i in waiting]
+
+    def _stop(self, u: Update, p: Principal, reason: str) -> Reply:
+        """The emergency stop's confirmation: its CONFIRM button (``k``) acts, within 3 minutes
+        (the owner's choice of 2026-12-25: a button, no code, so an emergency is fast)."""
+        if not p.has(Capability.ACTIVATE_EMERGENCY_STOP):
+            return Reply(u.chat_id, "You are not allowed to activate the emergency stop.")
+        self._pending[u.user_id] = _Pending(
+            "stop", reason[:200], "", self.clock.now() + PENDING_TTL
+        )
+        return Reply(
+            u.chat_id,
+            f"Emergency stop: block all new exposure. Existing positions are NOT closed.\n"
+            f"Reason: {reason[:200]}",
+            [[("CONFIRM EMERGENCY STOP", "k")]],
+        )
+
+    async def _menu_press(self, u: Update, p: Principal, ref: str) -> list[Reply]:
+        """A menu button (``m:<key>``)."""
+        if ref == "menu":
+            return [Reply(u.chat_id, menu.menu_text(), menu.menu_buttons(), edit=u.message_id)]
+        if ref == "approvals":  # cards with their own buttons: new messages
+            return await self._approvals(u.chat_id)
+        if ref == "stop":  # a new message, so the menu stays
+            return [self._stop(u, p, MENU_STOP_REASON)]
+        screen = screens.SCREENS.get(ref)
+        if screen is None:
+            return [Reply(u.chat_id, "Unknown action.")]
+        return [await self._screen(u, p, screen, "", edit=True)]
 
     async def _callback(self, u: Update, p: Principal, data: str) -> list[Reply]:
         kind, _, ref = data.partition(":")
-        if kind == "rb":  # S136: the robots' buttons, read-only
-            if not p.has(Capability.READ_ACCOUNT):
-                return [Reply(u.chat_id, "Not allowed: this needs the right to read accounts.")]
-            if ref == "r":
-                return [await self._robots(u.chat_id)]
-            if ref == "w":
-                return [await self._why(u.chat_id)]
-            return [Reply(u.chat_id, "Unknown action.")]
+        if kind == menu.PREFIX:  # T1: the menu and its screens
+            return await self._menu_press(u, p, ref)
+        if kind == "rb":  # S136: the robots' buttons on messages sent before the menu
+            old = {"r": "robots", "w": "why"}.get(ref)
+            if old is None:
+                return [Reply(u.chat_id, "Unknown action.")]
+            return [await self._screen(u, p, screens.SCREENS[old], "", edit=True)]
         if kind == "v":  # view section: v:<intent>:<section>
             intent_ref, _, name = ref.partition(":")
             intent_id = _uuid_or_none(intent_ref)

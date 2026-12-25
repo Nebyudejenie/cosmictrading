@@ -899,23 +899,6 @@ async def _track_all(conn: AsyncConnection, now: datetime, states: list[Rehearsa
             st.tracking = None
 
 
-def telegram_lines(boards: list[tuple[str, autotrader.Board | None]], now: datetime) -> list[str]:
-    """The /rehearsal answer: each rehearsal's money now and its auto-trader's lines."""
-    lines: list[str] = []
-    for name, b in boards:
-        if b is None or b.account is None:
-            lines.append(f"{name}: not started. Start it in the portal: Start with $100.")
-            continue
-        lines.append(
-            f"{name}: money now {b.equity:,.2f} {b.currency} (started with 100.00)."
-            if b.equity is not None
-            else f"{name}:"
-        )
-        lines += autotrader.telegram_lines(b, now)
-        lines.append("")
-    return lines or ["No $100 rehearsal yet."]
-
-
 __all__ = [
     "Leg",
     "StartBoard",
@@ -923,5 +906,4 @@ __all__ = [
     "build",
     "pair_trades",
     "replay_from",
-    "telegram_lines",
 ]

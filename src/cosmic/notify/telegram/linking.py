@@ -10,11 +10,11 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import Actor, ActorType, record
-from cosmic.core.errors import ConflictError
+from cosmic.core.errors import ConflictError, PermissionDeniedError
 from cosmic.core.ids import random_code, uuid7
 from cosmic.db.schema import users
 from cosmic.db.schema_execution import telegram_link_codes
-from cosmic.identity.capabilities import capabilities_for_roles
+from cosmic.identity.capabilities import Role, capabilities_for_roles
 from cosmic.identity.service import Principal
 
 CODE_TTL = timedelta(minutes=10)
@@ -25,6 +25,17 @@ def _hash(code: str) -> bytes:
 
 
 MAX_TTL = timedelta(minutes=60)
+
+
+OWNER_ONLY = "the Telegram bot serves the owner only"
+
+
+async def _owner_only(conn: AsyncConnection, user_id: uuid.UUID) -> None:
+    row = (
+        await conn.execute(select(users.c.roles, users.c.is_active).where(users.c.id == user_id))
+    ).first()
+    if row is None or not row.is_active or Role.OWNER not in row.roles:
+        raise PermissionDeniedError(OWNER_ONLY)
 
 
 async def create_link_code(conn: AsyncConnection, *, principal: Principal, now: datetime) -> str:
@@ -42,9 +53,11 @@ async def create_link_code_for(
     ttl: timedelta = CODE_TTL,
 ) -> str:
     """One-time code; the Telegram account that sends it is linked to ``user_id``.
-    Used by the portal (the user themself) and by the server admin CLI (audited as CLI)."""
+    Used by the portal (the user themself) and by the server admin CLI (audited as CLI).
+    T1 (the owner's rule of 2026-12-25): only for an active owner, whoever asks."""
     if not timedelta(minutes=1) <= ttl <= MAX_TTL:
         raise ConflictError("link code lifetime must be between 1 and 60 minutes")
+    await _owner_only(conn, user_id)
     code = random_code(10)
     await conn.execute(
         telegram_link_codes.insert().values(
@@ -79,6 +92,7 @@ async def link(
     ).first()
     if row is None or row.used_at is not None or row.expires_at <= now:
         raise ConflictError("invalid or expired link code; create a new one in the portal")
+    await _owner_only(conn, row.user_id)  # a code made before T1, for a user no longer an owner
     taken = (
         await conn.execute(select(users.c.id).where(users.c.telegram_user_id == telegram_user_id))
     ).first()

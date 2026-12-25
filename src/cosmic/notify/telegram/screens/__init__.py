@@ -1,0 +1,91 @@
+"""The bot's screens (T1, the owner's plan of 2026-12-25): one registry, so every screen gets the
+same guards, and a later screen is one new file and one line here, never a change to the bot's
+handlers or runner.
+
+``show`` runs a screen:
+- reading only: its transaction is READ ONLY (``Database.read_only``), so PostgreSQL refuses any
+  write or row lock, and each statement may take at most ``STATEMENT_TIMEOUT`` (the robots use
+  the same database);
+- from a short cache when the screen says so (a heavy reading pressed twice is read once);
+- within Telegram's 4,096 characters (``fit``);
+- and when it fails, in fixed words (``NOT_DONE``): its error is logged, never shown."""
+
+from __future__ import annotations
+
+import time
+
+from sqlalchemy import text
+
+from cosmic.core.clock import Clock
+from cosmic.core.config import Settings
+from cosmic.core.logs import get_logger
+from cosmic.db.engine import Database
+from cosmic.notify.telegram.screens import news, robots
+from cosmic.notify.telegram.screens.common import (
+    GROUPS,
+    NOT_DONE,
+    Ask,
+    Screen,
+    Shown,
+    fit,
+)
+
+log = get_logger(__name__)
+STATEMENT_TIMEOUT = "3s"
+
+SCREENS: dict[str, Screen] = {
+    s.key: s for s in (robots.ROBOTS, robots.WHY, robots.STATUS, news.NEWS)
+}
+assert all(s.group in GROUPS for s in SCREENS.values())
+
+
+class Cache:
+    """The last reading of each cached screen, for its ``cache_seconds``."""
+
+    def __init__(self) -> None:
+        self._kept: dict[tuple[str, str], tuple[float, Shown]] = {}
+
+    def get(self, key: tuple[str, str], seconds: int) -> Shown | None:
+        kept = self._kept.get(key)
+        if kept is None or time.monotonic() - kept[0] > seconds:
+            return None
+        return kept[1]
+
+    def put(self, key: tuple[str, str], shown: Shown) -> None:
+        self._kept[key] = (time.monotonic(), shown)
+
+
+async def show(
+    screen: Screen,
+    *,
+    db: Database,
+    clock: Clock,
+    settings: Settings,
+    args: str = "",
+    cache: Cache | None = None,
+) -> Shown:
+    """The screen now, read-only and within Telegram's limits; never raises."""
+    key = (screen.key, args)
+    if cache is not None and screen.cache_seconds:
+        kept = cache.get(key, screen.cache_seconds)
+        if kept is not None:
+            return kept
+    try:
+        if screen.reads_db:
+            with db.read_only():
+                async with db.connect() as conn:
+                    await conn.execute(text(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'"))
+                    shown = await screen.build(Ask(conn, clock.now(), settings, args))
+                    await conn.rollback()
+        else:
+            shown = await screen.build(Ask(None, clock.now(), settings, args))
+    except Exception as exc:  # a screen's trouble is told in fixed words, never as its error
+        log.warning("telegram_screen_failed", screen=screen.key, error=type(exc).__name__)
+        return Shown(NOT_DONE)
+    shown = Shown(fit(shown.text), shown.buttons)
+    if cache is not None and screen.cache_seconds:
+        cache.put(key, shown)
+    return shown
+
+
+__all__ = ["SCREENS", "STATEMENT_TIMEOUT", "Cache", "Screen", "Shown", "show"]

@@ -28,7 +28,7 @@ from cosmic.core.errors import (
 )
 from cosmic.db.schema import audit_events
 from cosmic.identity import service as identity
-from cosmic.identity.capabilities import Capability
+from cosmic.identity.capabilities import Capability, Role
 from cosmic.market import data as md
 from cosmic.ops.incidents import acknowledge
 from cosmic.ops.integrations import integration_view
@@ -996,6 +996,8 @@ async def telegram_code(request: Request) -> Response:
     st = state(request)
     principal = await authorize(request, Capability.VIEW)
     await verify_csrf(request, principal, await request.form())
+    if Role.OWNER not in principal.roles:  # T1: the bot serves the owner only
+        raise PermissionDeniedError("the Telegram bot serves the owner only")
     async with st.db.transaction() as conn:
         code = await create_link_code(conn, principal=principal, now=st.clock.now())
         bot = (await integration_view(conn, st.settings, st.clock.now()))["telegram"]

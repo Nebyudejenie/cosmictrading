@@ -29,6 +29,9 @@ FORBIDDEN = {
         "cosmic.trading.execution",
         "cosmic.trading.mandates",
     ),
+    # The Telegram bot and the outbox (T1, the owner's rule of 2026-12-25): fixed texts and the
+    # robots' own records, never the AI (explanations and lessons are written, not generated).
+    "notify": ("cosmic.ai", "cosmic.workforce"),
 }
 # Workforce may only propose; never execute, approve or reach brokers.
 WORKFORCE_FORBIDDEN = (

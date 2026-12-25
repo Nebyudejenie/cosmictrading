@@ -8,7 +8,7 @@ when the data needed to evaluate it is unavailable (always: block new exposure).
 from __future__ import annotations
 
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -78,12 +78,21 @@ Pct = Decimal
 # A demo account's own loss limits (S110), never more than these, and for demo accounts only, by
 # a reviewed code constant: a policy cannot extend them to real money.
 ACCOUNT_LIMIT_KINDS = frozenset({"SANDBOX"})
-MAX_ACCOUNT_DRAWDOWN_PCT = Decimal(60)
+# S151b: 80 (was 60) for Robot D's own demo, which stops for good 80 % below its best (the
+# owner's answer of 2026-12-22, demo only). The accounts that took the old ceiling keep 60 by
+# their own constants (hfm_demo.ROBOT_B_DRAWDOWN_PCT, EXNESS_DRAWDOWN_PCT below).
+MAX_ACCOUNT_DRAWDOWN_PCT = Decimal(80)
 MAX_ACCOUNT_OPEN_RISK_PCT = Decimal(75)
 # A demo account's own size limits (S134), never more than these: the value of one order, of
 # its position and of everything it holds, and the leverage its CFDs may be held at on margin.
-MAX_ACCOUNT_NOTIONAL = Decimal(100_000)
+# S151b: 500,000 (was 100,000) for Robot D's own demo, "up to 500,000 USD of gold per order"
+# (the owner's answer of 2026-12-22, demo only); Robot A keeps 100,000 by its own constant
+# (trend_test.LEARNING_NOTIONAL).
+MAX_ACCOUNT_NOTIONAL = Decimal(500_000)
 MAX_ACCOUNT_MARGIN_LEVERAGE = Decimal(500)
+# S151b: a demo account's own daily loss limit, a % of its balance at the day's start, never more
+# than this: Robot C 6 %, Robot D 30 % (the owner's request of 2026-12-22).
+MAX_ACCOUNT_DAILY_LOSS_PCT = Decimal(30)
 # Added to an account's own limits after policies were stored (S134): left out of the hash while
 # unset, so the hashes of the versions stored before stay valid. Never give them a default but
 # None.
@@ -93,6 +102,7 @@ ACCOUNT_LIMITS_ADDED_LATER = (
     "max_gross_exposure",
     "margin_leverage",
     "drawdown_from",  # S139a
+    "max_daily_loss_pct",  # S151b
 )
 
 
@@ -121,6 +131,10 @@ class AccountLimits(BaseModel):
     # money's last restart: Robot A's learning run, from its START (its run's own stop counts
     # from there too), so an earlier run's best never stops a new one. Unset: from the restart.
     drawdown_from: datetime | None = None
+    # S151b: its own daily loss limit (R08), a % of its balance at the day's start (00:00 UTC):
+    # Robots C and D, whose limit is 6 % and 30 % of their balance, not the policy's USD amount
+    # (``max_daily_loss``). Unset: the policy's, as before.
+    max_daily_loss_pct: Pct | None = Field(default=None, gt=0, le=MAX_ACCOUNT_DAILY_LOSS_PCT)
 
 
 class RiskPolicyParams(BaseModel):
@@ -266,6 +280,22 @@ class RiskPolicyParams(BaseModel):
         if account_kind not in ACCOUNT_LIMIT_KINDS:
             return None
         return next((x for x in self.account_limits if x.account == alias), None)
+
+    def daily_loss_limit(
+        self, alias: str, account_kind: str, day_start: Decimal | None
+    ) -> Decimal | None:
+        """R08's daily loss limit for one account, in its money (S151b): a demo account whose
+        own limits set a % has that % of ``day_start``, its balance when the day began (none
+        left when that is nothing or less); every other account has the policy's
+        ``max_daily_loss``. None only when the % applies and the day's start is unknown. In
+        cents, rounded down: never a cent more than the %."""
+        own = self.own_limits_of(alias, account_kind)
+        if own is None or own.max_daily_loss_pct is None:
+            return self.max_daily_loss
+        if day_start is None:
+            return None
+        whole = max(day_start, Decimal(0)) * own.max_daily_loss_pct / Decimal(100)
+        return whole.quantize(Decimal("0.01"), ROUND_DOWN)
 
     def drawdown_from(self, alias: str, account_kind: str) -> datetime | None:
         """From when R08 counts this account's best (S139a), when its own limits say."""
@@ -453,7 +483,9 @@ EXNESS_VENUE = "EXNESS"
 EXNESS_GOLD = "CFD:XAU/USD@EXNESS"
 EXNESS_LEVERAGE = Decimal(50)  # as HFM's demo: a gold trade on margin, never more than this
 EXNESS_OPEN_RISK_PCT = Decimal(20)  # the PDF plan: two trades of 10 % open at once
-EXNESS_DRAWDOWN_PCT = MAX_ACCOUNT_DRAWDOWN_PCT  # the PDF plan has no drawdown stop; the cap
+# The PDF plan has no drawdown stop: the cap as it was. S151b: kept at 60 by its own number when
+# the cap rose to 80 for Robot D, so the owner's demo never changes by it.
+EXNESS_DRAWDOWN_PCT = Decimal(60)
 
 
 def exness_demo_changes(p: RiskPolicyParams, alias: str) -> dict[str, Any]:
@@ -506,12 +538,21 @@ ADDED_LATER: dict[str, Any] = {
 }
 
 
-def policy_hash(params: RiskPolicyParams) -> str:
+def _stored(params: RiskPolicyParams) -> dict[str, Any]:
+    """The policy as it is kept: an account's own limits added later are left out while unset
+    (S151b, its review). The version before them reads such a row as it did; with the key and
+    a null it refused the whole policy, which then blocked every new trade (fail closed) after
+    a rollback. Read back, a missing key is None again."""
     data = params.model_dump(mode="python")
     data["account_limits"] = tuple(
         {k: v for k, v in row.items() if not (k in ACCOUNT_LIMITS_ADDED_LATER and v is None)}
         for row in data["account_limits"]
     )
+    return data
+
+
+def policy_hash(params: RiskPolicyParams) -> str:
+    data = _stored(params)
     for key, default in ADDED_LATER.items():
         if data[key] == default:
             del data[key]
@@ -600,7 +641,7 @@ async def _insert(
         risk_policies.insert().values(
             id=uuid7(),
             version=version,
-            params=to_jsonable(params.model_dump(mode="python")),
+            params=to_jsonable(_stored(params)),
             params_hash=policy_hash(params),
             active=True,
             reason=reason,

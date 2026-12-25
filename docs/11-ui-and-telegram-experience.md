@@ -24,9 +24,9 @@ Implementation: server-rendered HTML (Jinja2), one CSS file, no JavaScript frame
 
 ## 3. Telegram (bot process; V6 §1823)
 
-- Private chats only; group/channel updates are ignored. The sender's immutable `from.id` must equal a linked user's `telegram_user_id`; otherwise the bot replies with nothing actionable.
-- Linking: portal generates a one-time code (10 min) → `/link <code>` in a private chat.
-- Commands: `/status`, `/approvals`, `/stop <reason>` (kill switch, with a confirm button), `/help`.
+- Private chats only; group/channel updates are ignored. The sender's immutable `from.id` must equal a linked user's `telegram_user_id`; otherwise the bot replies with nothing actionable. Since T1 that user must also be the owner (§3.2).
+- Linking: portal generates a one-time code (10 min) → `/link <code>` in a private chat. Since T1 only for the owner.
+- Commands: `/start` (the button menu), `/robots`, `/why`, `/status`, `/news`, `/approvals`, `/stop <reason>` (kill switch, with a confirm button), `/help`; `/gold` still answers.
 - Proposal message: plain summary — action, instrument, quantity, limit, account alias, key risk, expiry, status `PROPOSED` — with buttons `REVIEW DETAILS`, `EVIDENCE`, `COUNTERARGUMENTS`, `RISK`, `PORTFOLIO IMPACT`, `APPROVE EXACT TRADE`, `REJECT`, `REQUEST CHANGES`.
 - `APPROVE EXACT TRADE` → confirmation message restating exact quantity, instrument, side, account alias, order type, price constraint and permitted exits, plus `CONFIRM APPROVAL` (callback carries an opaque challenge reference) → if TOTP-in-chat is enabled (default), the bot asks for the 6-digit code → server-side approval. Any free text such as "ok" is ignored for approval purposes.
 - Status messages use explicit labels: `PROPOSED`, `APPROVED`, `SUBMITTED`, `ACKNOWLEDGED`, `PARTIALLY FILLED`, `FILLED`, `REJECTED`, `CANCELLED`, `UNKNOWN`, plus `SIMULATED` in paper mode.
@@ -38,8 +38,8 @@ Implementation: server-rendered HTML (Jinja2), one CSS file, no JavaScript frame
 - **Commands, and Telegram's command menu** (`set_my_commands`):
   - `/robots`: each robot's card, with Refresh and "Why no trade?" buttons. It shows status, balance at its broker, what a trade risks now, today, the open trade, the learning record and the last setup.
   - `/why`: each robot's recent setups and what came of each (sent, refused by which check, waited and why), and what it waits for now.
-  - `/status`, `/approvals`, `/stop <reason>` and `/help` as before. `/gold`, `/trader`, `/rehearsal` and `/golive` still answer.
-  - `/robots`, `/why` and their buttons need the right to read accounts.
+  - `/status`, `/approvals`, `/stop <reason>` and `/help` as before. `/gold` still answers; `/trader`, `/rehearsal` and `/golive` say which portal page has their board (T1).
+  - Since T1 the bot serves the owner only, and the buttons open their screens in the same message (§3.2).
 - **The robots' own messages** (`notify/telegram/robots.robot_text`, for the robots' own demo accounts only) are short and plain:
   1. 🤖 sent: the robot, BUY or SELL, ounces, entry, stop, target, and what it can lose;
   2. ✅ filled;
@@ -49,5 +49,20 @@ Implementation: server-rendered HTML (Jinja2), one CSS file, no JavaScript frame
 - They carry no order codes, environment tags or long decimals.
 - A stop or target filling is said by the close message that follows. For Telegram it is recorded SKIPPED, and the portal still has it.
 - Every other account's messages are unchanged.
+
+### 3.2 The button menu, for the owner only (T1, the owner's plan of 2026-12-25; ADR-062)
+
+- **`/start` shows the menu** (so does `/help`, under its text):
+  - groups See, Understand, Learn, Control and Alerts, each shown once it has a button;
+  - step 1: Robots now, Why no trade?, Status, News windows, Trades waiting for you, 🛑 Emergency stop.
+- **A pressed button opens its screen in the same message**, with 🔄 Refresh and ☰ Menu under it:
+  - an unchanged screen sends nothing, and the button says "Up to date";
+  - a message too old to edit gets a new one;
+  - a typed command always answers with a new message.
+- **Screens** (`notify/telegram/screens`) only read (a READ ONLY transaction, at most 3 seconds a statement), fit one Telegram message (else "… more in the portal."), and say "Not done: this screen could not be read now…" when they fail. At most 30 a minute.
+- **`/news`:** the next five news windows in the owner's time (UTC+3), a window open now, and the calendar's end.
+- **Owner only:** anyone else linked is told "This bot serves the owner only." for every command and button. Link codes are made only for the owner.
+- **Masking:** every message (answers, edited screens, alerts) shows a stored MT5 login, or any other bare number of 7+ digits, as "…" and its last four digits. Decimals, prices and the date in a trade code stay whole.
+- **The menu's 🛑 Emergency stop** asks once, with one CONFIRM button valid 3 minutes (the owner's choice: no code, so it is fast).
 
 The Telegram Mini App is deferred (ADR-021): the portal covers the same functions with less attack surface while the first release is built.
