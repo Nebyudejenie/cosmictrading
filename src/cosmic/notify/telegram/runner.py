@@ -12,6 +12,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from aiogram import Bot, Dispatcher
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import (
     BotCommand,
     CallbackQuery,
@@ -28,8 +29,11 @@ from cosmic.core.logs import get_logger
 from cosmic.core.redaction import scrub_text
 from cosmic.db.engine import Database
 from cosmic.db.schema import notifications, users
+from cosmic.db.schema_trading import broker_connections
 from cosmic.notify.alerts import FIELDS, LABELS, alert_from_payload, alert_headline
 from cosmic.notify.telegram.handlers import Reply, TelegramHandlers, Update
+from cosmic.notify.telegram.mask import mask
+from cosmic.notify.telegram.menu import fits
 from cosmic.notify.telegram.robots import robot_text
 from cosmic.ops.heartbeat import beat
 from cosmic.trading.services import TradingServices
@@ -77,6 +81,9 @@ def _due_clause(now: datetime) -> ColumnElement[bool]:
 def _markup(reply: Reply) -> InlineKeyboardMarkup | None:
     if not reply.buttons:
         return None
+    if not fits(reply.buttons):  # T1: Telegram would refuse the whole message; the text still goes
+        log.warning("telegram_button_too_long", buttons=sum(len(r) for r in reply.buttons))
+        return None
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text=label, callback_data=data) for label, data in row]
@@ -87,13 +94,63 @@ def _markup(reply: Reply) -> InlineKeyboardMarkup | None:
 
 # Telegram's command menu (S136): what the owner sees when they type "/" or open the menu.
 COMMANDS = (
-    ("robots", "Both robots now: balance, risk, today, open trade"),
+    ("robots", "Your robots now: balance, risk, today, open trade"),
     ("why", "Why each robot did or did not trade"),
+    ("start", "The button menu"),
     ("status", "Is everything running"),
+    ("news", "The next news windows, in your time"),
     ("approvals", "Trades waiting for your decision"),
     ("stop", "Emergency stop: no new trades (add a reason)"),
     ("help", "What this bot can do"),
 )
+KNOWN_EVERY = 300.0  # seconds between two readings of the stored logins (``Masker``)
+
+
+class Masker:
+    """The last step before Telegram (T1): every message masked (``mask.mask``), with the MT5
+    logins the portal stores read again every few minutes. They are read only for this; a
+    failed reading keeps the last ones, and the plain rule (long numbers) holds anyway."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+        self.known: frozenset[str] = frozenset()
+        self.read_at: float | None = None
+
+    async def __call__(self, text: str) -> str:
+        if self.read_at is None or time.monotonic() - self.read_at > KNOWN_EVERY:
+            self.read_at = time.monotonic()
+            try:
+                async with self.db.connect() as conn:
+                    rows = await conn.execute(select(broker_connections.c.login).distinct())
+                    self.known = frozenset(str(r.login) for r in rows)
+            except Exception as exc:
+                log.warning("telegram_logins_unread", error=type(exc).__name__)
+        return mask(text, self.known)
+
+
+async def send(bot: Bot, masker: Masker, r: Reply, **kw: Any) -> None:
+    """One reply as a new message, masked."""
+    await bot.send_message(r.chat_id, await masker(r.text), reply_markup=_markup(r), **kw)
+
+
+async def show(bot: Bot, masker: Masker, r: Reply) -> str | None:
+    """One answer to a button: in place of the pressed message when the reply says so (``edit``),
+    else as a new message. Gives back what the button's spinner says: "Up to date" when the
+    screen has not changed (nothing is sent: Refresh pressed twice never floods the chat)."""
+    if r.edit is not None:
+        try:
+            await bot.edit_message_text(
+                await masker(r.text), chat_id=r.chat_id, message_id=r.edit, reply_markup=_markup(r)
+            )
+            return None
+        except TelegramBadRequest as exc:
+            if "message is not modified" in str(exc).lower():
+                return "Up to date"
+            log.info("telegram_edit_failed", error=type(exc).__name__)
+        except Exception as exc:  # a message too old to edit, deleted: a new one says it
+            log.info("telegram_edit_failed", error=type(exc).__name__)
+    await send(bot, masker, r)
+    return None
 
 
 def notification_text(kind: str, payload: dict[str, Any]) -> str:
@@ -209,12 +266,17 @@ def notification_text(kind: str, payload: dict[str, Any]) -> str:
 
 
 async def deliver_outbox(
-    bot: Bot, db: Database, handlers: TelegramHandlers, now: datetime | None = None
+    bot: Bot,
+    db: Database,
+    handlers: TelegramHandlers,
+    now: datetime | None = None,
+    masker: Masker | None = None,
 ) -> int:
     """Send the Telegram messages that are due (``due``), oldest first, 20 at most. ``now`` is
     for tests: each try is stamped with it; otherwise with the clock at the try."""
     sent = 0
     clock = SystemClock()
+    masker = masker or Masker(db)
 
     def stamp() -> datetime:
         return clock.now() if now is None else now
@@ -252,12 +314,7 @@ async def deliver_outbox(
             if not reply.text:  # S136: said by the message that follows (a trade's close)
                 values = {"status": "SKIPPED", "last_error": "said by the close message"}
             else:
-                await bot.send_message(
-                    reply.chat_id,
-                    reply.text,
-                    reply_markup=_markup(reply),
-                    request_timeout=SEND_TIMEOUT,
-                )
+                await send(bot, masker, reply, request_timeout=SEND_TIMEOUT)
                 values = {"status": "SENT", "sent_at": stamp()}
                 sent += 1
         except Exception as exc:  # delivery failures are recorded, never hidden
@@ -288,6 +345,7 @@ async def run_bot(settings: Settings) -> int:
     handlers = TelegramHandlers(db, clock, settings, TradingServices.build(db, clock, settings))
     bot = Bot(settings.telegram_bot_token.get_secret_value())
     dp = Dispatcher()
+    masker = Masker(db)
 
     @dp.message()
     async def on_message(message: Message) -> None:
@@ -301,21 +359,26 @@ async def run_bot(settings: Settings) -> int:
             message.from_user.id, message.chat.id, message.chat.type, text=message.text or ""
         )
         for r in await handlers.handle(upd):
-            await bot.send_message(r.chat_id, r.text, reply_markup=_markup(r))
+            await send(bot, masker, r)
 
     @dp.callback_query()
     async def on_callback(query: CallbackQuery) -> None:
-        await query.answer()
-        if query.message is None:
-            return
-        upd = Update(
-            query.from_user.id,
-            query.message.chat.id,
-            query.message.chat.type,
-            callback_data=query.data or "",
-        )
-        for r in await handlers.handle(upd):
-            await bot.send_message(r.chat_id, r.text, reply_markup=_markup(r))
+        said: str | None = None
+        try:
+            if query.message is None:
+                return
+            upd = Update(
+                query.from_user.id,
+                query.message.chat.id,
+                query.message.chat.type,
+                callback_data=query.data or "",
+                message_id=query.message.message_id,
+            )
+            for r in await handlers.handle(upd):
+                said = await show(bot, masker, r) or said
+        finally:  # the button's spinner always stops
+            with contextlib.suppress(Exception):
+                await query.answer(said)
 
     bot_id = f"{socket.gethostname()}-{os.getpid()}-bot"
     started = clock.now()
@@ -327,7 +390,7 @@ async def run_bot(settings: Settings) -> int:
     async def outbox_loop() -> None:
         while True:
             try:
-                await deliver_outbox(bot, db, handlers)
+                await deliver_outbox(bot, db, handlers, masker=masker)
                 async with db.transaction() as conn:  # liveness + "Telegram is configured"
                     await beat(
                         conn,

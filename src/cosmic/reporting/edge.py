@@ -290,27 +290,3 @@ def forward_records(b: autotrader.Bench, rules: Sequence[str], now: datetime) ->
                 _records.popitem(last=False)
         out.append(_records[key])
     return out
-
-
-def telegram_lines(records: Sequence[Forward]) -> list[str]:
-    """The rules in use since they were chosen, for Telegram /rehearsal (S48)."""
-    if not records:
-        return []
-    since = mandates.RULES_REGISTERED[mandates.DAILY]
-    lines = [f"Since the rules were chosen ({since:%d %b %Y}), replayed on Binance gold:"]
-    for f in records:
-        name = mandates.AUTO_RULES.get(f.key, f.key)
-        if f.trades == 0:
-            lines.append(f"- {name}: no closed trade yet")
-            continue
-        if f.as_bad is None:
-            lines.append(f"- {name}: {f.trades} closed, {f.total:+.2f} (SIMULATED); no history")
-            continue
-        share = f"{int(f.as_bad * 10_000) / 100:.2f}"  # never rounded up past a threshold
-        usual = (
-            f"UNUSUAL: only {share} % of its history's runs did this badly or worse"
-            if f.unusual
-            else f"usual for its history ({share} % of its runs did this badly or worse)"
-        )
-        lines.append(f"- {name}: {f.trades} closed, {f.total:+.2f} (SIMULATED); {usual}")
-    return lines

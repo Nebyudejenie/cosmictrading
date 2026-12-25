@@ -160,18 +160,7 @@ async def test_the_worker_judges_the_gold_rules_in_use_and_the_road_and_telegram
     h = TelegramHandlers(env.db, env.clock, env.settings, env.svc)
     await h.handle(Update(TG_ID, TG_ID, "private", text=f"/link {code}"))
     answer = (await h.handle(Update(TG_ID, TG_ID, "private", text="/rehearsal")))[0].text
-    assert "Since the rules were chosen (24 Oct 2026), replayed on Binance gold:" in answer
-    assert (
-        "- Turtle system 2 (55/20 breakout): 8 closed, -15.20 (SIMULATED); UNUSUAL: only 0.40 % "
-        "of its history's runs did this badly or worse" in answer
-    )
-
-    async def broken(_db: Any, _now: Any, _rules: list[str]) -> list[edge.Forward]:
-        raise RuntimeError("a replay failed")
-
-    monkeypatch.setattr(rule_watch, "records", broken)
-    answer = (await h.handle(Update(TG_ID, TG_ID, "private", text="/rehearsal")))[0].text
-    assert "could not be worked out now" in answer and "money now" in answer  # still answers
+    assert answer.startswith("That board is in the portal now (the Rehearsal page)")  # T1
     async with env.db.transaction() as conn:  # the owner looked
         await conn.execute(
             update(incidents).where(incidents.c.dedup_key == KEY).values(status="ACKNOWLEDGED")

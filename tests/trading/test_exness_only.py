@@ -67,14 +67,13 @@ pytestmark = [pytest.mark.keeps_binance_paused, pytest.mark.exness_market, pytes
 HFM = re.compile(r"\bhfm\b", re.IGNORECASE)
 MOST_PAGES = 400  # a bound on the crawl, reported when reached (never silently)
 COMMANDS = (
+    "/start",
     "/help",
     "/robots",
     "/why",
     "/status",
+    "/news",
     "/approvals",
-    "/trader",
-    "/rehearsal",
-    "/golive",
     "/gold",
 )
 # Never opened by the crawl: leaving, and what is not a page (files, the bridge's own API)

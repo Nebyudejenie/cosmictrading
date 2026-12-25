@@ -9,13 +9,12 @@ import pytest
 
 from cosmic.core.config import Settings
 from cosmic.db.engine import Database
-from cosmic.identity.capabilities import Role
 from cosmic.notify.telegram.handlers import TelegramHandlers, Update
 from cosmic.notify.telegram.linking import create_link_code
 from cosmic.reporting import road
 from cosmic.trading import live
 from cosmic.web.app import create_app
-from tests.helpers import client_for, full_login, make_user, principal_for
+from tests.helpers import client_for, full_login, principal_for
 from tests.trading_env import Env, build_env
 
 NOW = datetime(2026, 10, 30, tzinfo=UTC)
@@ -166,13 +165,9 @@ async def test_the_go_live_page_and_telegram_show_the_road(env: Env) -> None:
     h = TelegramHandlers(env.db, env.clock, env.settings, env.svc)
     await h.handle(Update(TG_ID, TG_ID, "private", text=f"/link {code}"))
     answer = (await h.handle(Update(TG_ID, TG_ID, "private", text="/golive")))[0].text
-    assert answer.startswith("The road to real money (live trading is DISABLED)")
-    assert "Locks open: " in answer and "Gate G's evidence: no estimate yet" in answer
-    viewer = await make_user(env.db, env.clock, username="viewer", roles=[Role.VIEWER])
-    async with env.db.transaction() as conn:
-        code = await create_link_code(
-            conn, principal=principal_for(viewer, env.clock), now=env.clock.now()
-        )
-    await h.handle(Update(TG_ID + 1, TG_ID + 1, "private", text=f"/link {code}"))
-    refused = (await h.handle(Update(TG_ID + 1, TG_ID + 1, "private", text="/golive")))[0].text
-    assert refused.startswith("Not allowed: this needs the right to read accounts")
+    assert answer.startswith("That board is in the portal now (the Go live page)")  # T1
+    async with env.db.connect() as conn:  # its lines, as the portal's road
+        way = await road.build(conn, env.settings, env.clock.now())
+    told = "\n".join(road.telegram_lines(way))
+    assert told.startswith("The road to real money (live trading is DISABLED)")
+    assert "Locks open: " in told and "Gate G's evidence: no estimate yet" in told

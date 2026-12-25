@@ -325,37 +325,58 @@ async def test_admin_link_code_links_and_is_audited_as_cli(env: Env) -> None:
     assert tg == TG_ID and row.actor_type == "CLI" and row.payload["ttl_minutes"] == 30
 
 
-async def test_a_linked_user_without_the_capability_is_refused(env: Env) -> None:
-    """Directive Phase 11: a linked viewer can read but not act."""
+async def test_a_linked_user_who_is_not_the_owner_is_refused_everything(env: Env) -> None:
+    """T1 (the owner's rule of 2026-12-25): the bot serves the owner only. A viewer linked
+    before that rule is refused every command and button, and acts on nothing."""
     from cosmic.identity.capabilities import Role
-    from tests.helpers import make_user, principal_for
+    from cosmic.notify.telegram import menu
+    from cosmic.notify.telegram.handlers import OWNER_ONLY
+    from tests.helpers import make_user
 
     viewer = await make_user(env.db, env.clock, username="viewer", roles=[Role.VIEWER])
-    async with env.db.transaction() as conn:
-        code = await create_link_code(
-            conn, principal=principal_for(viewer, env.clock), now=env.clock.now()
+    async with env.db.transaction() as conn:  # linked earlier, as a code no longer allows
+        await conn.execute(
+            users.update().where(users.c.id == viewer.user_id).values(telegram_user_id=OTHER_ID)
         )
     h = TelegramHandlers(env.db, env.clock, env.settings, env.svc)
-    assert (
-        "Linked"
-        in (await h.handle(Update(OTHER_ID, OTHER_ID, "private", text=f"/link {code}")))[0].text
-    )
-    stop = await h.handle(Update(OTHER_ID, OTHER_ID, "private", text="/stop someone is trading"))
-    assert "not allowed" in stop[0].text
-    for command in ("/trader", "/gold", "/robots", "/why"):  # need READ_ACCOUNT (2026-10-23)
-        answer = await h.handle(Update(OTHER_ID, OTHER_ID, "private", text=command))
-        assert answer[0].text.startswith("Not allowed: this needs the right to read accounts")
-    for button in ("rb:r", "rb:w"):  # S136: nor the robots' buttons
-        answer = await h.handle(Update(OTHER_ID, OTHER_ID, "private", callback_data=button))
-        assert answer[0].text.startswith("Not allowed: this needs the right to read accounts")
     p = await env.propose()
-    approve = await h.handle(
-        Update(OTHER_ID, OTHER_ID, "private", callback_data=f"a:{p.intent_id}")
-    )
-    assert approve[0].text.startswith("Not done")
+    texts: tuple[str, ...] = ("/start", "/help", "/robots", "/why", "/status", "/news")
+    texts += ("/gold", "/approvals")
+    texts += ("/stop someone is trading", "/trader", "123456", "hello")
+    presses = [menu.data(key) for key in ("robots", "why", "status", "news")]
+    presses += [menu.MENU, menu.APPROVALS, menu.STOP, "rb:r", "rb:w", "k", f"a:{p.intent_id}"]
+    presses += [f"r:{p.intent_id}", f"v:{p.intent_id}:risk"]
+    for text in texts:
+        (r,) = await h.handle(Update(OTHER_ID, OTHER_ID, "private", text=text))
+        assert (r.text, r.buttons) == (OWNER_ONLY, []), text
+    for data in presses:
+        (r,) = await h.handle(Update(OTHER_ID, OTHER_ID, "private", callback_data=data))
+        assert (r.text, r.buttons) == (OWNER_ONLY, []), data
     async with env.db.connect() as conn:
         assert (await get_intent(conn, p.intent_id)).status == "PROPOSED"
         assert (await authority.get_state(conn)).mode is Mode.PAPER_TRADING
+
+
+async def test_only_the_owner_can_get_a_link_code(env: Env) -> None:
+    """T1: a link code is made for the owner only, from the portal or the admin command."""
+    from cosmic.audit.service import Actor, ActorType
+    from cosmic.core.errors import PermissionDeniedError
+    from cosmic.identity.capabilities import Role
+    from cosmic.notify.telegram.linking import create_link_code_for
+    from tests.helpers import make_user, principal_for
+
+    viewer = await make_user(env.db, env.clock, username="viewer", roles=[Role.VIEWER])
+    cli = Actor(ActorType.CLI, "telegram-link-code")
+    async with env.db.transaction() as conn:
+        with pytest.raises(PermissionDeniedError):
+            await create_link_code(
+                conn, principal=principal_for(viewer, env.clock), now=env.clock.now()
+            )
+        with pytest.raises(PermissionDeniedError):
+            await create_link_code_for(conn, user_id=viewer.user_id, actor=cli, now=env.clock.now())
+        with pytest.raises(PermissionDeniedError):
+            await create_link_code_for(conn, user_id=uuid.uuid4(), actor=cli, now=env.clock.now())
+        assert await create_link_code(conn, principal=env.principal(), now=env.clock.now())
 
 
 async def test_codes_guessed_on_telegram_are_limited(env: Env) -> None:
@@ -377,17 +398,27 @@ async def test_codes_guessed_on_telegram_are_limited(env: Env) -> None:
 
 
 async def test_robots_and_why_answer_with_their_buttons(env: Env) -> None:
-    """S136: /robots and /why for the owner, each with its buttons; /help leads with them."""
+    """S136: /robots and /why for the owner, each with its buttons; /help leads with them.
+    T1: a pressed button opens its screen in the same message; old buttons still work."""
     h, _ = await linked(env)
     helped = await h.handle(Update(TG_ID, TG_ID, "private", text="/help"))
     assert helped[0].text.startswith("Your robots and your money, on demand:\n/robots")
     robots = await h.handle(Update(TG_ID, TG_ID, "private", text="/robots"))
     assert "🤖 Robot A" in robots[0].text and "virtual money (demos)" in robots[0].text
-    assert robots[0].buttons == [[("🔄 Refresh", "rb:r"), ("❓ Why no trade?", "rb:w")]]
-    why = await h.handle(Update(TG_ID, TG_ID, "private", callback_data="rb:w"))
+    assert robots[0].buttons == [
+        [("🔄 Refresh", "m:robots"), ("❓ Why no trade?", "m:why")],
+        [("☰ Menu", "m:menu")],
+    ]
+    assert robots[0].edit is None  # typed: a new message
+    why = await h.handle(Update(TG_ID, TG_ID, "private", callback_data="m:why", message_id=7))
     assert why[0].text.startswith("🤖 Robot A: not running")
-    assert why[0].buttons == [[("🤖 Robots now", "rb:r")]]
+    assert why[0].buttons == [[("🔄 Refresh", "m:why"), ("☰ Menu", "m:menu")]]
+    assert why[0].edit == 7  # pressed: in place of the pressed message
+    for old in ("rb:r", "rb:w"):  # buttons on messages sent before T1
+        (r,) = await h.handle(Update(TG_ID, TG_ID, "private", callback_data=old, message_id=8))
+        assert r.edit == 8 and r.text.startswith("🤖 Robot A")
     again = await h.handle(Update(TG_ID, TG_ID, "private", callback_data="rb:r"))
     assert again[0].text.split("\n")[0] == robots[0].text.split("\n")[0]
-    odd = await h.handle(Update(TG_ID, TG_ID, "private", callback_data="rb:x"))
-    assert odd[0].text == "Unknown action."
+    for odd in ("rb:x", "m:nothing", "m:"):
+        (r,) = await h.handle(Update(TG_ID, TG_ID, "private", callback_data=odd))
+        assert r.text == "Unknown action."

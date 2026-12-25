@@ -9,7 +9,11 @@
   {% if code %}
   <p class="notice">Send <code>/link {{ code }}</code> to the bot in a private chat within 10 minutes. The code works once.</p>
   {% endif %}
+  {% if "OWNER" in principal.roles %}
   <form method="post" action="/settings/telegram/code"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">Create link code</button></form>
+  {% else %}
+  <p class="muted">The Telegram bot serves the owner only.</p>
+  {% endif %}
   {% if principal.telegram_user_id %}
   <form method="post" action="/settings/telegram/unlink"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="danger">Unlink Telegram</button></form>
   {% endif %}
