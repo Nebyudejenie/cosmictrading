@@ -32,7 +32,7 @@
   {% else %}<tr><td colspan="8" class="muted">No positions.</td></tr>{% endfor %}
   </tbody></table>
   <h3>Limits</h3>
-  <table><tbody>{% for l in v.limits %}<tr><th scope="row">{{ l.name }}</th><td>{{ l.value|dec(2) if l.value is not none else "UNKNOWN" }} of {{ l.limit }} {{ l.unit }}</td></tr>{% endfor %}</tbody></table>
+  <table><tbody>{% for l in v.limits %}<tr><th scope="row">{{ l.name }}</th><td>{{ l.value|dec(2) if l.value is not none else "UNKNOWN" }} of {{ l.limit if l.limit is not none else "UNKNOWN" }} {{ l.unit }}</td></tr>{% endfor %}</tbody></table>
   {% if v.last_run_items %}<details><summary>Last reconciliation details ({{ v.last_run_items|length }} items)</summary>
   <table><thead><tr><th scope="col">Step</th><th scope="col">Subject</th><th scope="col">Internal</th><th scope="col">Venue</th><th scope="col">Result</th></tr></thead><tbody>
   {% for it in v.last_run_items %}<tr><td>{{ it.step }}</td><td>{{ it.subject }}</td><td>{{ it.internal_value or "" }}</td><td>{{ it.broker_value or "" }}</td><td>{{ label("SUCCESS" if it.status in ("MATCH","RESOLVED","IMPORTED") else "FAILED") }} {{ it.status }}</td></tr>{% endfor %}

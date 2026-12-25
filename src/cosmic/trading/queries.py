@@ -35,7 +35,8 @@ from cosmic.trading.authority import AuthorityState, get_state, live_preconditio
 from cosmic.trading.context_builder import account_state
 from cosmic.trading.hand_close import closed_by_owner
 from cosmic.trading.modes import account_ref, environment_of
-from cosmic.trading.policy import active_policy
+from cosmic.trading.policy import RiskPolicyParams, active_policy
+from cosmic.trading.risk.context import AccountState
 
 QUEUE_STATUSES = ("PROPOSED", "REQUIRES_REAPPROVAL", "APPROVED", "EXECUTING")
 
@@ -229,6 +230,41 @@ class AccountView:
     drawdown_pct: Decimal | None
 
 
+def loss_limit_rows(
+    policy: RiskPolicyParams,
+    alias: str,
+    kind: str,
+    currency: str,
+    state: AccountState,
+    dd: Decimal | None,
+) -> list[dict[str, Any]]:
+    """R08's three limits for one account as the portfolio page shows them, as the risk check
+    judges it (``for_account``): its daily loss (S151b: a demo's own % of the day's start, in its
+    money), its drop below its best, its losing streak."""
+    own = policy.for_account(alias, kind)
+    lost = (
+        None
+        if state.unrealized_pnl is None or state.realized_pnl_today is None
+        else -(state.realized_pnl_today + state.unrealized_pnl)
+    )
+    start = None if lost is None or state.equity is None else state.equity + lost
+    return [
+        {
+            "name": "Daily loss",
+            "value": None if lost is None else max(ZERO, lost),
+            "limit": own.daily_loss_limit(alias, kind, start),
+            "unit": currency,
+        },
+        {"name": "Drawdown", "value": dd, "limit": own.max_drawdown_pct, "unit": "%"},
+        {
+            "name": "Loss streak",
+            "value": state.loss_streak,
+            "limit": own.max_loss_streak,
+            "unit": "trades",
+        },
+    ]
+
+
 async def portfolio(conn: AsyncConnection, now: datetime) -> list[AccountView]:
     views: list[AccountView] = []
     try:
@@ -283,32 +319,14 @@ async def portfolio(conn: AsyncConnection, now: datetime) -> list[AccountView]:
                 )
             )
         )
-        limits: list[dict[str, Any]] = []
         dd = None
         if state.equity is not None and state.high_water_mark:
             dd = (state.high_water_mark - state.equity) / state.high_water_mark * 100
-        if policy is not None:
-            own = policy.for_account(acct.alias, acct.kind)  # as the risk check judges it
-            day_loss = (
-                None
-                if state.unrealized_pnl is None or state.realized_pnl_today is None
-                else max(ZERO, -(state.realized_pnl_today + state.unrealized_pnl))
-            )
-            limits = [
-                {
-                    "name": "Daily loss",
-                    "value": day_loss,
-                    "limit": own.max_daily_loss,
-                    "unit": acct.base_currency,
-                },
-                {"name": "Drawdown", "value": dd, "limit": own.max_drawdown_pct, "unit": "%"},
-                {
-                    "name": "Loss streak",
-                    "value": state.loss_streak,
-                    "limit": own.max_loss_streak,
-                    "unit": "trades",
-                },
-            ]
+        limits = (
+            []
+            if policy is None
+            else loss_limit_rows(policy, acct.alias, acct.kind, acct.base_currency, state, dd)
+        )
         views.append(
             AccountView(
                 account=acct,

@@ -358,7 +358,7 @@ def test_a_demo_accounts_own_loss_limits_apply_to_it_alone() -> None:
         other = p.for_account(alias, kind)
         assert other.max_drawdown_pct == DEFAULT_POLICY.max_drawdown_pct
         assert other.max_open_risk_pct == DEFAULT_POLICY.max_open_risk_pct
-    for too_much in ({"max_drawdown_pct": 61}, {"max_open_risk_pct": 76}):
+    for too_much in ({"max_drawdown_pct": 81}, {"max_open_risk_pct": 76}):
         with pytest.raises(ValueError):
             AccountLimits.model_validate(
                 {"account": "hfm-demo-2", "max_drawdown_pct": 60, "max_open_risk_pct": 75}
@@ -479,7 +479,7 @@ def test_a_demo_accounts_own_sizes_and_leverage_apply_to_it_alone() -> None:
     assert p.margin_for("EXNESS", "CFD", "SANDBOX") == 50
     for too_much in (
         {"margin_leverage": "501"},
-        {"max_order_notional": "100001"},
+        {"max_order_notional": "500001"},
         {"max_gross_exposure": "0"},
     ):
         with pytest.raises(ValueError):

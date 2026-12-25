@@ -338,12 +338,24 @@ def loss_limits(a: AccountState, p: RiskPolicyParams) -> CheckResult:
             "P&L, equity, high-water mark or loss streak unknown",
         )
     day_loss = -(realized + unrealized)
-    if day_loss >= p.max_daily_loss:
+    # S151b: a demo account's own % of its balance at the day's start (Robots C and D), else the
+    # policy's amount. The day's start is today's equity less today's closed and open results:
+    # the balance at 00:00 UTC (the owner's answer of 2026-12-22), with no deposit since.
+    start = equity + day_loss
+    limit = p.daily_loss_limit(a.alias, a.kind, start)
+    if limit is None:  # cannot happen: the start is known here; never pass without a limit
+        return _r("R08", "Loss limits", Status.UNKNOWN, "daily loss limit unknown")
+    if day_loss >= limit:
+        own = p.own_limits_of(a.alias, a.kind)
+        pct = None if own is None else own.max_daily_loss_pct
         return _r(
             "R08",
             "Loss limits",
             Status.FAIL,
-            f"daily loss {day_loss:.2f} reached limit {p.max_daily_loss}",
+            f"daily loss {day_loss:.2f} reached limit {p.max_daily_loss}"
+            if pct is None
+            else f"daily loss {day_loss:.2f} reached limit {limit:.2f} "
+            f"({pct} % of the day's start {start:.2f})",
         )
     dd = (hwm - equity) / hwm * HUNDRED if hwm > ZERO else ZERO
     if dd >= p.max_drawdown_pct:

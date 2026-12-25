@@ -86,7 +86,6 @@ from cosmic.trading.brokers.mt5_bridge import (
 )
 from cosmic.trading.context_builder import books_now
 from cosmic.trading.policy import (
-    MAX_ACCOUNT_DRAWDOWN_PCT,
     AccountLimits,
     active_policy,
     change_policy,
@@ -181,7 +180,9 @@ ROBOT_B_OPEN = 2
 # 2.00 stop) at up to 5,000 an ounce, two at once, held on margin at up to 500 x its equity
 # (Exness gives its demo 1:2000). Its loss stays bounded by its stops held by Exness; a jump
 # past a stop costs that much more than at 1 ounce.
-ROBOT_B_DRAWDOWN_PCT = MAX_ACCOUNT_DRAWDOWN_PCT
+ROBOT_B_DRAWDOWN_PCT = Decimal(
+    60
+)  # S151b: the cap as it was, by its own number (the cap is 80 now)
 ROBOT_B_OPEN_RISK_PCT = Decimal(20)
 ROBOT_B_ORDER = Decimal(25_000)
 ROBOT_B_HELD = Decimal(50_000)

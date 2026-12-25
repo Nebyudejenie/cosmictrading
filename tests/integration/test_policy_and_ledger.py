@@ -210,3 +210,58 @@ async def test_db_rejects_unbalanced_transaction_at_commit(
         with pytest.raises(DBAPIError):
             async with db.transaction() as conn:
                 await conn.execute(text(stmt))
+
+
+async def test_an_unset_later_limit_is_not_stored_so_a_rollback_reads_the_policy(
+    db: Database, settings: Settings, clock: FrozenClock
+) -> None:
+    """S151b's review: an account's own limit added later is kept out of the stored policy while
+    unset. The version before it forbids unknown keys, so a stored "max_daily_loss_pct": null
+    would make it refuse the whole policy after a rollback and block every new trade (fail
+    closed). Set, it is stored; read back, either way, the policy and its hash are the same."""
+    from sqlalchemy import select
+
+    from cosmic.db.schema_trading import risk_policies
+    from cosmic.gold import hfm_demo
+    from cosmic.trading.policy import (
+        ACCOUNT_LIMITS_ADDED_LATER,
+        AccountLimits,
+        RiskPolicyParams,
+        policy_hash,
+    )
+
+    async with db.transaction() as conn:
+        await ensure_default_policy(conn, clock.now())
+    owner = await make_user(db, clock)
+    robot_d = AccountLimits(
+        account="exness-demo-5",
+        max_drawdown_pct=D(80),
+        max_open_risk_pct=D(75),
+        max_daily_loss_pct=D(30),
+    )
+    rows = (hfm_demo.robot_b_limits("exness-demo-1"), robot_d)
+    new = DEFAULT_POLICY.model_dump(mode="python") | {"account_limits": rows}
+    async with db.transaction() as conn:
+        v = await change_policy(
+            conn,
+            principal=principal_for(owner, clock),
+            new_params=new,
+            reason="S151b storage test",
+            now=clock.now(),
+            settings=settings,
+        )
+    async with db.connect() as conn:
+        stored = (
+            await conn.execute(select(risk_policies.c.params).where(risk_policies.c.version == v))
+        ).scalar_one()
+        version, params = await active_policy(conn)
+    kept = {row["account"]: row for row in stored["account_limits"]}
+    assert "max_daily_loss_pct" not in kept["exness-demo-1"]  # as the version before writes it
+    assert not any(
+        k in ACCOUNT_LIMITS_ADDED_LATER and val is None
+        for row in stored["account_limits"]
+        for k, val in row.items()
+    )
+    assert kept["exness-demo-5"]["max_daily_loss_pct"] == "30"
+    assert version == v and params.account_limits == rows
+    assert policy_hash(params) == policy_hash(RiskPolicyParams.model_validate(new))
