@@ -92,6 +92,8 @@ def test_secrets_are_least_privilege() -> None:
         "hfm_bridge2_token",
         "hfm_bridge3_token",
         "exness_demo_token",
+        "exness_demo4_token",  # S151a: terminal 4, Robot C
+        "exness_demo5_token",  # S151a: terminal 5, Robot D
     }
     assert secrets("web") == {"db_app_password", "secret_key", "metrics_token"} | bridge_tokens
     # The MT5 bridge tokens are checked by the web endpoint only (ADR-028).
@@ -544,3 +546,60 @@ def test_a_release_keeps_the_last_three_programs_and_every_rollback(
         assert done == [f"rm cosmictrading:{t} cosmictrading-backup:{t}" for t in ("t5", "t3")] + [
             prune
         ]
+
+
+@pytest.mark.parametrize(
+    ("token", "terminal"), [("exness_demo4_token", 4), ("exness_demo5_token", 5)]
+)
+def test_terminals_4_and_5_tokens_are_made_once_on_production_and_never_shown(
+    token: str, terminal: int
+) -> None:
+    """S151a (ADR-061): Robot C's and Robot D's bridge tokens, made as the others were: on
+    production only, only while empty, never replaced, never printed; created empty elsewhere,
+    and required to exist (maybe empty) before a release."""
+    deploy = (ROOT / "deploy/deploy.sh").read_text()
+    block = deploy[
+        deploy.index(f"# Terminal {terminal}'s bridge token") : deploy.index(
+            "for s in groq_api_key"
+        )
+    ]
+    assert f'if [ "$R" = /srv/cosmic ] && [ ! -s "$R/secrets/{token}" ]; then' in block
+    assert "od -An -N32 -tx1 /dev/urandom" in block and "umask 077" in block
+    assert f'install -m 0440 -o root -g 10001 "$new_token" "$R/secrets/{token}"' in block
+    for line in block.splitlines():
+        if "echo" in line or "printf" in line:
+            assert "new_token" not in line and f'{token}"' not in line, line
+    assert "cat " not in block
+    head = deploy[: deploy.index("# Terminal 2's bridge token")]
+    assert token in head  # created empty once on a root set up before S151a
+    tail = deploy[deploy.index("for s in groq_api_key") :]
+    assert token in tail[: tail.index("done")]  # must exist before a release
+    for script in (
+        "deploy/vm/bootstrap.sh",
+        "deploy/vm/staging-init.sh",
+        "scripts/local-verify-init.sh",
+        "scripts/bridge-link-drill.sh",
+    ):
+        assert token in (ROOT / script).read_text(), script
+    web = SERVICES["web"]
+    assert web["environment"][f"COSMIC_EXNESS_DEMO{terminal}_TOKEN_FILE"] == f"/run/secrets/{token}"
+    assert token in web["secrets"]
+
+
+def test_the_web_process_may_hold_more_database_connections_within_postgres_limit() -> None:
+    """S151a: six bridges may each hold a web connection for up to a second; the web process's
+    pool is 10 (+10 at a peak), and every process's pools together stay under Postgres's limit."""
+    from cosmic.core.config import Settings
+    from cosmic.db.engine import LANE_CONNECTIONS
+
+    assert SERVICES["web"]["environment"]["COSMIC_DB_POOL_SIZE"] == "10"
+    for other in ("worker", "bot"):
+        assert "COSMIC_DB_POOL_SIZE" not in SERVICES[other]["environment"], other
+    limit = int(
+        next(
+            a for a in SERVICES["postgres"]["command"] if str(a).startswith("max_connections=")
+        ).split("=")[1]
+    )
+    default = Settings.model_fields["db_pool_size"].default
+    peak = 2 * 10 + 2 * default + 2 * LANE_CONNECTIONS + 2 * default  # web, worker + lane, bot
+    assert peak + 10 <= limit, (peak, limit)  # room for a backup, a migration and a probe

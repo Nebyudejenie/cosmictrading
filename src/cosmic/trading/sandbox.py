@@ -89,6 +89,21 @@ SANDBOXES = {
         "Exness demo",
         "Exness demo 2 (Robot A)",
     ),
+    # Robot C's and Robot D's own Exness demos on terminals 4 and 5 (S151a, ADR-061).
+    mt5_bridge.ADAPTER_EXNESS_4: SandboxVenue(
+        mt5_bridge.ADAPTER_EXNESS_4,
+        mt5_bridge.VENUE_EXNESS,
+        mt5_bridge.QUOTE,
+        "Exness demo",
+        "Exness demo 4 (Robot C)",
+    ),
+    mt5_bridge.ADAPTER_EXNESS_5: SandboxVenue(
+        mt5_bridge.ADAPTER_EXNESS_5,
+        mt5_bridge.VENUE_EXNESS,
+        mt5_bridge.QUOTE,
+        "Exness demo",
+        "Exness demo 5 (Robot D)",
+    ),
 }
 QUOTE = SANDBOXES[ADAPTER].quote  # kept for existing callers
 ALIAS = re.compile(r"[a-z0-9][a-z0-9-]{1,40}")

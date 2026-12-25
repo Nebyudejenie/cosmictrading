@@ -27,6 +27,8 @@ FAKE = {
     "hfm_bridge2_token": "bridge2-" + "J" * 40,
     "hfm_bridge3_token": "bridge3-" + "K" * 40,
     "exness_demo_token": "exdemo-" + "K" * 40,
+    "exness_demo4_token": "exdemo4-" + "L" * 40,
+    "exness_demo5_token": "exdemo5-" + "N" * 40,
 }
 PAGES = [
     "/",

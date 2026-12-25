@@ -80,6 +80,11 @@ The bridges never share a terminal or an MT5 account. The server refuses a secon
   - `bridge_token.txt`: the server's `exness_demo_token`;
   - its own scheduled task.
   While that demo is signed in, it reports and trades like the HFM demos' bridges. While any other account is signed in (the real one above all), it reports nothing, refuses every command and signs the terminal in to no other account. Terminal 3's own bridge stays read-only.
+- **Terminals 4 and 5, Robot C's and Robot D's own Exness demos (S151a, ADR-061):** each its own portable MT5 and its own bridge folder (`C:\Users\cosmic\cosmic-bridge-4`, `-5`), set up like terminal 2's:
+  - `config.json`: `"bridge": "exness-demo-4"` (or `-5`), that terminal's own `"terminal"`, `"symbols": ["XAUUSD"]` (Pro demos) and `"only_account"`, the demo's fingerprint, written before the bridge first starts (a bridge never runs unbound);
+  - `bridge_token.txt`: the server's `exness_demo4_token` (or `exness_demo5_token`), copied from the server without being shown;
+  - its own scheduled task, made from task 2's (no time limit, restarted every 5 minutes if it is not running).
+  They trade only their own demo, and never feed the gold candles: those come from terminals 1 to 3.
 - **Before bridge 7 is installed:** the portal can still verify the demo account a terminal is already signed in to, from that terminal's report (no command, no password). Every other test needs version 7.
 
 ## Version 8: the fast lane (S87)

@@ -30,6 +30,8 @@ from cosmic.trading.brokers.mt5_bridge import (
     BRIDGE_EXNESS,
     BRIDGE_EXNESS_1,
     BRIDGE_EXNESS_2,
+    BRIDGE_EXNESS_4,
+    BRIDGE_EXNESS_5,
     BRIDGE_REAL,
     BRIDGES,
 )
@@ -48,6 +50,8 @@ TERMINALS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("hfm_bridge2_token", (BRIDGE_EXNESS_2, BRIDGE_2)),  # terminal 2: Robot A
     ("hfm_bridge3_token", (BRIDGE_REAL,)),  # S83: the read-only terminal (the real account)
     ("exness_demo_token", (BRIDGE_EXNESS,)),  # S119: terminal 3's Exness demo bridge
+    ("exness_demo4_token", (BRIDGE_EXNESS_4,)),  # S151a: terminal 4: Robot C
+    ("exness_demo5_token", (BRIDGE_EXNESS_5,)),  # S151a: terminal 5: Robot D
 )
 
 

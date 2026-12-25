@@ -56,7 +56,17 @@ def test_names_of_hfm_are_out_of_sight_only_while_it_is_dormant(
 
 def test_the_worker_serves_no_hfm_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
     served = {b.name for b in mt5_bridge.served()}
-    assert served == {"exness-demo", "exness-demo-1", "exness-demo-2"}
+    # S151a: terminals 4 and 5 (Robots C and D) are Exness demos too; none of them says "hfm"
+    assert served == {
+        "exness-demo",
+        "exness-demo-1",
+        "exness-demo-2",
+        "exness-demo-4",
+        "exness-demo-5",
+    }
+    for b in mt5_bridge.served():
+        assert "hfm" not in b.name and "hfm" not in b.adapter, b
+        assert not exness_only.hidden(b.name) and not exness_only.hidden(b.adapter), b
     assert not mt5_bridge.shown(mt5_bridge.BRIDGE) and not mt5_bridge.shown(mt5_bridge.BRIDGE_2)
     # terminal 3's bridge holds the owner's real Exness account (read-only): shown, by its label
     assert mt5_bridge.shown(mt5_bridge.BRIDGE_REAL)

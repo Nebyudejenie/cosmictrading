@@ -132,3 +132,11 @@ def test_a_set_holding_a_link_is_never_kept(
     assert failed.returncode == 1 and "not a plain file" in failed.stderr
     assert oct(target.stat().st_mode & 0o777) == "0o644"  # untouched
     assert not list(home.glob("cosmic-*")) and not (remote / "home-copies.jsonl").exists()
+
+
+def test_the_script_can_be_run_as_the_runbook_says() -> None:
+    """S141e2's first copy in production failed with "Permission denied": the runbook and ADR-060
+    run it as ``scripts/copy-backups-home.sh``, but it was committed without its executable mode
+    (these tests run it through ``bash``, so they did not see it)."""
+    assert os.access(SCRIPT, os.X_OK)
+    assert (ROOT / "scripts/drill-backups.sh").stat().st_mode & 0o111

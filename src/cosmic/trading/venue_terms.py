@@ -52,6 +52,8 @@ PROTECTION: dict[str, ProtectionTerms] = {
     "exness_mt5_demo": _EXNESS_STOP,
     "exness_mt5_demo_1": _EXNESS_STOP,  # Robot B's own Exness demo (S125)
     "exness_mt5_demo_2": _EXNESS_STOP,  # Robot A's own Exness demo (S125)
+    "exness_mt5_demo_4": _EXNESS_STOP,  # Robot C's own Exness demo (S151a)
+    "exness_mt5_demo_5": _EXNESS_STOP,  # Robot D's own Exness demo (S151a)
 }
 
 

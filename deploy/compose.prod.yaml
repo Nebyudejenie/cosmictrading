@@ -134,6 +134,13 @@ services:
       COSMIC_HFM_BRIDGE3_TOKEN_FILE: /run/secrets/hfm_bridge3_token
       # The Exness demo bridge's token (S119: terminal 3's second bridge, its demo only).
       COSMIC_EXNESS_DEMO_TOKEN_FILE: /run/secrets/exness_demo_token
+      # Terminals 4 and 5's tokens (S151a, ADR-061: Robots C and D, each on its own Exness demo).
+      COSMIC_EXNESS_DEMO4_TOKEN_FILE: /run/secrets/exness_demo4_token
+      COSMIC_EXNESS_DEMO5_TOKEN_FILE: /run/secrets/exness_demo5_token
+      # S151a: six bridges may hold a connection each for up to a second (their long polls and
+      # reports); the web process may open 10 (+10 more at a peak) instead of 5 (+5). Postgres
+      # allows 80: web 20, worker 10 + its lane 4, bot 10 still leave room.
+      COSMIC_DB_POOL_SIZE: "10"
       # Only cloudflared's fixed address may set X-Forwarded-For.
       COSMIC_FORWARDED_ALLOW_IPS: ${COSMIC_EDGE_CLOUDFLARED_IP:-10.203.64.10}
       # The bridge relay's fixed address (compose.bridge-link.yaml, S91) reaches the bridge's
@@ -147,6 +154,8 @@ services:
       - hfm_bridge2_token
       - hfm_bridge3_token
       - exness_demo_token
+      - exness_demo4_token
+      - exness_demo5_token
     networks:
       data: {}
       edge: { ipv4_address: "${COSMIC_EDGE_WEB_IP:-10.203.64.20}" }
@@ -318,4 +327,6 @@ secrets:
   hfm_bridge2_token: { file: "${COSMIC_SECRETS_DIR:-/srv/cosmic/secrets}/hfm_bridge2_token" }
   hfm_bridge3_token: { file: "${COSMIC_SECRETS_DIR:-/srv/cosmic/secrets}/hfm_bridge3_token" }
   exness_demo_token: { file: "${COSMIC_SECRETS_DIR:-/srv/cosmic/secrets}/exness_demo_token" }
+  exness_demo4_token: { file: "${COSMIC_SECRETS_DIR:-/srv/cosmic/secrets}/exness_demo4_token" }
+  exness_demo5_token: { file: "${COSMIC_SECRETS_DIR:-/srv/cosmic/secrets}/exness_demo5_token" }
   tunnel_token: { file: "${COSMIC_SECRETS_DIR:-/srv/cosmic/secrets}/tunnel_token" }

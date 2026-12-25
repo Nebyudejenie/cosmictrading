@@ -148,7 +148,9 @@
     <tr><th scope="row">Contract check</th><td>{% if sb.run %}{{ label("SUCCESS" if sb.run.status == "PASSED" else "FAILED") }} {{ sb.run.finished_at|ts }} · {{ sb.fingerprint_label }} {{ sb.run.key_fingerprint }}{% else %}{{ label("NOT_CONFIGURED") }} never run{% endif %}</td></tr>
     <tr><th scope="row">Account</th><td>{{ sb.alias or "none open" }}</td></tr>
   </tbody></table>
-  {% if principal.has("ADMINISTER_SYSTEM") and not sb.alias %}
+  {% if sb.robot_opened and not sb.alias %}
+  <p class="muted">Opened by the robot's own setup, in a later release; never by hand.</p>
+  {% elif principal.has("ADMINISTER_SYSTEM") and not sb.alias %}
   <form method="post" action="/ops/sandbox-account">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">{{ code_field(mfa_fresh, "code-sandbox-" ~ loop.index) }}
     <input type="hidden" name="adapter" value="{{ sb.adapter }}">

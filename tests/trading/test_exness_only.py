@@ -41,6 +41,8 @@ from cosmic.trading.brokers.mt5_bridge import (
     ADAPTER_EXNESS,
     ADAPTER_EXNESS_1,
     ADAPTER_EXNESS_2,
+    ADAPTER_EXNESS_4,
+    ADAPTER_EXNESS_5,
     BRIDGE_EXNESS_1,
     BRIDGE_EXNESS_2,
 )
@@ -266,7 +268,14 @@ async def test_both_robots_trade_on_exness_with_hfm_dormant_as_the_worker_builds
         db, h.env.clock, settings, wait=timedelta(seconds=10), poll_seconds=0.02, slow_wait=0.2
     )
     assert svc.brokers.hfm is None
-    assert set(svc.brokers.hfms) == {ADAPTER_EXNESS, ADAPTER_EXNESS_1, ADAPTER_EXNESS_2}
+    # S151a: terminals 4 and 5's demo adapters too (dormant, used only through an account)
+    assert set(svc.brokers.hfms) == {
+        ADAPTER_EXNESS,
+        ADAPTER_EXNESS_1,
+        ADAPTER_EXNESS_2,
+        ADAPTER_EXNESS_4,
+        ADAPTER_EXNESS_5,
+    }
     h.env.svc = svc
     h.ctx.services["trading"] = svc
     t1, t2 = emus[BRIDGE_EXNESS_1], emus[BRIDGE_EXNESS_2]

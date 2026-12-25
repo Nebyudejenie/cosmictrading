@@ -80,6 +80,10 @@ class HfmBridge:
     venue: str = "HFM"
     quote_source: str | None = None
     status_source: str | None = None
+    # S151a (a review): whether its reports write its venue's shared prices, symbol rules and
+    # status, which every robot on that venue reads (R10). Terminals 4 and 5 never do: Robots C and
+    # D read Exness's market from terminals 1 to 3, and Robots A and B's data never changes by them.
+    feeds_venue: bool = True
 
 
 # The owner's Exness demo on terminal 3 (S119, ADR-042): a second bridge program on the real
@@ -103,6 +107,15 @@ ADAPTER_EXNESS_2 = "exness_mt5_demo_2"
 # to that demo, with terminal 1's own token.
 BRIDGE_EXNESS_1 = "exness-demo-1"
 ADAPTER_EXNESS_1 = "exness_mt5_demo_1"
+# Robots C and D (S151a, the owner's request of 2026-12-22, ADR-061): each on its own new Exness
+# demo, on its own new terminal (4 for Robot C, 5 for Robot D), its bridge bound to that one demo,
+# with its own token. Dormant until those terminals are set up and C's and D's own setups run.
+# They never feed Exness's market (``feeds_venue``): its prices, rules, status and candles keep
+# coming from terminals 1 to 3 (``MARKET_BRIDGES``).
+BRIDGE_EXNESS_4 = "exness-demo-4"
+ADAPTER_EXNESS_4 = "exness_mt5_demo_4"
+BRIDGE_EXNESS_5 = "exness-demo-5"
+ADAPTER_EXNESS_5 = "exness_mt5_demo_5"
 
 BRIDGES: dict[str, HfmBridge] = {
     BRIDGE: HfmBridge(BRIDGE, ADAPTER, True),
@@ -131,10 +144,33 @@ BRIDGES: dict[str, HfmBridge] = {
         QUOTE_SOURCE_EXNESS,
         STATUS_SOURCE_EXNESS,
     ),
+    BRIDGE_EXNESS_4: HfmBridge(
+        BRIDGE_EXNESS_4,
+        ADAPTER_EXNESS_4,
+        False,
+        VENUE_EXNESS,
+        QUOTE_SOURCE_EXNESS,
+        STATUS_SOURCE_EXNESS,
+        feeds_venue=False,
+    ),
+    BRIDGE_EXNESS_5: HfmBridge(
+        BRIDGE_EXNESS_5,
+        ADAPTER_EXNESS_5,
+        False,
+        VENUE_EXNESS,
+        QUOTE_SOURCE_EXNESS,
+        STATUS_SOURCE_EXNESS,
+        feeds_venue=False,
+    ),
 }
-# The bridges bound to one Exness demo each: the owner's (terminal 3), Robot B's (terminal 1) and
-# Robot A's (terminal 2).
-EXNESS_DEMOS = frozenset({BRIDGE_EXNESS, BRIDGE_EXNESS_1, BRIDGE_EXNESS_2})
+# The bridges bound to one Exness demo each: the owner's (terminal 3), Robot B's (terminal 1),
+# Robot A's (terminal 2), and Robot C's and Robot D's (terminals 4 and 5, S151a).
+EXNESS_DEMOS = frozenset(
+    {BRIDGE_EXNESS, BRIDGE_EXNESS_1, BRIDGE_EXNESS_2, BRIDGE_EXNESS_4, BRIDGE_EXNESS_5}
+)
+# S151a (a review): Robot C's and Robot D's demos are opened only by their own robot's setup
+# (S151d), never by hand from the Operations page.
+ROBOT_OPENED = frozenset({ADAPTER_EXNESS_4, ADAPTER_EXNESS_5})
 # S130: the HFM demo bridge each robot's terminal ran before the move (ADR-046). The alarms that
 # old bridge raised (an account not its HFM demo, or none) describe a program that no longer runs
 # there once the terminal's bound bridge reports its own Exness demo and the old one is silent.
@@ -240,6 +276,21 @@ SLOTS: dict[str, Slot] = {
     ),
     BRIDGE_REAL: Slot(
         BRIDGE_REAL, "REAL", None, "Terminal 3 · real · read-only", frozenset({"HFM", "EXNESS"})
+    ),
+    # S151a: terminals 4 and 5, Robot C's and Robot D's own Exness demos (dormant until set up).
+    BRIDGE_EXNESS_4: Slot(
+        BRIDGE_EXNESS_4,
+        "DEMO",
+        ADAPTER_EXNESS_4,
+        "Terminal 4 · Exness demo (Robot C)",
+        frozenset({"EXNESS"}),
+    ),
+    BRIDGE_EXNESS_5: Slot(
+        BRIDGE_EXNESS_5,
+        "DEMO",
+        ADAPTER_EXNESS_5,
+        "Terminal 5 · Exness demo (Robot D)",
+        frozenset({"EXNESS"}),
     ),
     # The HFM demos the robots had before S125, on the same terminals: kept for the connections
     # saved on them. A terminal set up for its Exness demo no longer reports them.

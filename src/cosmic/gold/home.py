@@ -18,6 +18,8 @@ from cosmic.trading.brokers.mt5_bridge import (
     ADAPTER_2,
     ADAPTER_EXNESS_1,
     ADAPTER_EXNESS_2,
+    ADAPTER_EXNESS_4,
+    ADAPTER_EXNESS_5,
     BRIDGE,
     BY_ADAPTER,
     symbols_of,
@@ -30,6 +32,8 @@ WORDS = {
     ADAPTER_2: "demo 2",
     ADAPTER_EXNESS_1: "Exness demo 1",
     ADAPTER_EXNESS_2: "Exness demo 2",
+    ADAPTER_EXNESS_4: "Exness demo 4",
+    ADAPTER_EXNESS_5: "Exness demo 5",
 }
 
 

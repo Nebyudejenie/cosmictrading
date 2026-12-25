@@ -56,6 +56,8 @@ SECRET_FIELDS = (
     "hfm_bridge2_token",
     "hfm_bridge3_token",
     "exness_demo_token",
+    "exness_demo4_token",
+    "exness_demo5_token",
 )
 # Optional integrations: an empty *_FILE means "not configured" (so deployments can always
 # mount the file). Required secrets must never be empty.
@@ -74,6 +76,8 @@ OPTIONAL_SECRET_FIELDS = frozenset(
         "hfm_bridge2_token",
         "hfm_bridge3_token",
         "exness_demo_token",
+        "exness_demo4_token",
+        "exness_demo5_token",
     }
 )
 
@@ -166,6 +170,10 @@ class Settings(BaseSettings):
     # The Exness demo bridge (S119, ADR-042): a second bridge program on terminal 3, bound to
     # the owner's Exness demo; it tests the portal's orders there. Never the real account.
     exness_demo_token: SecretStr | None = None
+    # Terminals 4 and 5 (S151a, ADR-061): Robot C's and Robot D's own Exness demos, each through
+    # its own bridge bound to that one demo, each with its own token. Web only.
+    exness_demo4_token: SecretStr | None = None
+    exness_demo5_token: SecretStr | None = None
 
     # Worker / resources
     data_path: Path = Path("/")

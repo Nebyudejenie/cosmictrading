@@ -4297,3 +4297,30 @@ The second part of S141e, on the owner's decisions of 2026-12-22 (the copy goes 
     - a try after a failure never sends again what B2 holds (`test_a_try_after_a_failure_never_sends_again_what_b2_holds`); after two failed tries the next upload waits 2 h and the next read-back a day (`test_after_two_failed_tries_the_next_waits`);
     - each Telegram send waits 15 s at most and a batch stops after 60 s (`test_a_batch_that_runs_long_leaves_the_rest_untried`);
     - the workstation's drill uses the home network too; System health's text no longer names winter hours.
+
+## S151a — Robots C and D, part 1: terminals 4 and 5 known to the server, dormant (2026-12-25)
+
+The owner's request and answers of 2026-12-22 (ADR-061): two more robots on Robot A's rule, each on its own new Exness demo. This first part makes their terminals known to the server; no robot uses them yet.
+- **Two demo bridges, each bound to its own demo:** `exness-demo-4` (adapter `exness_mt5_demo_4`, "Terminal 4 · Exness demo (Robot C)") and `exness-demo-5` (`exness_mt5_demo_5`, "Terminal 5 · Exness demo (Robot D)"), in `BRIDGES`, `EXNESS_DEMOS`, `SLOTS`, the sandbox venues, the DEMO environments, Exness's held stops, the home words and the contract check's choices. **They never feed Exness's market** (`feeds_venue` False): the candles, prices, symbol rules and venue status keep coming from terminals 1 to 3.
+- **Their tokens** (`exness_demo4_token`, `exness_demo5_token`): made once on production by `deploy.sh` (never shown or replaced), created empty by bootstrap, staging, local verify and the link drill, mounted in the web process only; each syncs only as its own bridge.
+- **Migration 0045** (CHECK constraints only): the two adapters on SANDBOX accounts only; ROBOT_C and ROBOT_D STARTs; `gold_trend_d` up to 10 % a trade. The downgrade refuses while any is saved.
+- **The web process's database pool** 10 (+10 at a peak) instead of 5 (+5), for six bridges; all pools together stay well under Postgres's 80.
+- **Tests:**
+  - `tests/trading/test_terminals_4_and_5.py`:
+    - the labels, DEMO only, never LIVE, Exness-held stops;
+    - each token syncs only as its own bridge, and Robot A's terminal never as C's or D's;
+    - an unknown token is refused;
+    - neither ever makes the candles, even when they are the only bridges reporting;
+    - no robot uses them yet.
+  - `tests/integration/test_migrations.py`: 0045 up and down, LIVE refused for both adapters, ROBOT_E refused, D's 10.01 % and C's 5.01 % refused, the downgrade refusing in turn for an account, a START and a mandate, then running.
+  - `tests/unit/test_deploy_artifacts.py`: both token blocks made once and never shown, created everywhere, web-only mounts; the web pool within Postgres's limit.
+  - `tests/unit/test_hfm_dormant.py`: the served bridges, none named for HFM.
+- **Two independent reviewers** (each finding checked by a third), fixed:
+  - **P1, a false CRITICAL alarm stopping every account.** Before C's and D's accounts are opened (S151d), an MT5 reconnect on terminal 4 or 5 (its DEMO report without the currency for a few seconds, S141a) found no opened account to compare with, and raised "reports a non-demo account" as a CRITICAL SECURITY alarm: R15 would refuse Robot A's and Robot B's entries meanwhile. Now `first_reconnecting`: a bound Exness demo bridge, no account opened on its adapter, its fingerprint, DEMO and only the currency missing is a reconnect note; any other mode, another currency, an unbound bridge or no fingerprint stays CRITICAL.
+  - **P1/P2, the shared market data.** While no account is opened there, their USD demo reports wrote Exness's shared quotes, symbol rules and venue status (R10 reads them; whichever bridge came first won). Now only bridges with `feeds_venue` do; terminals 4 and 5 keep only their own state and commands.
+  - **P1, a test not updated:** `test_exness_only` now expects the worker's five Exness demo adapters.
+  - **P2, a test that proved nothing:** the LIVE row now carries a key, so only `accounts_adapter_check` can refuse it (matched by name); after the downgrade the three narrower checks are proven back.
+  - **P3, the page:** their Operations cards said "It sets itself up" and offered a hand "Open ... account" form; now "nothing uses it yet", no form, and the route and the worker refuse (`ROBOT_OPENED`).
+  - **P3, the migration's words:** the 10 % check cannot see the account (as for `gold_m1` and `gold_trend_buy`); confining `gold_trend_d` to Robot D's demo is S151c's grant code, with a test.
+  - Also: `scripts/copy-backups-home.sh` is executable now (S141e2's first copy in production said "Permission denied": its tests run it through bash), with a test; the fast lane refuses each new token as another bridge.
+  - Tests: `tests/trading/test_terminals_4_and_5.py` (18), `tests/unit/test_copy_backups_home.py`.

@@ -47,6 +47,7 @@ from cosmic.trading.brokers.mt5_bridge import (
     BRIDGE_REAL,
     BRIDGES,
     CONNECTION_COMMANDS,
+    EXNESS_DEMOS,
     MARKET_FRESH,
     PREDECESSOR,
     PREDECESSOR_SILENT,
@@ -249,6 +250,26 @@ def reconnecting(account: Mapping[str, Any], expected: str | None) -> bool:
     )
 
 
+def first_reconnecting(
+    name: str, terminal: Mapping[str, Any], account: Mapping[str, Any], expected: str | None
+) -> bool:
+    """The same reconnect on a bound Exness demo bridge whose account is not opened here yet
+    (S151a, a review): terminals 4 and 5 report for days before Robot C's and Robot D's setups
+    open their accounts, and ``reconnecting`` needs an opened account to compare with. Such a
+    bridge reports only after checking its own demo's fingerprint and its DEMO mode (bridge 15),
+    and with no account opened on it nothing can be sent there anyway. Only what MT5's own full
+    synchronization leaves out may be missing, the currency: any other mode, another currency,
+    an unbound bridge or a report without its fingerprint stays the non-demo alarm."""
+    return (
+        expected is None
+        and name in EXNESS_DEMOS
+        and terminal.get("only_account") is True
+        and bool(account.get("fingerprint"))
+        and account.get("trade_mode") == "DEMO"
+        and not account.get("currency")
+    )
+
+
 async def _tell_reconnect(
     conn: AsyncConnection, bridge: str, now: datetime, since: datetime | None
 ) -> bool:
@@ -444,7 +465,9 @@ async def apply_sync(
         await _connection_results(conn, sync, now)
         key = f"trading.bridge_not_demo:{sync.bridge}"
         out_key = f"trading.bridge_signed_out:{sync.bridge}"
-        back = reconnecting(sync.account, expected)
+        back = reconnecting(sync.account, expected) or first_reconnecting(
+            sync.bridge, sync.terminal, sync.account, expected
+        )
         if not signed_out:
             await resolve_by_key(conn, dedup_key=out_key, now=now, resolution="signed in again")
         if not back:
@@ -507,8 +530,9 @@ async def apply_sync(
     if not bridge.primary:
         # Another robot's own account (S74): HFM's prices, candles and status come from the
         # primary bridge only, so one market never has two feeds. Another broker's demo (S119,
-        # Exness) feeds its own market, only while it is the account opened on it.
-        if demo:
+        # Exness) feeds its own market, only while it is the account opened on it, and never
+        # terminals 4 and 5 (S151a, ``feeds_venue``: Robots A and B's data never changes by them).
+        if demo and bridge.feeds_venue:
             await _ingest_own(db, clock, sync, bridge, now)
             await _candles(db, sync, bridge, now)  # S125: Exness's candles, from one bridge
         # The clock read again: storing this report took time, and an order is judged at the

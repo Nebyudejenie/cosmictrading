@@ -65,6 +65,12 @@ ENVIRONMENTS: dict[tuple[str, str], Environment] = {
     ("SANDBOX", "exness_mt5_demo_2"): Environment(  # Robot A's own Exness demo (S125)
         "DEMO", "Exness MetaTrader 5 demo account 2 (Robot A)", "virtual funds"
     ),
+    ("SANDBOX", "exness_mt5_demo_4"): Environment(  # Robot C's own Exness demo (S151a)
+        "DEMO", "Exness MetaTrader 5 demo account 4 (Robot C)", "virtual funds"
+    ),
+    ("SANDBOX", "exness_mt5_demo_5"): Environment(  # Robot D's own Exness demo (S151a)
+        "DEMO", "Exness MetaTrader 5 demo account 5 (Robot D)", "virtual funds"
+    ),
     ("LIVE", "binance_spot_live"): Environment("LIVE", "Binance Spot", "real money"),
 }
 

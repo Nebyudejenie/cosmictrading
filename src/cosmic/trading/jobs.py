@@ -122,6 +122,10 @@ async def open_sandbox(ctx: WorkerContext, p: dict[str, Any]) -> uuid.UUID | Non
             capital = Decimal(str(p.get("managed_capital", "")))
         except InvalidOperation:
             raise ValidationFailedError("the capital to manage is not a number") from None
+        if adapter in mt5_bridge.ROBOT_OPENED:  # S151a: Robot C's and Robot D's own setups only
+            raise ConflictError(
+                f"{adapter}: this demo is opened only by its robot's own setup, never by hand"
+            )
         if adapter in mt5_bridge.ADAPTERS:
             hfm = svc.brokers.hfms.get(adapter)
             if not isinstance(hfm, HfmBridgeAdapter):

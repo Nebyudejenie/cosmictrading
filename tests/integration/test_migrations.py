@@ -1500,8 +1500,8 @@ async def test_both_robots_exness_demos_and_robot_bs_start_and_block_downgrade(
             await conn.execute(row, uuid.uuid4(), "ROBOT_A", owner)  # one waiting per robot
             with pytest.raises(asyncpg.UniqueViolationError):
                 await conn.execute(row, uuid.uuid4(), "ROBOT_B", owner)
-            with pytest.raises(asyncpg.CheckViolationError):
-                await conn.execute(row, uuid.uuid4(), "ROBOT_C", owner)
+            with pytest.raises(asyncpg.CheckViolationError):  # S151a: C and D may; E never
+                await conn.execute(row, uuid.uuid4(), "ROBOT_E", owner)
         finally:
             await conn.close()
         with pytest.raises(Exception, match="0041 is not undone"):
@@ -1569,6 +1569,123 @@ async def test_robot_bs_demo_may_risk_up_to_10_percent_and_blocks_downgrade(
             await conn.close()
         with pytest.raises(Exception, match="the schema before 0042 cannot hold it"):
             await asyncio.to_thread(downgrade, settings, "0041_robots_on_exness", name)
+    finally:
+        await bootstrap.drop_database(settings, name)
+
+
+async def test_robots_c_and_d_demos_starts_and_d_risk_and_block_downgrade(
+    settings: Settings,
+) -> None:
+    """0045 (S151a, ADR-061): a SANDBOX account may use terminal 4's and terminal 5's Exness demo
+    adapters (Robot C's and Robot D's), never a LIVE one; the owner's START when ready may be
+    Robot C's or Robot D's; Robot D's rule may risk up to 10 % a trade, Robot C's 5 % as every
+    rule; the downgrade refuses while any of them is saved, and runs once they are gone."""
+    name = f"cosmic_migr_{secrets.token_hex(3)}"
+    await bootstrap.bootstrap(settings, name)
+    try:
+        await asyncio.to_thread(upgrade, settings, "head", name)
+        conn = await _superuser(settings, name)
+        try:
+            venue, owner = uuid.uuid4(), uuid.uuid4()
+            await conn.execute(
+                "INSERT INTO venues (id, key, name, kind, timezone, session, created_at) "
+                "VALUES ($1, 'EXNESS', 'Exness', 'BROKER', 'UTC', 'weekdays', now())",
+                venue,
+            )
+            robot_c, robot_d = uuid.uuid4(), uuid.uuid4()
+            await conn.execute(SANDBOX_ROW, robot_c, "exness-demo-4", venue, "exness_mt5_demo_4")
+            await conn.execute(SANDBOX_ROW, robot_d, "exness-demo-5", venue, "exness_mt5_demo_5")
+            # A review: the LIVE row carries a key, so that only the adapter check can refuse it.
+            live_row = (
+                SANDBOX_ROW.replace("'SANDBOX'", "'LIVE'")
+                .replace("created_at, updated_at)", "created_at, updated_at, key_fingerprint)")
+                .replace("now(), now())", "now(), now(), 'abcdef0123456789')")
+            )
+            assert "key_fingerprint" in live_row and "'LIVE'" in live_row
+            for adapter in ("exness_mt5_demo_4", "exness_mt5_demo_5"):
+                with pytest.raises(asyncpg.CheckViolationError, match="accounts_adapter_check"):
+                    await conn.execute(
+                        live_row, uuid.uuid4(), f"live-{adapter[-1]}", venue, adapter
+                    )
+            with pytest.raises(asyncpg.CheckViolationError):
+                await conn.execute(SANDBOX_ROW, uuid.uuid4(), "x-demo", venue, "exness_mt5_demo_6")
+            await conn.execute(
+                "INSERT INTO users (id, username, display_name, password_hash, roles, "
+                "password_changed_at, created_at, updated_at) VALUES ($1, 'owner', 'o', 'x', "
+                "ARRAY['OWNER'], now(), now(), now())",
+                owner,
+            )
+            start = (
+                "INSERT INTO robot_starts (id, robot, owner_id, armed_at, armed_by, expires_at, "
+                "terms) VALUES ($1, $2, $3, now(), 'user:o', now() + interval '3 days', '{}')"
+            )
+            await conn.execute(start, uuid.uuid4(), "ROBOT_C", owner)
+            await conn.execute(start, uuid.uuid4(), "ROBOT_D", owner)
+            with pytest.raises(asyncpg.UniqueViolationError):  # one waiting per robot
+                await conn.execute(start, uuid.uuid4(), "ROBOT_D", owner)
+            with pytest.raises(asyncpg.CheckViolationError):
+                await conn.execute(start, uuid.uuid4(), "ROBOT_E", owner)
+            mandate = (
+                "INSERT INTO trading_mandates (id, account_id, strategy_key, instruments, "
+                "max_loss_per_trade, max_trades_per_day, max_open_positions, daily_loss_limit, "
+                "status, granted_by, granted_at, expires_at, capital, risk_pct, mode, timeframe) "
+                "VALUES ($1, $2, $3, ARRAY['CFD:XAU/USD@EXNESS'], 1000, 5, 1, 3000, 'ACTIVE', "
+                "$4, now(), now() + interval '1 day', 10000, $5, 'AUTO', '1h')"
+            )
+            for rule, account, pct in (
+                ("gold_trend_d", robot_d, 10.01),
+                ("gold_trend_c", robot_c, 5.01),
+                ("gold_reading", robot_c, 6),
+            ):
+                with pytest.raises(asyncpg.CheckViolationError, match="risk_pct"):
+                    await conn.execute(mandate, uuid.uuid4(), account, rule, owner, pct)
+            await conn.execute(mandate, uuid.uuid4(), robot_c, "gold_trend_c", owner, 2)
+            await conn.execute(mandate, uuid.uuid4(), robot_d, "gold_trend_d", owner, 10)
+        finally:
+            await conn.close()
+        with pytest.raises(Exception, match="Robot C's or Robot D's Exness demo has an account"):
+            await asyncio.to_thread(downgrade, settings, "0044_offsite_copy", name)
+        conn = await _superuser(settings, name)
+        try:
+            await conn.execute("SET session_replication_role = replica")  # mandates refer to them
+            await conn.execute(
+                "DELETE FROM accounts WHERE broker_adapter IN "
+                "('exness_mt5_demo_4', 'exness_mt5_demo_5')"
+            )
+        finally:
+            await conn.close()
+        with pytest.raises(Exception, match="a START when ready of Robot C or Robot D is saved"):
+            await asyncio.to_thread(downgrade, settings, "0044_offsite_copy", name)
+        conn = await _superuser(settings, name)
+        try:
+            await conn.execute("DELETE FROM robot_starts WHERE robot IN ('ROBOT_C', 'ROBOT_D')")
+        finally:
+            await conn.close()
+        with pytest.raises(Exception, match="a Robot D mandate risks more than 5 percent"):
+            await asyncio.to_thread(downgrade, settings, "0044_offsite_copy", name)
+        conn = await _superuser(settings, name)
+        try:
+            await conn.execute("SET session_replication_role = replica")
+            await conn.execute("DELETE FROM trading_mandates WHERE strategy_key = 'gold_trend_d'")
+        finally:
+            await conn.close()
+        await asyncio.to_thread(downgrade, settings, "0044_offsite_copy", name)
+        conn = await _superuser(settings, name)
+        try:  # a review: the narrower checks are back after the downgrade
+            venue = await conn.fetchval("SELECT id FROM venues WHERE key = 'EXNESS'")
+            with pytest.raises(asyncpg.CheckViolationError, match="accounts_adapter_check"):
+                await conn.execute(SANDBOX_ROW, uuid.uuid4(), "c-demo", venue, "exness_mt5_demo_4")
+            with pytest.raises(asyncpg.CheckViolationError, match="robot_starts_robot_check"):
+                await conn.execute(start, uuid.uuid4(), "ROBOT_C", owner)
+            robot_a = uuid.uuid4()
+            await conn.execute(SANDBOX_ROW, robot_a, "exness-demo-2", venue, "exness_mt5_demo_2")
+            with pytest.raises(asyncpg.CheckViolationError, match="risk_pct"):
+                await conn.execute(mandate, uuid.uuid4(), robot_a, "gold_trend_d", owner, 6)
+            await conn.execute("SET session_replication_role = replica")
+            await conn.execute("DELETE FROM accounts WHERE id = $1", robot_a)
+        finally:
+            await conn.close()
+        await asyncio.to_thread(upgrade, settings, "head", name)
     finally:
         await bootstrap.drop_database(settings, name)
 

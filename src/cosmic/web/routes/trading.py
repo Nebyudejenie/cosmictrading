@@ -36,7 +36,7 @@ from cosmic.reporting import decision, hfm_home, hfm_settings
 from cosmic.trading import approvals as approvals_svc
 from cosmic.trading import authority, hfm_test_trade, killswitch, live, mandates, queries
 from cosmic.trading.accounts import get_account, list_accounts
-from cosmic.trading.brokers import binance_live
+from cosmic.trading.brokers import binance_live, mt5_bridge
 from cosmic.trading.exits import propose_close
 from cosmic.trading.modes import DESCRIPTIONS, Mode, selectable_targets
 from cosmic.trading.paper_accounts import open_paper_account, paper_venues
@@ -95,6 +95,22 @@ SANDBOX_TEXT = {
         "works only while that demo is signed in); virtual funds. It sets itself up.",
         "quote": "USD",
         "example": "exness-demo-2",
+        "fingerprint_label": "account",
+    },
+    "exness_mt5_demo_4": {  # S151a: terminal 4's bridge, bound to Robot C's own Exness demo
+        "note": "Robot C's own Exness demo account on terminal 4, through its own bridge (it "
+        "works only while that demo is signed in); virtual funds. Robot C's own setup opens it "
+        "in a later release; nothing uses it yet.",
+        "quote": "USD",
+        "example": "exness-demo-4",
+        "fingerprint_label": "account",
+    },
+    "exness_mt5_demo_5": {  # S151a: terminal 5's bridge, bound to Robot D's own Exness demo
+        "note": "Robot D's own Exness demo account on terminal 5, through its own bridge (it "
+        "works only while that demo is signed in); virtual funds. Robot D's own setup opens it "
+        "in a later release; nothing uses it yet.",
+        "quote": "USD",
+        "example": "exness-demo-5",
         "fingerprint_label": "account",
     },
 }
@@ -567,7 +583,11 @@ async def ops_page(request: Request) -> Response:
         )
         integrations = await integration_view(conn, st.settings, now)
         sandboxes = [
-            {**await sandbox_status(conn, adapter), **SANDBOX_TEXT[adapter]}
+            {
+                **await sandbox_status(conn, adapter),
+                **SANDBOX_TEXT[adapter],
+                "robot_opened": adapter in mt5_bridge.ROBOT_OPENED,
+            }
             for adapter in SANDBOXES
             if not exness_only.hidden(adapter)  # S139: HFM's demos, while it is dormant
         ]
@@ -730,6 +750,8 @@ async def ops_sandbox_account(request: Request) -> Response:
     adapter = str(form.get("adapter", "") or SANDBOX_DEFAULT)
     if adapter not in SANDBOXES or exness_only.hidden(adapter):  # S139: none of HFM's
         raise ValidationFailedError("unknown test venue")
+    if adapter in mt5_bridge.ROBOT_OPENED:  # S151a: Robot C's and Robot D's own setups only
+        raise ValidationFailedError("this demo is opened only by its robot's own setup")
     await _enqueue(
         request,
         "trading.open_sandbox_account",

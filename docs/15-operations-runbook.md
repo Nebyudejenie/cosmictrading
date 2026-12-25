@@ -327,6 +327,12 @@ The bridge runs on a dedicated Windows VM on the owner's Proxmox host, next to M
   - **Only the first bridge** feeds HFM's prices, candles and status. The second only trades its own account.
   - **Its account is opened** after `cosmic broker hfm-check --bridge hfm-demo-2` PASSES. That check refuses the first robot's MT5 account.
   - **When it stops:** its account shows "venue unreachable, account not reconciled". There is no heartbeat incident of its own.
+- **Terminals 4 and 5 (S151a, ADR-061): Robot C's and Robot D's own Exness demos.**
+  - **Where:** their own portable MT5 copies (`C:\Users\cosmic\mt5-terminal4`, `-5`) and bridge folders (`cosmic-bridge-4`, `-5`) on the same Windows VM; bridges `exness-demo-4` and `exness-demo-5`, each bound to its demo (`only_account`) before its first start.
+  - **Their tokens:** `/srv/cosmic/secrets/exness_demo4_token` and `exness_demo5_token`, made once by `deploy.sh` (never shown); each syncs only as its own bridge.
+  - **They never feed Exness's prices, symbol rules, status or candles:** those come from terminals 1 to 3, as before.
+  - **Until C's and D's setups run** nothing uses them; Broker Connections shows them as not installed (never reported) until they report. Their demos are opened only by those setups, never from the Operations page.
+  - **An MT5 reconnect there** (only the currency missing for a moment) is a note, not the CRITICAL non-demo alarm.
 - **Alerts during an outage** (from 2026-10-16):
   - One WARNING, "Bridge hfm-demo not reporting", once its heartbeat is over 180 s old. It covers the price feed too.
   - "hfm-demo: venue unreachable, account not reconciled": WARNING while the account holds nothing, CRITICAL with a position or an active order.
