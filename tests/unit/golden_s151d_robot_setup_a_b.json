@@ -1,0 +1,183 @@
+{
+ "EXNESS": {
+  "cards": {
+   "exness-demo-1": "robot-b-h",
+   "exness-demo-2": "hfm-h",
+   "hfm-demo-2": "hfm-h",
+   "nope": "hfm-h"
+  },
+  "first_robots": [
+   [
+    "ROBOT_A",
+    "exness-demo-2"
+   ],
+   [
+    "ROBOT_B",
+    "exness-demo-1"
+   ]
+  ],
+  "robot_a": "exness-demo-2",
+  "spec_of_a": "exness-demo-2"
+ },
+ "HFM": {
+  "cards": {
+   "exness-demo-1": "hfm-h",
+   "exness-demo-2": "hfm-h",
+   "hfm-demo-2": "hfm-h",
+   "nope": "hfm-h"
+  },
+  "first_robots": [
+   [
+    "ROBOT_A",
+    "hfm-demo-2"
+   ]
+  ],
+  "robot_a": "hfm-demo-2",
+  "spec_of_a": "hfm-demo-2"
+ },
+ "hfm_demos": [
+  "hfm_mt5_demo",
+  "hfm_mt5_demo_2"
+ ],
+ "life": "3 days, 0:00:00",
+ "retry": "0:15:00",
+ "specs": [
+  {
+   "fields": {
+    "adapter": "hfm_mt5_demo_2",
+    "alias": "hfm-demo-2",
+    "bridge": "hfm-demo-2",
+    "broker": "HFM",
+    "key": "ROBOT_A",
+    "name": "Robot A",
+    "other": "Robot B",
+    "rule": "gold_trend_buy",
+    "terminal": "terminal 2"
+   },
+   "gold": "CFD:XAU/USD@HFM",
+   "shown": {
+    "account": "hfm-demo-2",
+    "amount": "100",
+    "daily_loss_limit": "100",
+    "drawdown_pct": "60",
+    "max_loss_per_trade": "30.00",
+    "ounces": "1",
+    "total_loss_limit": "60"
+   },
+   "size_words": [
+    "1 ounce a trade",
+    "1 ounce a trade"
+   ],
+   "start": "cosmic.gold.trend_test.start",
+   "terms": {
+    "account_alias": "hfm-demo-2",
+    "auto_renew": false,
+    "capital": "100",
+    "daily_loss_limit": "30",
+    "days": 3650,
+    "instruments": [
+     "CFD:XAU/USD@HFM"
+    ],
+    "max_loss_per_trade": "30.00",
+    "max_open_positions": 1,
+    "max_trades_per_day": 5,
+    "mode": "AUTO",
+    "risk_pct": "30",
+    "strategy_key": "gold_trend_buy",
+    "timeframe": "1h",
+    "total_loss_limit": "60"
+   }
+  },
+  {
+   "fields": {
+    "adapter": "exness_mt5_demo_2",
+    "alias": "exness-demo-2",
+    "bridge": "exness-demo-2",
+    "broker": "Exness",
+    "key": "ROBOT_A",
+    "name": "Robot A",
+    "other": "Robot B",
+    "rule": "gold_trend_buy",
+    "terminal": "terminal 2"
+   },
+   "gold": "CFD:XAU/USD@EXNESS",
+   "shown": {
+    "account": "exness-demo-2",
+    "amount": "100",
+    "daily_loss_limit": "100",
+    "drawdown_pct": "60",
+    "max_loss_per_trade": "30.00",
+    "ounces": "1",
+    "total_loss_limit": "60"
+   },
+   "size_words": [
+    "1 ounce a trade",
+    "1 ounce a trade"
+   ],
+   "start": "cosmic.gold.trend_test.start",
+   "terms": {
+    "account_alias": "exness-demo-2",
+    "auto_renew": false,
+    "capital": "100",
+    "daily_loss_limit": "30",
+    "days": 3650,
+    "instruments": [
+     "CFD:XAU/USD@EXNESS"
+    ],
+    "max_loss_per_trade": "30.00",
+    "max_open_positions": 1,
+    "max_trades_per_day": 5,
+    "mode": "AUTO",
+    "risk_pct": "30",
+    "strategy_key": "gold_trend_buy",
+    "timeframe": "1h",
+    "total_loss_limit": "60"
+   }
+  },
+  {
+   "fields": {
+    "adapter": "exness_mt5_demo_1",
+    "alias": "exness-demo-1",
+    "bridge": "exness-demo-1",
+    "broker": "Exness",
+    "key": "ROBOT_B",
+    "name": "Robot B",
+    "other": "Robot A",
+    "rule": "gold_m1",
+    "terminal": "terminal 1"
+   },
+   "gold": "CFD:XAU/USD@EXNESS",
+   "shown": {
+    "account": "exness-demo-1",
+    "amount": "100",
+    "daily_loss_limit": "30",
+    "max_loss_per_trade": "10.00",
+    "risk_pct": "10",
+    "total_loss_limit": "60.00"
+   },
+   "size_words": [
+    "10 % of its balance a trade",
+    "— % of its balance a trade"
+   ],
+   "start": "cosmic.gold.hfm_demo.start_robot_b",
+   "terms": {
+    "account_alias": "exness-demo-1",
+    "auto_renew": false,
+    "capital": "100",
+    "daily_loss_limit": "30",
+    "days": 3650,
+    "instruments": [
+     "CFD:XAU/USD@EXNESS"
+    ],
+    "max_loss_per_trade": "10.00",
+    "max_open_positions": 2,
+    "max_trades_per_day": 5,
+    "mode": "AUTO",
+    "risk_pct": "10",
+    "strategy_key": "gold_m1",
+    "timeframe": "1h",
+    "total_loss_limit": "60.00"
+   }
+  }
+ ]
+}

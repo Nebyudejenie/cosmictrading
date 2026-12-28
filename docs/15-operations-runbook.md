@@ -19,7 +19,7 @@ make check          # format, lint, types, secret scan, tests
 - Open the command center: mode banner, proposals awaiting approval, incidents, health vs account health.
 - Review proposals in plain language, then details; approve only the exact terms you want executed.
 - Watch reconciliation status; anything other than `OK` blocks new exposure by design.
-- **Daily report** (Telegram and the portal's alerts) at the first check after 05:00 UTC (08:00 in Addis Ababa; `COSMIC_DAILY_REPORT_HOUR_UTC`):
+- **Daily report** (Telegram and the portal's alerts) at the first check after 05:00 UTC (08:00 in Addis Ababa; `COSMIC_DAILY_REPORT_HOUR_UTC`), in two messages since S151d: first the robots, then:
   - mode, worker, incidents, failed jobs, backups, waiting proposals;
   - each account on its own line, in its own currency and environment: equity, cash, realised and unrealised P&L, limit use, reconciliation, open positions with their stop;
   - trades closed in the last 24 h;
@@ -302,7 +302,8 @@ The bridge runs on a dedicated Windows VM on the owner's Proxmox host, next to M
   - **Market** shows `CFD:XAU/USD@HFM` and `CFD:BTC/USD@HFM` prices (stored every 15 s).
   - **Sources** shows `hfm_mt5_bridge` and `hfm_mt5_status`. HFM's venue status is OPERATIONAL only while the terminal is connected, trading is allowed and the account is a demo account.
   - A non-demo account, or any account but the one opened on the bridge, raises a CRITICAL incident, which stops every account (R15); no command is sent. Its text says what is wrong with the account.
-  - MT5 reconnecting on the bridge's own demo is not that alarm (S141a). MT5 moves to a better access point by itself and may then "perform full synchronization" (its journal, 2 to 59 s), during which its account is reported without its currency. No command is sent meanwhile. It is noted in the portal (`trading.bridge_reconnecting:<bridge>`), and is a WARNING on Telegram once 2 minutes have passed without a complete report, also when the terminal has gone silent meanwhile (the message says which): then check on the bridge computer that MT5 is open and connected. Gold's candles come from the first Exness terminal that reports (terminal 1), so while that one reconnects both robots wait.
+  - MT5 reconnecting on the bridge's own demo is not that alarm (S141a). MT5 moves to a better access point by itself and may then "perform full synchronization" (its journal, 2 to 59 s), during which its account is reported without its currency. No command is sent meanwhile. It is noted in the portal (`trading.bridge_reconnecting:<bridge>`), and is a WARNING on Telegram once 2 minutes have passed without a complete report, also when the terminal has gone silent meanwhile (the message says which): then check on the bridge computer that MT5 is open and connected. Gold's candles come from the first Exness terminal that reports (terminal 1), so while that one reconnects your robots wait.
+- **Robots C and D (S151d):** until terminals 4 and 5 report their demos, the owner gets one "ROBOT C/D SETUP" message a day for each. Set each demo's balance to 10,000 USD first, then bind its bridge to it (`only_account`): its account opens by itself, once, with the whole balance, at the next open market; it trades nothing until its START (S151e). To replace a demo later, disable its account before binding the bridge to another one, or the other login raises the security alarm that stops every account (ADR-061, addendum S151d).
 - **When it stops:** prices become STALE after 60 s, and every check that needs them blocks. On the Windows VM (Proxmox console), check that MT5 is logged in (the bottom-right corner shows a ping) and that **Algo Trading** is green. The scheduled task "COSMICTRADING MT5 bridge" starts the bridge again within 5 minutes; to restart it now, run that task from Task Scheduler.
 - **At boot (Windows VM, 2026-10-22):**
   - **Sign-in:** Windows signs in as `cosmic` by itself (`netplwiz`; the password is stored encrypted, not in the registry).
@@ -382,7 +383,7 @@ The bridge runs on a dedicated Windows VM on the owner's Proxmox host, next to M
   - Telegram tells you 7 days and 1 day before an auto-trader ends; renew it from the setup page with your code.
 - **The real fee (since 2026-10-24):** once HFM (or the Binance test network) has filled a trade, Risk policy → Fee per venue shows the commission it charged, in bps a side, and the value to set if it differs from the policy. The Gold page and the morning briefing repeat it.
 - **Telegram `/trader` and `/gold`** answer only a linked user with the right to read accounts (since 2026-10-23).
-- **Morning briefing (since 2026-10-23):** the daily Telegram report (05:00 UTC) ends with "Auto-trader and research":
+- **Morning briefing (since 2026-10-23):** the daily Telegram report's second message (05:00 UTC) ends with "Auto-trader and research":
   - the auto-trader's state, money and result;
   - the rule competition's verdict and the forward race leader;
   - gold's price, move and trend.

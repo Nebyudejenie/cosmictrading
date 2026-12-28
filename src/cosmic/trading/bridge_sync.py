@@ -276,8 +276,8 @@ async def _tell_reconnect(
     """The reconnect's incident, first noted at ``since`` (None: now): in the portal only, until
     it has lasted ``RECONNECT_LASTS``; then a WARNING on Telegram, once: this account cannot trade
     meanwhile. The other accounts may (no R15), but while this terminal reports and is the one
-    whose prices make gold's candles (``feeds_market``), no candle is completed, so both robots
-    wait for it, and the owner is told that too. Its words follow what is known now (silent or
+    whose prices make gold's candles (``feeds_market``), no candle is completed, so every robot
+    waits for it, and the owner is told that too. Its words follow what is known now (silent or
     not), whenever it is raised again. True when the owner was told now."""
     lasting = since is not None and now - since >= RECONNECT_LASTS
     last = await conn.scalar(
@@ -285,7 +285,7 @@ async def _tell_reconnect(
     )
     silent = last is None or now - last > MARKET_FRESH  # another terminal makes the candles then
     candles = (
-        " Gold's candles are made from this terminal's prices, so both robots wait for it."
+        " Gold's candles are made from this terminal's prices, so your robots wait for it."
         if not silent and await feeds_market(conn, bridge, now)
         else ""
     )

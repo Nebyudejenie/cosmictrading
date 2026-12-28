@@ -140,7 +140,7 @@ async def _test_now(ctx: WorkerContext, now: datetime) -> list[str]:
 
 
 async def setup_now(ctx: WorkerContext) -> list[str | None]:
-    """Each robot's own demo sets itself up, and START when ready (S111; S125: both robots, each
+    """Each robot's own demo sets itself up, and START when ready (S111; S125: every robot, each
     on its own Exness demo), apart from each other. The account it opens is checked against its
     broker at once (S112): until its first reconciliation the risk checks refuse every new
     trade on it (R03), and the scheduled one comes only every 5 minutes, so a signal in between

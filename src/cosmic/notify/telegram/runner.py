@@ -20,7 +20,7 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     Message,
 )
-from sqlalchemy import ColumnElement, and_, or_, select, update
+from sqlalchemy import ColumnElement, and_, exists, or_, select, update
 
 from cosmic.core.clock import SystemClock
 from cosmic.core.config import Settings
@@ -265,6 +265,24 @@ def notification_text(kind: str, payload: dict[str, Any]) -> str:
     return f"{kind}: {payload.get('trade_code', '')}{on}"
 
 
+def _first_untried() -> ColumnElement[bool]:
+    """A later message of a report (``part``, S151d) while an earlier one of the same report has
+    not been tried yet: they go out in order. Once the first was tried, both are retried in
+    step, so neither outlives the watchdog's limit (``watchdog.STUCK``) waiting for the other."""
+    earlier = notifications.alias("earlier")
+    held = exists().where(
+        earlier.c.user_id == notifications.c.user_id,
+        earlier.c.channel == notifications.c.channel,
+        earlier.c.kind == notifications.c.kind,
+        earlier.c.created_at == notifications.c.created_at,
+        earlier.c.status == "PENDING",
+        earlier.c.attempts == 0,
+        earlier.c.payload.has_key("part"),
+        earlier.c.id < notifications.c.id,
+    )
+    return and_(notifications.c.payload.has_key("part"), held)
+
+
 async def deliver_outbox(
     bot: Bot,
     db: Database,
@@ -272,8 +290,9 @@ async def deliver_outbox(
     now: datetime | None = None,
     masker: Masker | None = None,
 ) -> int:
-    """Send the Telegram messages that are due (``due``), oldest first, 20 at most. ``now`` is
-    for tests: each try is stamped with it; otherwise with the clock at the try."""
+    """Send the Telegram messages that are due (``due``), oldest first, 20 at most; a report's
+    second message is not tried before its first has been (``_first_untried``). ``now`` is for
+    tests: each try is stamped with it; otherwise with the clock at the try."""
     sent = 0
     clock = SystemClock()
     masker = masker or Masker(db)
@@ -290,8 +309,9 @@ async def deliver_outbox(
                     notifications.c.channel == "TELEGRAM",
                     notifications.c.status == "PENDING",
                     _due_clause(stamp()),
+                    ~_first_untried(),
                 )
-                .order_by(notifications.c.created_at)
+                .order_by(notifications.c.created_at, notifications.c.id)
                 .limit(20)
             )
         )

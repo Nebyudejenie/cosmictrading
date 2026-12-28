@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import desc, func, select, text
+from sqlalchemy import desc, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.core.config import Settings
@@ -132,19 +132,27 @@ async def _processes(conn: AsyncConnection, now: datetime) -> list[Part]:
         )
     )
     # The morning report counts once it reached the owner (the review): sent on Telegram where
-    # an owner is linked, else written to the portal.
+    # an owner is linked, else written to the portal. Of its two messages (S151d), the first, the
+    # robots', is the morning report.
+    robots = or_(
+        ~notifications.c.payload.has_key("part"),
+        notifications.c.payload["part"].as_integer() == 1,
+    )
     if in_use:
         report = await conn.scalar(
             select(func.max(notifications.c.sent_at)).where(
                 notifications.c.kind == "daily_report",
                 notifications.c.channel == "TELEGRAM",
                 notifications.c.status == "SENT",
+                robots,
             )
         )
     else:
         report = await conn.scalar(
             select(func.max(notifications.c.created_at)).where(
-                notifications.c.kind == "daily_report", notifications.c.channel == "PORTAL"
+                notifications.c.kind == "daily_report",
+                notifications.c.channel == "PORTAL",
+                robots,
             )
         )
     out.append(

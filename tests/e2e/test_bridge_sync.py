@@ -345,7 +345,7 @@ async def test_mt5_reconnecting_on_the_bridges_own_demo_is_no_alarm_unless_it_la
             assert await report(currency="") == []
             assert await alarms() == {again: "WARNING"} and await telegram() == warned
         assert await stopped() == frozenset()  # this account cannot trade; R15 stops no other
-        assert "so both robots wait for it" in (await said(again))["risk_now"]  # it feeds gold
+        assert "so your robots wait for it" in (await said(again))["risk_now"]  # it feeds gold
         await _pending(db, clock, "PING")
         assert await report() == ["PING"]  # complete again: over, and commands go to it
         assert await alarms() == {}
@@ -370,7 +370,7 @@ async def test_mt5_reconnecting_on_the_bridges_own_demo_is_no_alarm_unless_it_la
         silent = await said(again)
         assert "went silent while MT5 was reconnecting" in silent["what_happened"]
         assert "Check that the bridge computer is on" in silent["owner_action"]
-        assert "both robots wait" not in silent["risk_now"]  # another terminal makes the candles
+        assert "robots wait" not in silent["risk_now"]  # another terminal makes the candles
         await report()
         assert await alarms() == {}
         assert await bridge_sync.late_reconnects(db, clock.now()) == []  # over: nothing to tell
@@ -395,13 +395,13 @@ async def test_mt5_reconnecting_on_the_bridges_own_demo_is_no_alarm_unless_it_la
             later(10)
             await report(currency="")
         assert await alarms() == {again: "WARNING"} and len(await telegram()) == told + 1
-        assert "so both robots wait for it" in (await said(again))["risk_now"]
+        assert "so your robots wait for it" in (await said(again))["risk_now"]
         later(16)  # its last report is older than the market data's freshness (15 s)
         assert await bridge_sync.late_reconnects(db, clock.now()) == []
         words = await said(again)
         assert "went silent while MT5 was reconnecting" in words["what_happened"]
         assert "Check that the bridge computer is on" in words["owner_action"]
-        assert "both robots wait" not in words["risk_now"]
+        assert "robots wait" not in words["risk_now"]
         assert len(await telegram()) == told + 1
         await report()
         assert await alarms() == {}

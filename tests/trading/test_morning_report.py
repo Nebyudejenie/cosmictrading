@@ -98,6 +98,16 @@ async def test_the_morning_report_opens_with_each_robot_its_trades_in_r_and_what
         assert D("-1.5") < r < D("-0.9")  # a loss at its stop: about one R, after costs
         async with db.connect() as conn:
             text = await daily.daily_report(conn, h.env.clock.now())
+            first, second = await daily.daily_reports(conn, h.env.clock.now())
+        # S151d: two messages, the robots' first, neither cut
+        assert first.split("\n")[1] == morning.HEADING and morning.DETAILS in first
+        assert not any(x.startswith("Mode ") for x in first.split("\n"))
+        assert second.split("\n")[1].startswith("Mode ") and "🤖" not in second
+        assert all(len(m_) <= daily.LIMIT and daily.CUT not in m_ for m_ in (first, second))
+        shown = [x.split(" · ")[0] for x in first.split("\n") if x.startswith("🤖 Robot ")]
+        assert shown == ["🤖 Robot A", "🤖 Robot B", "🤖 Robot C", "🤖 Robot D"]
+        assert "🤖 Robot C · Exness demo · WAITING: terminal 4" in first
+        assert "🤖 Robot D · Exness demo · WAITING: terminal 5" in first
         lines = text.split("\n")
         assert lines[1] == morning.HEADING  # first, under the report's own heading
         b = lines.index("🤖 Robot B · Exness demo · RUNNING")
@@ -134,7 +144,6 @@ async def test_the_morning_report_opens_with_each_robot_its_trades_in_r_and_what
             assert await morning.closed_trades(conn, m.account_id, later - morning.DAY) == []
         mode = next(i for i, x in enumerate(lines) if x.startswith("Mode "))
         assert mode > cent  # the health lines after the robots
-        assert len(text) <= daily.LIMIT
         # terminal 1 falls silent: said, as the thing that blocks Robot B
         silent.add(BRIDGE_EXNESS_1)
         await asyncio.sleep(0.1)  # its loops see it
@@ -463,7 +472,7 @@ async def test_one_part_that_fails_never_hides_the_others_or_the_rest_of_the_rep
     monkeypatch.setattr(cent_book, "books", book_fails)
     async with db.connect() as conn:
         lines = (await daily.daily_report(conn, h.env.clock.now())).split("\n")
-    assert sum(x.startswith("🤖 Robot ") for x in lines) == 2  # both robots still there
+    assert sum(x.startswith("🤖 Robot ") for x in lines) == 4  # every robot still there
     assert (
         "Your 100 USD real account, SIMULATED (the demos' trades on a 100 USD Cent book): "
         "not available this time (see the portal)"

@@ -5,6 +5,9 @@ TESTNET, DEMO, LIVE): results are never added across accounts, so paper or test 
 mixed with real money. Realised and unrealised P&L stay apart. A value the system cannot verify
 is shown as UNKNOWN, never guessed. Plain text, no secrets, aliases only. What needs attention
 follows the same rules as the portal's Overview (``command_center.attention_items``).
+
+The owner gets it as two messages (S151d): their robots, then health, accounts and briefing, so
+four robots' lines never push the health lines past Telegram's length.
 """
 
 from __future__ import annotations
@@ -306,11 +309,18 @@ async def morning(conn: AsyncConnection, now: datetime) -> list[str]:
 
 
 async def daily_report(conn: AsyncConnection, now: datetime) -> str:
+    """Both messages as one text, to read or search; it is sent as ``daily_reports``."""
+    return "\n".join(await daily_reports(conn, now))
+
+
+async def daily_reports(conn: AsyncConnection, now: datetime) -> list[str]:
+    """The report's messages in the order they are read, each cut on its own (``fit``)."""
+    title = f"COSMICTRADING daily report · {now:%Y-%m-%d %H:%M} UTC"
+    robots = [f"{title} · 1/2: your robots", *await morning(conn, now)]
     opened = await conn.scalar(
         select(func.count()).select_from(incidents).where(incidents.c.opened_at >= now - DAY)
     )
-    lines = [f"COSMICTRADING daily report · {now:%Y-%m-%d %H:%M} UTC"]
-    lines += await morning(conn, now)
+    lines = [f"{title} · 2/2: health, accounts, briefing"]
     lines += await health_lines(conn, now)
     lines.append(f"Incidents opened in the last 24 h: {opened or 0}")
     lines.append("Accounts (each in its own currency; never added together):")
@@ -319,7 +329,7 @@ async def daily_report(conn: AsyncConnection, now: datetime) -> str:
     lines += await robot_lines(conn, now)
     lines.append(strategy_line(await strategy_status(conn)))
     lines += await briefing_lines(conn, now)
-    return fit(lines)
+    return [fit(robots), fit(lines)]
 
 
 async def robot_lines(conn: AsyncConnection, now: datetime) -> list[str]:
@@ -398,5 +408,13 @@ async def sent_today(conn: AsyncConnection, now: datetime) -> bool:
     return bool(n)
 
 
-def report_payload(text: str) -> dict[str, Any]:
-    return {"text": text}
+def report_payload(text: str, part: int | None = None) -> dict[str, Any]:
+    """``part``: which of the report's messages this is (the outbox tries them in order, and the
+    health page and the watchdog count them as one report); None for a report of one message."""
+    return {"text": text} if part is None else {"text": text, "part": part}
+
+
+def dedup_key(now: datetime, part: int) -> str:
+    """Once a day for each message; the first keeps the key it had when it was the only one."""
+    day = f"{KIND}:{now.date().isoformat()}"
+    return day if part == 1 else f"{day}:{part}"

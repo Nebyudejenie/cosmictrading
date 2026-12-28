@@ -53,6 +53,9 @@ from cosmic.worker.context import WorkerContext
 log = get_logger(__name__)
 
 AT_MOST = timedelta(seconds=10)
+# The rules whose reads the warm-up knows: Robots A and B. Robots C's and D's come with their own
+# step (S151e); an unknown rule is never warmed with another robot's reads.
+WARMED = frozenset({mandates.GOLD_TREND_BUY, mandates.GOLD_M1})
 ROUNDS = 2  # the second finds every statement prepared, and its time shows it (the log)
 REFUSED = "25006"  # PostgreSQL's code for a write or a row lock in a READ ONLY transaction
 NO_ORDER = "ct-NO-ORDER-YET-E"  # a client order ID no order has: before a robot's first order
@@ -148,7 +151,7 @@ async def _robots(ctx: WorkerContext, w: Warmed) -> None:
     async with ctx.db.connect() as conn:
         running = await mandates.active_mandates(conn, ctx.clock.now())
     for m in running:
-        if m.strategy_key not in mandates.ROBOT_RULES:
+        if m.strategy_key not in WARMED:
             continue
         sent: tuple[Account, uuid.UUID, str] | None = None
         async with ctx.db.connect() as conn:
@@ -199,7 +202,7 @@ async def _order_reads(
         await ask("best", lambda: trend_test.below_best(conn, account, m, now))
         await ask("fast path", lambda: trend_test.lane_problem(conn, account, now))
         await ask("edge", lambda: edge.robot_a(conn, now))
-    else:  # Robot B
+    else:  # Robot B (``WARMED`` lets no other rule here)
         ones = predictions.CANDLES["1m"]
         await ask("runs", lambda: hfm_demo.gold_mandates(conn, now))
         await ask("candle", lambda: hfm_candles.newest_complete(conn, "1m"))

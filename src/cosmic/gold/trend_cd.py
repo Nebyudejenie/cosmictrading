@@ -1,5 +1,5 @@
 """Robots C and D (S151c, ADR-061): Robot A's rule at a share of the balance, as code that
-nothing runs yet.
+no step trades with yet.
 
 The owner's request and answers of 2026-12-22: two robots on Robot A's rule and signals (its
 4-hour trend and 15-minute trigger, the same entries at the same time, so A, C and D compare
@@ -10,8 +10,9 @@ balance a trade, never more than 200 USD; Robot D on terminal 5 risks 10 %, neve
 demo limits (80 %, 500,000 USD of gold an order, margin up to 100 x), never real money. The
 governor is off for both, and they stand apart from Robot A's pause and stops.
 
-S151c is the library only: no robot setup entry, no START route and no step of the worker
-reaches this module (S151d, S151e). What it holds, each piece pure and tested where it can be:
+S151c is the library; S151d's setup (``robot_setup``) reads the profiles, and ``terms_for`` to
+judge the money a demo opens with. No START route and no step of the worker reaches this module
+yet (S151e). What it holds, each piece pure and tested where it can be:
 - each robot's profile (``PROFILES``): its settings from ``mandates.ROBOTS_CD``, its demo's
   name from the policy (``ROBOT_C_DEMO``, ``ROBOT_D_DEMO``) and its demo's own limits;
 - the terms its START grants (``terms_for``): its demo's whole balance as its money (as Robot

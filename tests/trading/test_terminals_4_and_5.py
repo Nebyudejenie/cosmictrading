@@ -156,15 +156,20 @@ async def test_terminals_4_and_5_never_make_the_gold_candles(db: Database) -> No
         assert await market_bridge(conn, now) == BRIDGE_EXNESS_1
 
 
-@pytest.mark.parametrize("adapter", [ADAPTER_EXNESS_4, ADAPTER_EXNESS_5])
-def test_no_robot_uses_terminals_4_and_5_yet(adapter: str) -> None:
-    """Dormant (S151a): Robot A's and Robot B's own adapters are unchanged; C's and D's rules
-    come in their own slices."""
+@pytest.mark.parametrize(
+    ("adapter", "robot"), [(ADAPTER_EXNESS_4, "ROBOT_C"), (ADAPTER_EXNESS_5, "ROBOT_D")]
+)
+def test_only_robot_c_uses_terminal_4_and_only_robot_d_terminal_5(
+    adapter: str, robot: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S151d: each on its own terminal; Robot A's and Robot B's adapters are unchanged."""
     from cosmic.gold import robot_setup
+    from cosmic.market import hfm_candles
     from cosmic.trading import mandates
 
     assert adapter not in mandates.ROBOT_A_ADAPTERS
-    assert all(spec.adapter != adapter for spec in robot_setup.robots())
+    monkeypatch.setattr(hfm_candles, "FEED", hfm_candles.EXNESS)
+    assert [s.key for s in robot_setup.robots() if s.adapter == adapter] == [robot]
 
 
 def test_neither_new_terminal_ever_feeds_exness_market() -> None:

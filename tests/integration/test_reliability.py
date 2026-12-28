@@ -525,6 +525,45 @@ async def test_the_morning_report_is_green_only_once_it_was_sent(
     assert await morning() == (True, "last one sent 30 min ago")
 
 
+async def test_the_morning_report_is_not_green_when_only_its_second_message_was_sent(
+    settings: Settings, db: Database, clock: FrozenClock
+) -> None:
+    """S151d: the report is two messages; the robots' one is the morning report."""
+    owner = await make_user(db, clock)
+
+    async def write(channel: str, part: int, status: str) -> None:
+        at = clock.now() - timedelta(minutes=30)
+        async with db.transaction() as conn:
+            await conn.execute(
+                notifications.insert().values(
+                    id=uuid7(),
+                    user_id=owner.user_id,
+                    channel=channel,
+                    kind="daily_report",
+                    payload={"text": "x", "part": part},
+                    status=status,
+                    created_at=at,
+                    sent_at=at if status == "SENT" else None,
+                )
+            )
+
+    async def green() -> bool:
+        async with db.connect() as conn:
+            found = {p.name: p for p in await system_health.parts(conn, settings, clock.now())}
+        return found["Morning report"].ok
+
+    await write("PORTAL", 2, "PENDING")
+    assert not await green()
+    await write("PORTAL", 1, "PENDING")
+    assert await green()  # no Telegram here: written to the portal
+    await _linked(db, owner.user_id)
+    await write("TELEGRAM", 1, "FAILED")
+    await write("TELEGRAM", 2, "SENT")
+    assert not await green()
+    await write("TELEGRAM", 1, "SENT")
+    assert await green()
+
+
 async def test_one_part_that_cannot_be_read_turns_only_itself_red(
     settings: Settings, db: Database, clock: FrozenClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:

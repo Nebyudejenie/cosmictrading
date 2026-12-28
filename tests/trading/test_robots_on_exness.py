@@ -68,8 +68,6 @@ from cosmic.trading.authority import get_state
 from cosmic.trading.bridge_fast import BridgeFast, apply_fast
 from cosmic.trading.bridge_sync import BridgeSync, apply_sync
 from cosmic.trading.brokers.mt5_bridge import (
-    ADAPTER_EXNESS_1,
-    ADAPTER_EXNESS_2,
     BRIDGE_EXNESS,
     BRIDGE_EXNESS_1,
     BRIDGE_EXNESS_2,
@@ -169,13 +167,14 @@ PRODUCTION_V8: dict[str, Any] = {
 }
 
 
-def _exness(number: int) -> MT5Emulator:
-    """A robot's own Exness demo as MT5 reports it: a Pro account (gold is XAUUSD), 100 USD."""
+def _exness(number: int, balance: D = D(100)) -> MT5Emulator:
+    """A robot's own Exness demo as MT5 reports it: a Pro account (gold is XAUUSD), 100 USD
+    unless told otherwise."""
     emu = MT5Emulator(
         number=number,
         server="Exness-MT5Trial9",
         company="Exness Technologies Ltd",
-        balance=D(100),
+        balance=balance,
         instant={"XAUUSD"},  # Exness Pro: instant execution
     )
     emu.server_offset_ms = 1_000  # as test_exness_demo: a price a second old confirms the clock
@@ -270,22 +269,21 @@ async def _reported(emu: MT5Emulator, rounds: int = 3) -> None:
 
 
 async def _exness_world(
-    settings: Settings, db: Database
+    settings: Settings, db: Database, *, more: dict[str, MT5Emulator] | None = None
 ) -> tuple[Hfm, dict[str, MT5Emulator], dict[str, HfmBridgeAdapter], World]:
     """Production as it ships: its own risk policy (version 8, value for value), the robots'
-    two Exness demos of 100 USD each, a Wednesday morning in New York (gold trades)."""
+    two Exness demos of 100 USD each, a Wednesday morning in New York (gold trades). ``more``:
+    other terminals by their bridge (Robot C's and Robot D's)."""
     h = await build(settings, db, MT5Emulator())
     emus = {BRIDGE_EXNESS_1: _exness(11_110_001), BRIDGE_EXNESS_2: _exness(22_220_002)}
+    emus |= more or {}
     adapters = {name: _adapter(h, name) for name in emus}
     svc = TradingServices.build(
         db,
         h.env.clock,
         settings,
         hfm=h.adapter,
-        hfm_more={
-            ADAPTER_EXNESS_1: adapters[BRIDGE_EXNESS_1],
-            ADAPTER_EXNESS_2: adapters[BRIDGE_EXNESS_2],
-        },
+        hfm_more={BRIDGES[name].adapter: a for name, a in adapters.items()},
     )
     h.env.svc = svc
     h.ctx.services["trading"] = svc
@@ -363,7 +361,13 @@ def test_the_market_data_is_exness_as_the_product_ships() -> None:
     assert hfm_candles.FEED is hfm_candles.EXNESS
     assert (hfm_candles.INSTRUMENT, hfm_candles.SOURCE) == (EXNESS_GOLD, "exness_mt5_bridge")
     assert hfm_candles.server_offset_ms(WEDNESDAY) == 0  # Exness's server clock is UTC
-    assert robot_setup.robots() == (robot_setup.ROBOT_A, robot_setup.ROBOT_B)
+    assert robot_setup.robots() == (
+        robot_setup.ROBOT_A,
+        robot_setup.ROBOT_B,
+        robot_setup.ROBOT_C,
+        robot_setup.ROBOT_D,
+    )
+    assert robot_setup.robot_a() is robot_setup.ROBOT_A
     assert (robot_setup.ROBOT_B.bridge, robot_setup.ROBOT_A.bridge) == (
         BRIDGE_EXNESS_1,
         BRIDGE_EXNESS_2,

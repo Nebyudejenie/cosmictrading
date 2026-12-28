@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import any_, func, literal, or_, select, update
+from sqlalchemy import String, any_, case, cast, func, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import Actor, record
@@ -202,8 +202,19 @@ async def not_well(conn: AsyncConnection, now: datetime) -> list[str]:
         .where(notifications.c.channel == "TELEGRAM", notifications.c.status == "SENT")
         .scalar_subquery()
     )
+    # A report's messages (``part``, S151d) that failed together are one failure: one lost report
+    # alone is no alarm, as when it was one message.
+    one = case(
+        (
+            notifications.c.payload.has_key("part"),
+            func.concat(
+                notifications.c.user_id, ":", notifications.c.kind, ":", notifications.c.created_at
+            ),
+        ),
+        else_=cast(notifications.c.id, String),
+    )
     failed = await conn.scalar(
-        select(func.count()).where(
+        select(func.count(one.distinct())).where(
             notifications.c.channel == "TELEGRAM",
             notifications.c.status == "FAILED",
             or_(last_sent.is_(None), failed_at > last_sent),

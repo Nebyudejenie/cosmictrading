@@ -23,9 +23,11 @@ from cosmic.core.ids import uuid7
 from cosmic.db.engine import Database
 from cosmic.db.schema import incidents, notifications, users
 from cosmic.notify import watchdog as adapter
+from cosmic.notify.outbox import notify_owners
 from cosmic.notify.telegram import runner
 from cosmic.notify.telegram.handlers import TelegramHandlers
 from cosmic.ops import heartbeat, long_run, watchdog
+from cosmic.reporting import daily
 from tests.helpers import make_user
 
 ADDRESS = "https://hc-ping.com/0f4d3c4a-8a5e-4a51-9a8e-1b2c3d4e5f60"
@@ -276,3 +278,86 @@ async def test_a_batch_that_runs_long_leaves_the_rest_untried(
     row = await _message(db, clock, owner.user_id, "T-9")
     assert await _deliver(Bot(), db, clock) == 0
     assert await _state(db, row) == ("PENDING", 0)
+
+
+async def _report(db: Database, clock: FrozenClock) -> list[uuid.UUID]:
+    """The day's report as its job writes it: two messages, one transaction."""
+    now = clock.now()
+    async with db.transaction() as conn:
+        for part in (1, 2):
+            await notify_owners(
+                conn,
+                kind=daily.KIND,
+                payload=daily.report_payload(f"part {part}", part),
+                now=now,
+                dedup_key=daily.dedup_key(now, part),
+            )
+    async with db.connect() as conn:
+        return list(
+            await conn.scalars(
+                select(notifications.c.id)
+                .where(
+                    notifications.c.kind == daily.KIND,
+                    notifications.c.channel == "TELEGRAM",
+                    notifications.c.created_at == now,
+                )
+                .order_by(notifications.c.id)
+            )
+        )
+
+
+async def test_a_reports_second_message_is_never_tried_before_its_first(
+    db: Database, clock: FrozenClock, owner: Any
+) -> None:
+    bot = Bot()
+    first, second = await _report(db, clock)
+    assert await _deliver(bot, db, clock) == 1
+    assert await _state(db, second) == ("PENDING", 0) and bot.sent == ["part 1"]
+    clock.advance(seconds=5)
+    assert await _deliver(bot, db, clock) == 1
+    assert bot.sent == ["part 1", "part 2"]
+    assert await _state(db, first) == ("SENT", 1) and await _state(db, second) == ("SENT", 1)
+
+
+async def test_one_report_that_cannot_be_sent_is_one_failure_and_no_alarm(
+    settings: Settings, db: Database, clock: FrozenClock, owner: Any
+) -> None:
+    """Its two messages are retried in step: none waits past the watchdog's 15 minutes, and both
+    lost are one lost report (the owner's decision of 2026-12-23: one alone is no alarm). A
+    second lost message is one. Other messages are never held by the report."""
+    bot = Bot()
+    bot.down = True
+    parts = await _report(db, clock)
+    for _ in range(14 * 12):  # every 5 s for 14 minutes, as the bot does
+        await _deliver(bot, db, clock)
+        clock.advance(seconds=5)
+        async with db.connect() as conn:
+            waited = [x for x in await watchdog.not_well(conn, clock.now()) if "silent" not in x]
+        assert waited == []
+    assert [await _state(db, p) for p in parts] == [("FAILED", 6), ("FAILED", 6)]
+    clock.advance(minutes=10)
+    await _bot_beats(db, clock)
+    async with db.transaction() as conn:
+        assert await watchdog.not_well(conn, clock.now()) == []
+        await long_run.check(conn, settings, clock.now())
+    assert await _alarm(db) is None
+    other = await _message(db, clock, owner.user_id, "T-10")
+    for gap in (timedelta(0), *runner.RETRY_GAPS):
+        clock.advance(seconds=gap.total_seconds())
+        await _deliver(bot, db, clock)
+    assert await _state(db, other) == ("FAILED", 6)
+    await _bot_beats(db, clock)
+    async with db.connect() as conn:
+        assert await watchdog.not_well(conn, clock.now()) == [
+            "2 Telegram messages failed after all their tries, none sent since"
+        ]
+
+
+async def test_an_untried_report_never_holds_another_message(
+    db: Database, clock: FrozenClock, owner: Any
+) -> None:
+    await _report(db, clock)
+    await _message(db, clock, owner.user_id, "T-11")
+    bot = Bot()
+    assert await _deliver(bot, db, clock) == 2
+    assert bot.sent == ["part 1", "Proposal T-11 expired without a decision."]

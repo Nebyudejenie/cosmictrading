@@ -1,7 +1,8 @@
 """The owner's morning report (S140, their request of 2026-12-06: "every morning: each robot's
 trades, wins and losses in R, balance, the SIMULATED 100 USD Cent book, anything blocked").
 
-It opens the 05:00 UTC daily report, so Telegram's length limit never cuts it (the report was
+It is the first of the 05:00 UTC daily report's two messages (S151d; it opened the one message
+before), so Telegram's length limit never cuts it (the report was
 cut at 3,900 characters every day, and the robots' lines came near its end). For each robot on
 its own demo:
 
@@ -32,7 +33,7 @@ from __future__ import annotations
 import re
 import uuid
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -446,7 +447,7 @@ async def robot(
     conn: AsyncConnection, now: datetime, spec: robot_setup.Spec
 ) -> tuple[list[str], list[str]]:
     """One robot's morning lines: those always shown, and its closed trades one by one (which
-    come after both robots and the Cent book)."""
+    come after every robot and the Cent book)."""
     broker = broker_word(spec)
     head = f"🤖 {spec.name} · {broker} demo" if broker == spec.broker else f"🤖 {spec.name} · demo"
     since = now - DAY
@@ -630,6 +631,12 @@ async def robot(
     return lines, _trade_lines(closed, since)
 
 
+def robot_order(keys: Iterable[str]) -> list[str]:
+    """Rules in their robots' order (A, B, C, D); one no robot has comes last."""
+    place = {s.rule: i for i, s in enumerate(robot_setup.robots())}
+    return sorted(keys, key=lambda k: (place.get(k, len(place)), k))
+
+
 async def held_by_news(conn: AsyncConnection, now: datetime) -> str | None:
     """The last news window that held a robot's signal, and how many it held for each robot
     (S141d), in the last ``HELD_SINCE``; None when none did."""
@@ -660,8 +667,10 @@ async def held_by_news(conn: AsyncConnection, now: datetime) -> str | None:
         )
         .group_by(trading_mandates.c.strategy_key)
     )
+    by_rule = {str(rule): int(n) for rule, n in counted}
     held = ", ".join(
-        f"{rules.get(key, key)} {n} signal{'s' if n != 1 else ''}" for key, n in counted
+        f"{rules.get(key, key)} {by_rule[key]} signal{'s' if by_rule[key] != 1 else ''}"
+        for key in robot_order(by_rule)
     )
     return f"{release.what} on {release.at:%d %b} at {release.at:%H:%M} UTC ({held})"
 

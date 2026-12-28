@@ -62,15 +62,16 @@ def _register_reports(registry: Registry) -> None:
         async with ctx.db.connect() as conn:
             if await report.sent_today(conn, now):
                 return
-            text = await report.daily_report(conn, now)
-        async with ctx.db.transaction() as conn:
-            await notify_owners(
-                conn,
-                kind=report.KIND,
-                payload=report.report_payload(text),
-                now=now,
-                dedup_key=f"{report.KIND}:{now.date().isoformat()}",
-            )
+            texts = await report.daily_reports(conn, now)
+        async with ctx.db.transaction() as conn:  # both messages or none
+            for part, text in enumerate(texts, start=1):
+                await notify_owners(
+                    conn,
+                    kind=report.KIND,
+                    payload=report.report_payload(text, part),
+                    now=now,
+                    dedup_key=report.dedup_key(now, part),
+                )
 
     @registry.handler("notify.period_reports")
     async def period_reports(ctx: WorkerContext, _payload: dict[str, Any]) -> None:

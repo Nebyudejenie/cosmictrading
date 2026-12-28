@@ -11,7 +11,8 @@ from cosmic.core.config import Settings
 from cosmic.db.engine import Database
 from cosmic.db.schema import notifications
 from cosmic.notify.telegram.runner import notification_text
-from cosmic.reporting.daily import KIND, daily_report, health_lines
+from cosmic.reporting import morning
+from cosmic.reporting.daily import CUT, KIND, LIMIT, daily_report, daily_reports, health_lines
 from cosmic.worker.context import WorkerContext
 from cosmic.worker.jobs import build_registry
 from tests.trading_env import Env, build_env
@@ -28,6 +29,7 @@ async def test_the_report_names_each_account_and_never_adds_them_up(env: Env) ->
     await env.cycle(2)  # filled, protected by its stop
     async with env.db.connect() as conn:
         text = await daily_report(conn, env.clock.now())
+        assert all(len(m) <= LIMIT for m in await daily_reports(conn, env.clock.now()))
     assert "Mode PAPER_TRADING · live orders DISABLED" in text
     assert "• paper-main [SIMULATED · PAPER] USD: equity" in text and "reconciliation OK" in text
     assert "SPOT:BTC/USD@COINBASE 0.004 · stop ACTIVE" in text  # the open position and its stop
@@ -35,7 +37,6 @@ async def test_the_report_names_each_account_and_never_adds_them_up(env: Env) ->
     assert "Closed in the last 24 h: none" in text
     assert "NO QUALIFIED STRATEGY" in text
     assert "Worker: NO HEARTBEAT" in text  # no worker in this test: said, not hidden
-    assert len(text) < 4096
     env.clock.advance(seconds=5)
     await env.set_market("80990.00", "80990.50")  # through the stop
     await env.cycle(2)
@@ -64,13 +65,38 @@ async def test_the_report_is_sent_once_a_day_after_its_hour(env: Env) -> None:
     await job(ctx, {})
     await job(ctx, {})  # the same day again: nothing new
     async with env.db.connect() as conn:
-        rows = list(await conn.execute(select(notifications).where(notifications.c.kind == KIND)))
+        rows = list(
+            await conn.execute(
+                select(notifications)
+                .where(notifications.c.kind == KIND)
+                .order_by(notifications.c.id)
+            )
+        )
     assert {r.channel for r in rows} == {"PORTAL"}  # the test owner has no Telegram link
-    assert len(rows) == 1 and rows[0].payload["text"].startswith("COSMICTRADING daily report")
-    assert notification_text(KIND, rows[0].payload) == rows[0].payload["text"]
+    assert [r.payload["part"] for r in rows] == [1, 2]  # S151d: the robots, then the rest
+    assert "· 1/2: your robots" in rows[0].payload["text"].split("\n")[0]
+    assert "· 2/2: health, accounts, briefing" in rows[1].payload["text"].split("\n")[0]
+    for r in rows:
+        assert r.payload["text"].startswith("COSMICTRADING daily report")
+        assert notification_text(KIND, r.payload) == r.payload["text"]
     env.clock.advance(seconds=86400)
     await job(ctx, {})
-    assert await env.count(notifications, notifications.c.kind == KIND) == 2
+    assert await env.count(notifications, notifications.c.kind == KIND) == 4
+
+
+async def test_the_robots_message_never_pushes_the_health_lines_past_the_cut(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def long(conn: object, now: object) -> list[str]:
+        return ["a robot's line, one of very many"] * 200
+
+    monkeypatch.setattr(morning, "morning_lines", long)
+    async with env.db.connect() as conn:
+        robots, rest = await daily_reports(conn, env.clock.now())
+    assert len(robots) <= LIMIT and robots.endswith(CUT)
+    assert CUT not in rest
+    for part in ("Mode ", "Worker:", "Accounts (", "Auto-trader and research:"):
+        assert part in rest
 
 
 async def test_health_lines_are_the_status_answer(env: Env) -> None:
@@ -88,11 +114,11 @@ async def test_the_report_carries_the_morning_briefing(
     left out with a note, and the report still goes out."""
     async with env.db.connect() as conn:
         text = await daily_report(conn, env.clock.now())
+        assert all(len(m) <= LIMIT for m in await daily_reports(conn, env.clock.now()))
     assert "Auto-trader and research:" in text
     assert "- No paper or demo account can run the auto-trader yet." in text  # none here
     assert "- Rule competition: the first run comes within a few hours." in text
     assert "- GOLD no fresh price" in text
-    assert len(text) < 4096
     from cosmic.reporting import gold
 
     async def broken(conn: object, now: object) -> object:

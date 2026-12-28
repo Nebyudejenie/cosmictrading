@@ -27,6 +27,7 @@ async def portal_alerts(
         .order_by(
             case((notifications.c.status == "PENDING", 0), else_=1),
             desc(notifications.c.created_at),
+            desc(notifications.c.id),
         )
         .limit(limit)
     )

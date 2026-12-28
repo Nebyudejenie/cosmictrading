@@ -110,8 +110,16 @@ ALIAS = re.compile(r"[a-z0-9][a-z0-9-]{1,40}")
 
 
 async def mt5_account_in_use(conn: AsyncConnection, fingerprint: str, adapter: str) -> str | None:
-    """The alias of an open HFM demo account on another bridge that was opened on this same MT5
+    """The alias of an open demo account on another bridge that was opened on this same MT5
     account (S74), or None. Two bridges on one MT5 account would mix two robots' trades."""
+    held = await mt5_account_holder(conn, fingerprint, adapter)
+    return held[0] if held is not None else None
+
+
+async def mt5_account_holder(
+    conn: AsyncConnection, fingerprint: str, adapter: str
+) -> tuple[str, str] | None:
+    """That account's alias and its adapter (S151d: the owner is told whose account it is)."""
     for other in sorted(mt5_bridge.ADAPTERS - {adapter}):
         if await mt5_bridge.opened_on(conn, other) == fingerprint:
             alias: str | None = await conn.scalar(
@@ -121,7 +129,7 @@ async def mt5_account_in_use(conn: AsyncConnection, fingerprint: str, adapter: s
                     accounts.c.status == "ACTIVE",
                 )
             )
-            return alias
+            return (alias, other) if alias is not None else None
     return None
 
 

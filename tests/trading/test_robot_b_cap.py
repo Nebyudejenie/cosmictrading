@@ -321,7 +321,11 @@ async def test_each_robot_s_card_shows_its_own_day(
     ) in gold
 
 
-@pytest.mark.parametrize("spec", [robot_setup.ROBOT_A, robot_setup.ROBOT_B], ids=["A", "B"])
+@pytest.mark.parametrize(
+    "spec",
+    [robot_setup.ROBOT_A, robot_setup.ROBOT_B, robot_setup.ROBOT_C, robot_setup.ROBOT_D],
+    ids=["A", "B", "C", "D"],
+)
 async def test_a_robot_never_sets_itself_up_on_a_real_account(
     settings: Settings, db: Database, spec: robot_setup.Spec
 ) -> None:
@@ -335,7 +339,7 @@ async def test_a_robot_never_sets_itself_up_on_a_real_account(
     were a fresh report of a REAL account to arrive anyway, the robot's setup refuses it and no
     run starts (this test)."""
     h, _emus, adapters, _w = await _exness_world(settings, db)
-    bridge = BRIDGE_EXNESS_2 if spec is robot_setup.ROBOT_A else BRIDGE_EXNESS_1
+    bridge = spec.bridge
     real = {"trade_mode": "REAL", "currency": "USD", "fingerprint": "a-real-account"}
     async with h.env.db.transaction() as conn:
         await conn.execute(
@@ -347,8 +351,9 @@ async def test_a_robot_never_sets_itself_up_on_a_real_account(
             )
         )
         p = principal_for(h.env.owner, h.env.clock)
-        await robot_setup.arm(conn, principal=p, now=h.env.clock.now(), spec=spec)
-    done = await robot_setup.tick(h.env.db, h.env.clock, settings, adapters[bridge], spec)
+        if spec.profile is None:
+            await robot_setup.arm(conn, principal=p, now=h.env.clock.now(), spec=spec)
+    done = await robot_setup.tick(h.env.db, h.env.clock, settings, adapters.get(bridge), spec)
     async with h.env.db.connect() as conn:
         setup = await robot_setup.status(conn, h.env.clock.now(), spec)
         running = await robot_setup.running(conn, h.env.clock.now(), spec)
