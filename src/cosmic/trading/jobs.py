@@ -30,7 +30,7 @@ from cosmic.trading.brokers.base import BrokerAmbiguousError, BrokerUnavailableE
 from cosmic.trading.brokers.mt5_bridge import HfmBridgeAdapter, hfm_symbols
 from cosmic.trading.context_builder import account_state
 from cosmic.trading.modes import SIMULATED_ACCOUNT_KINDS, account_ref, environment_of
-from cosmic.trading.policy import ensure_default_policy
+from cosmic.trading.policy import ROBOT_DEMOS, ensure_default_policy
 from cosmic.trading.sandbox import open_sandbox_account
 from cosmic.trading.services import TradingServices
 from cosmic.worker.context import WorkerContext
@@ -126,6 +126,8 @@ async def open_sandbox(ctx: WorkerContext, p: dict[str, Any]) -> uuid.UUID | Non
             raise ConflictError(
                 f"{adapter}: this demo is opened only by its robot's own setup, never by hand"
             )
+        if alias in ROBOT_DEMOS:  # S151c: their names too, so no other account takes their limits
+            raise ConflictError(f"{alias}: this name is kept for a robot's own demo account")
         if adapter in mt5_bridge.ADAPTERS:
             hfm = svc.brokers.hfms.get(adapter)
             if not isinstance(hfm, HfmBridgeAdapter):

@@ -340,8 +340,11 @@ def loss_limits(a: AccountState, p: RiskPolicyParams) -> CheckResult:
     day_loss = -(realized + unrealized)
     # S151b: a demo account's own % of its balance at the day's start (Robots C and D), else the
     # policy's amount. The day's start is today's equity less today's closed and open results:
-    # the balance at 00:00 UTC (the owner's answer of 2026-12-22), with no deposit since.
-    start = equity + day_loss
+    # the balance at 00:00 UTC (the owner's answer of 2026-12-22), with no deposit since; S151c:
+    # one formula (``AccountState.day_start_balance``) for this check and the robots' own stop.
+    start = a.day_start_balance
+    if start is None:  # cannot happen: every part is known here; never pass without a start
+        return _r("R08", "Loss limits", Status.UNKNOWN, "the day's start unknown")
     limit = p.daily_loss_limit(a.alias, a.kind, start)
     if limit is None:  # cannot happen: the start is known here; never pass without a limit
         return _r("R08", "Loss limits", Status.UNKNOWN, "daily loss limit unknown")

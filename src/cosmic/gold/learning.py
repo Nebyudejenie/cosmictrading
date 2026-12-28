@@ -58,7 +58,14 @@ class Record:
 M1 = Record("Robot B", Decimal("0.269"), Decimal("0.333"), "1-minute gold, 2022-11 to 2026-11")
 # Robot A: the trend rule, both sides (lab Run 8): BUY 36.6 % of 372, SELL 31.2 % of 224.
 TREND = Record("Robot A", Decimal("0.346"), Decimal("0.333"), "15-minute gold, 2022-11 to 2026-11")
-RECORDS = {mandates.GOLD_M1: M1, mandates.GOLD_TREND_BUY: TREND}
+# S151c: Robots C and D trade Robot A's rule, so they carry its record under their own names
+# (each closed-trade line names its robot).
+RECORDS = {
+    mandates.GOLD_M1: M1,
+    mandates.GOLD_TREND_BUY: TREND,
+    mandates.GOLD_TREND_C: replace(TREND, robot="Robot C"),
+    mandates.GOLD_TREND_D: replace(TREND, robot="Robot D"),
+}
 
 
 def on(account: Account) -> bool:

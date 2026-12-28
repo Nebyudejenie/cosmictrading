@@ -33,10 +33,12 @@ D = Decimal
 C_DEMO, D_DEMO = "exness-demo-4", "exness-demo-5"
 
 
-def own(alias: str, pct: str | None, drawdown: str = "80") -> AccountLimits:
+def own(alias: str, pct: str | None, drawdown: str | None = None) -> AccountLimits:
+    """S151c: Robot D's demo alone may stop 80 % below its best (the policy's lock); every other
+    demo here at Robot C's 50."""
     return AccountLimits(
         account=alias,
-        max_drawdown_pct=D(drawdown),
+        max_drawdown_pct=D(drawdown or ("80" if alias == D_DEMO else "50")),
         max_open_risk_pct=D(75),
         max_daily_loss_pct=None if pct is None else D(pct),
     )

@@ -21,9 +21,13 @@ class Mode(StrEnum):
 # 2026-12-06: its demo at 10,000 USD for learning, its results in R): ``trend_test.LEARNING_FROM``.
 # Its 100 USD run of 2026-11-20 stays in SHADOW (1 ounce) until the owner's new START: at 100 USD
 # its smallest trade is over every ceiling, so ENFORCE would stop it.
+# S151c: Robots C and D OFF, by name: they size from their own share of the balance
+# (``gold.trend_cd``), never from a measured edge (the owner's answers of 2026-12-22).
 ADAPTIVE_RISK: Final[dict[str, Mode]] = {
     "gold_m1": Mode.ENFORCE,
     "gold_trend_buy": Mode.ENFORCE,
+    "gold_trend_c": Mode.OFF,
+    "gold_trend_d": Mode.OFF,
 }
 
 
@@ -36,9 +40,13 @@ def adaptive_risk(strategy_key: str) -> Mode:
 # SHADOW on both demos first: what it would do is recorded beside each entry decision and each
 # 3-loss stop, and the 3-loss stop still acts; ENFORCE (S142) only after the shadow's records
 # are read, by its own reviewed release.
+# S151c: OFF for Robots C and D, by name (the owner's answer of 2026-12-22: "governor off for C
+# and D").
 GOVERNOR: Final[dict[str, Mode]] = {
     "gold_m1": Mode.SHADOW,
     "gold_trend_buy": Mode.SHADOW,
+    "gold_trend_c": Mode.OFF,
+    "gold_trend_d": Mode.OFF,
 }
 
 

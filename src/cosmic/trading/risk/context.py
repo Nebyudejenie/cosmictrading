@@ -94,6 +94,18 @@ class AccountState:
     loss_streak: int | None
     active_intents_same_instrument_side: int = 0
 
+    @property
+    def day_start_balance(self) -> Decimal | None:
+        """Its balance when the day began (00:00 UTC): today's equity less today's closed and
+        open results, with no money added since. The one formula for R08's daily limit, the
+        portfolio's limits and Robots C's and D's own daily stop (S151b, S151c), so they never
+        disagree. Not its cash less today's closed result: the books hold a CFD as fully paid,
+        so with a trade open its cash is far below its balance (and far above with a SELL).
+        None while any part is unknown."""
+        if self.equity is None or self.realized_pnl_today is None or self.unrealized_pnl is None:
+            return None
+        return self.equity - (self.realized_pnl_today + self.unrealized_pnl)
+
 
 @dataclass(frozen=True)
 class InstrumentState:

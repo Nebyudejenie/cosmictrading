@@ -93,6 +93,18 @@ MAX_ACCOUNT_MARGIN_LEVERAGE = Decimal(500)
 # S151b: a demo account's own daily loss limit, a % of its balance at the day's start, never more
 # than this: Robot C 6 %, Robot D 30 % (the owner's request of 2026-12-22).
 MAX_ACCOUNT_DAILY_LOSS_PCT = Decimal(30)
+# S151c: the demo accounts of Robots C and D (their bridges' names, S151a), and the ceilings every
+# demo account but Robot D's keeps (the owner's answer of 2026-12-22: "Robot D's demo ALONE may go
+# past today's demo limits ... locked to that demo, never real"): S151b raised the field limits
+# above for D's sake; these hold every other account to what it could have before (60 %, 100,000
+# USD of gold) and to Robot C's 6 % a day. Every policy stored before S151b keeps them by
+# construction (its fields could not pass them), so no stored version becomes invalid.
+ROBOT_C_DEMO = "exness-demo-4"
+ROBOT_D_DEMO = "exness-demo-5"
+ROBOT_DEMOS = frozenset({ROBOT_C_DEMO, ROBOT_D_DEMO})  # never opened by hand under these names
+DEMO_DRAWDOWN_PCT = Decimal(60)
+DEMO_NOTIONAL = Decimal(100_000)
+DEMO_DAILY_LOSS_PCT = Decimal(6)
 # Added to an account's own limits after policies were stored (S134): left out of the hash while
 # unset, so the hashes of the versions stored before stay valid. Never give them a default but
 # None.
@@ -135,6 +147,47 @@ class AccountLimits(BaseModel):
     # Robots C and D, whose limit is 6 % and 30 % of their balance, not the policy's USD amount
     # (``max_daily_loss``). Unset: the policy's, as before.
     max_daily_loss_pct: Pct | None = Field(default=None, gt=0, le=MAX_ACCOUNT_DAILY_LOSS_PCT)
+
+    @model_validator(mode="after")
+    def _only_robot_d_past_the_demo_ceilings(self) -> AccountLimits:
+        """S151c: Robot D's demo alone (``ROBOT_D_DEMO``) may stop 80 % below its best, hold
+        500,000 USD of gold and lose 30 % a day; every other account stays within the demo
+        ceilings it had (``DEMO_*``). Checked whenever a policy is built, stored or read.
+
+        Not locked here, as before S151b: the margin (``margin_leverage``, up to 500 x for any
+        demo; Robot B's has used it) and the loss at once (``max_open_risk_pct``)."""
+        if self.account == ROBOT_D_DEMO:
+            return self
+        over: list[str] = []
+        if self.max_drawdown_pct > DEMO_DRAWDOWN_PCT:
+            over.append(
+                f"a drop of {self.max_drawdown_pct} % below its best (at most {DEMO_DRAWDOWN_PCT})"
+            )
+        for name, value in (
+            ("an order", self.max_order_notional),
+            ("a position", self.max_position_notional),
+            ("all it holds", self.max_gross_exposure),
+        ):
+            if value is not None and value > DEMO_NOTIONAL:
+                over.append(f"{name} of {value:,} USD (at most {DEMO_NOTIONAL:,})")
+        if self.max_daily_loss_pct is not None and self.max_daily_loss_pct > DEMO_DAILY_LOSS_PCT:
+            over.append(
+                f"a daily loss of {self.max_daily_loss_pct} % (at most {DEMO_DAILY_LOSS_PCT})"
+            )
+        if over:
+            raise ValueError(
+                f"only Robot D's own demo ({ROBOT_D_DEMO}) may go past the demo limits: "
+                f"{self.account} asks for " + "; ".join(over)
+            )
+        return self
+
+
+def share_of_day(day_start: Decimal, pct: Decimal) -> Decimal:
+    """``pct`` of a day's start (none left when that is nothing or less), in cents rounded down:
+    never a cent more than the %. R08's own daily limit and Robots C's and D's daily stop both
+    take it from here (S151c), so the robot and the check never disagree by a cent."""
+    whole = max(day_start, Decimal(0)) * pct / Decimal(100)
+    return whole.quantize(Decimal("0.01"), ROUND_DOWN)
 
 
 class RiskPolicyParams(BaseModel):
@@ -294,8 +347,7 @@ class RiskPolicyParams(BaseModel):
             return self.max_daily_loss
         if day_start is None:
             return None
-        whole = max(day_start, Decimal(0)) * own.max_daily_loss_pct / Decimal(100)
-        return whole.quantize(Decimal("0.01"), ROUND_DOWN)
+        return share_of_day(day_start, own.max_daily_loss_pct)
 
     def drawdown_from(self, alias: str, account_kind: str) -> datetime | None:
         """From when R08 counts this account's best (S139a), when its own limits say."""

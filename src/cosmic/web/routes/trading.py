@@ -40,6 +40,7 @@ from cosmic.trading.brokers import binance_live, mt5_bridge
 from cosmic.trading.exits import propose_close
 from cosmic.trading.modes import DESCRIPTIONS, Mode, selectable_targets
 from cosmic.trading.paper_accounts import open_paper_account, paper_venues
+from cosmic.trading.policy import ROBOT_DEMOS
 from cosmic.trading.proposals import Candidate, create_candidate, repropose
 from cosmic.trading.sandbox import ADAPTER as SANDBOX_DEFAULT
 from cosmic.trading.sandbox import ALIAS as SANDBOX_ALIAS
@@ -752,6 +753,8 @@ async def ops_sandbox_account(request: Request) -> Response:
         raise ValidationFailedError("unknown test venue")
     if adapter in mt5_bridge.ROBOT_OPENED:  # S151a: Robot C's and Robot D's own setups only
         raise ValidationFailedError("this demo is opened only by its robot's own setup")
+    if alias in ROBOT_DEMOS:  # S151c: their names too, so no other account takes their limits
+        raise ValidationFailedError("this name is kept for a robot's own demo account")
     await _enqueue(
         request,
         "trading.open_sandbox_account",

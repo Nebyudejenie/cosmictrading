@@ -1,0 +1,296 @@
+{
+ "AUTO_RULES": [
+  [
+   "gold_reading",
+   "gold reading (1-minute, hourly and daily candles)"
+  ],
+  [
+   "gold_daily",
+   "gold daily breakout (Turtle 55/20 on the broker's daily candles)"
+  ],
+  [
+   "gold_m1",
+   "gold, 1-minute entries in the 5- and 15-minute trend (probability model)"
+  ],
+  [
+   "gold_trend_buy",
+   "Robot A: gold, BUY in the 4-hour and 1-hour uptrend, SELL in the downtrend (15-minute trigger)"
+  ],
+  [
+   "turtle_20_10",
+   "Turtle system 1 (20/10 breakout)"
+  ],
+  [
+   "turtle_55_20",
+   "Turtle system 2 (55/20 breakout)"
+  ],
+  [
+   "ema_200_trend",
+   "Price above its 200-day average"
+  ],
+  [
+   "trend_ensemble_6",
+   "Trend ensemble (six trend rules)"
+  ]
+ ],
+ "B_limits": {
+  "account": "exness-demo-1",
+  "drawdown_from": null,
+  "margin_leverage": "500",
+  "max_daily_loss_pct": null,
+  "max_drawdown_pct": "60",
+  "max_gross_exposure": "50000",
+  "max_open_risk_pct": "20",
+  "max_order_notional": "25000",
+  "max_position_notional": "50000"
+ },
+ "CAP_COUNTS_FILLS": [
+  "gold_m1"
+ ],
+ "EXNESS_NAMES": {
+  "gold_m1": "Robot B (Exness demo 1)",
+  "gold_trend_buy": "Robot A (Exness demo 2)"
+ },
+ "GOLD_HFM_RULES": [
+  "gold_reading",
+  "gold_m1"
+ ],
+ "RECORDS": {
+  "gold_m1": "Record(robot='Robot B', p_win=Decimal('0.269'), break_even=Decimal('0.333'), where='1-minute gold, 2022-11 to 2026-11')",
+  "gold_trend_buy": "Record(robot='Robot A', p_win=Decimal('0.346'), break_even=Decimal('0.333'), where='15-minute gold, 2022-11 to 2026-11')"
+ },
+ "ROBOT_NAMES": {
+  "gold_m1": "Robot B (demo)",
+  "gold_trend_buy": "Robot A (demo 2)"
+ },
+ "RULE_DAILY_LOSS_LIMIT": {
+  "gold_m1": "30",
+  "gold_trend_buy": "100"
+ },
+ "account_limits": {
+  "learning": {
+   "account": "exness-demo-2",
+   "drawdown_from": "2026-12-21T13:39:00Z",
+   "margin_leverage": "50",
+   "max_daily_loss_pct": null,
+   "max_drawdown_pct": "30",
+   "max_gross_exposure": "100000",
+   "max_open_risk_pct": "75",
+   "max_order_notional": "100000",
+   "max_position_notional": "100000"
+  },
+  "run100": {
+   "account": "exness-demo-2",
+   "drawdown_from": null,
+   "margin_leverage": null,
+   "max_daily_loss_pct": null,
+   "max_drawdown_pct": "60",
+   "max_gross_exposure": null,
+   "max_open_risk_pct": "75",
+   "max_order_notional": null,
+   "max_position_notional": null
+  }
+ },
+ "breaker": [
+  "its demo's equity 10,150.00 is 30.00 % below its best since START (14,500.00): a learning run stops for good 30 % below its best; an open trade keeps the stop-loss and target its broker holds; it does not start again by itself",
+  null
+ ],
+ "day_room_A": [
+  "WAIT \u2014 a full loss on this trade (0.02) would take today past the daily limit of 100.00 (lost so far 99.99)",
+  null
+ ],
+ "day_room_B": [
+  "WAIT \u2014 a full loss on this trade (0.02) would take today past the daily limit of 30.00 (lost so far 29.99)",
+  null
+ ],
+ "day_stop_A": [
+  "WAIT \u2014 stopped for today: today's net realized result -100.00 reached the daily loss limit of 100.00; it starts again by itself at 00:00 UTC",
+  null
+ ],
+ "day_stop_B": [
+  "WAIT \u2014 stopped for today: today's net realized result -30.00 reached the daily loss limit of 30.00; it starts again by itself at 00:00 UTC",
+  null
+ ],
+ "exposure": {
+  "A": "50",
+  "B10": "500",
+  "B5": "50",
+  "cfd": "10",
+  "spot": "1"
+ },
+ "flags": {
+  "gold_m1": [
+   "ENFORCE",
+   "SHADOW"
+  ],
+  "gold_reading": [
+   "OFF",
+   "OFF"
+  ],
+  "gold_trend_buy": [
+   "ENFORCE",
+   "SHADOW"
+  ]
+ },
+ "is_learning": [
+  false,
+  true
+ ],
+ "mandate_A": {
+  "daily_cap": null,
+  "day_limit": "100",
+  "money_cap": "500000",
+  "own_day": true,
+  "total_limit": "3000"
+ },
+ "mandate_B": {
+  "daily_cap": null,
+  "day_limit": "30",
+  "money_cap": "49055.00",
+  "own_day": true,
+  "total_limit": "3000"
+ },
+ "max_risk": {
+  "gold_daily": "15",
+  "gold_m1": "10",
+  "gold_reading": "5",
+  "gold_trend_buy": "30",
+  "turtle_20_10": "5",
+  "unknown": "5"
+ },
+ "policy_consts": {
+  "MAX_ACCOUNT_DAILY_LOSS_PCT": "30",
+  "MAX_ACCOUNT_DRAWDOWN_PCT": "80",
+  "MAX_ACCOUNT_MARGIN_LEVERAGE": "500",
+  "MAX_ACCOUNT_NOTIONAL": "500000",
+  "MAX_ACCOUNT_OPEN_RISK_PCT": "75"
+ },
+ "refusal_A": [
+  "the trade has no protective stop, so its loss is not bounded",
+  "its loss at the stop (500.01) exceeds 500.00",
+  "1 position(s) are open or waiting to fill (at most 1)",
+  "today's loss (-100.00) reached the 100.00 limit",
+  null,
+  "a full loss on this trade and on the open ones would take the total loss past your limit of 3,000.00 (lost so far 2,600.00)",
+  "this trade (10,000,000.00) and the open positions (0.00) would be worth more than 50 times your 10,000.00 (500,000.00)"
+ ],
+ "refusal_B": [
+  "the trade has no protective stop, so its loss is not bounded",
+  "its loss at the stop (9.82) exceeds 9.81",
+  "1 position(s) are open or waiting to fill (at most 1)",
+  "today's loss (-30.00) reached the 30.00 limit",
+  null,
+  "its loss at the stop (400.00) exceeds 9.81",
+  "this trade (10,000,000.00) and the open positions (0.00) would be worth more than 500 times your 98.11 (49,055.00)"
+ ],
+ "terms_for": {
+  "100": {
+   "account_alias": "exness-demo-2",
+   "auto_renew": false,
+   "capital": "100",
+   "daily_loss_limit": "30",
+   "days": 3650,
+   "instruments": [
+    "CFD:XAU/USD@EXNESS"
+   ],
+   "max_loss_per_trade": "30.00",
+   "max_open_positions": 1,
+   "max_trades_per_day": 5,
+   "mode": "AUTO",
+   "risk_pct": "30",
+   "strategy_key": "gold_trend_buy",
+   "timeframe": "1h",
+   "total_loss_limit": "60"
+  },
+  "1000": {
+   "account_alias": "exness-demo-2",
+   "auto_renew": false,
+   "capital": "1000",
+   "daily_loss_limit": "60.00",
+   "days": 3650,
+   "instruments": [
+    "CFD:XAU/USD@EXNESS"
+   ],
+   "max_loss_per_trade": "50.00",
+   "max_open_positions": 1,
+   "max_trades_per_day": 5,
+   "mode": "AUTO",
+   "risk_pct": "5",
+   "strategy_key": "gold_trend_buy",
+   "timeframe": "1h",
+   "total_loss_limit": "300.00"
+  },
+  "10000": {
+   "account_alias": "exness-demo-2",
+   "auto_renew": false,
+   "capital": "10000",
+   "daily_loss_limit": "600.00",
+   "days": 3650,
+   "instruments": [
+    "CFD:XAU/USD@EXNESS"
+   ],
+   "max_loss_per_trade": "500.00",
+   "max_open_positions": 1,
+   "max_trades_per_day": 5,
+   "mode": "AUTO",
+   "risk_pct": "5",
+   "strategy_key": "gold_trend_buy",
+   "timeframe": "1h",
+   "total_loss_limit": "3000.00"
+  },
+  "10076.32": {
+   "account_alias": "exness-demo-2",
+   "auto_renew": false,
+   "capital": "10076.32",
+   "daily_loss_limit": "604.57",
+   "days": 3650,
+   "instruments": [
+    "CFD:XAU/USD@EXNESS"
+   ],
+   "max_loss_per_trade": "503.81",
+   "max_open_positions": 1,
+   "max_trades_per_day": 5,
+   "mode": "AUTO",
+   "risk_pct": "5",
+   "strategy_key": "gold_trend_buy",
+   "timeframe": "1h",
+   "total_loss_limit": "3022.89"
+  },
+  "999.99": {
+   "account_alias": "exness-demo-2",
+   "auto_renew": false,
+   "capital": "100",
+   "daily_loss_limit": "30",
+   "days": 3650,
+   "instruments": [
+    "CFD:XAU/USD@EXNESS"
+   ],
+   "max_loss_per_trade": "30.00",
+   "max_open_positions": 1,
+   "max_trades_per_day": 5,
+   "mode": "AUTO",
+   "risk_pct": "30",
+   "strategy_key": "gold_trend_buy",
+   "timeframe": "1h",
+   "total_loss_limit": "60"
+  },
+  "hfm-default": {
+   "account_alias": "hfm-demo-2",
+   "auto_renew": false,
+   "capital": "100",
+   "daily_loss_limit": "30",
+   "days": 3650,
+   "instruments": [
+    "CFD:XAU/USD@HFM"
+   ],
+   "max_loss_per_trade": "30.00",
+   "max_open_positions": 1,
+   "max_trades_per_day": 5,
+   "mode": "AUTO",
+   "risk_pct": "30",
+   "strategy_key": "gold_trend_buy",
+   "timeframe": "1h",
+   "total_loss_limit": "60"
+  }
+ }
+}

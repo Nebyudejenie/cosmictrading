@@ -247,7 +247,7 @@ def loss_limit_rows(
         if state.unrealized_pnl is None or state.realized_pnl_today is None
         else -(state.realized_pnl_today + state.unrealized_pnl)
     )
-    start = None if lost is None or state.equity is None else state.equity + lost
+    start = state.day_start_balance  # S151c: the one formula, as R08 and the robots use it
     return [
         {
             "name": "Daily loss",

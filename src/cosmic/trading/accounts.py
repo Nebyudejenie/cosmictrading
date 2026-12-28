@@ -18,6 +18,7 @@ from cosmic.core.money import ZERO
 from cosmic.db.schema_market import venues
 from cosmic.db.schema_trading import accounts
 from cosmic.trading import ledger
+from cosmic.trading.policy import ROBOT_DEMOS
 
 
 @dataclass(frozen=True)
@@ -109,6 +110,8 @@ async def create_paper_account(
     """Create a PAPER account funded with clearly simulated capital (ledger CAPITAL → CASH)."""
     if initial_capital <= ZERO:
         raise ValidationFailedError("initial simulated capital must be positive")
+    if alias in ROBOT_DEMOS:  # S151c (the reviews): kept for Robots C's and D's own demos
+        raise ConflictError("this name is kept for a robot's own demo account")
     venue_id = (
         await conn.execute(select(venues.c.id).where(venues.c.key == venue_key))
     ).scalar_one_or_none()

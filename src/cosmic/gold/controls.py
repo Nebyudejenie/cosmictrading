@@ -60,6 +60,8 @@ WAITING = ("PROPOSED", "APPROVED", "REQUIRES_REAPPROVAL")
 ROBOT_NAMES = {
     mandates.GOLD_TREND_BUY: "Robot A (demo 2)",
     mandates.GOLD_M1: "Robot B (demo)",
+    mandates.GOLD_TREND_C: "Robot C (demo 4)",  # S151c: Robots C and D, Exness only
+    mandates.GOLD_TREND_D: "Robot D (demo 5)",
 }
 
 
@@ -67,6 +69,9 @@ ROBOT_NAMES = {
 EXNESS_NAMES = {
     mandates.GOLD_TREND_BUY: "Robot A (Exness demo 2)",
     mandates.GOLD_M1: "Robot B (Exness demo 1)",
+    # S151c: Robots C and D on their own Exness Pro demos, terminals 4 and 5.
+    mandates.GOLD_TREND_C: "Robot C (Exness demo 4)",
+    mandates.GOLD_TREND_D: "Robot D (Exness demo 5)",
 }
 
 
@@ -575,6 +580,15 @@ def judge(
 
 AGAIN = "it starts again by itself at 00:00 UTC (learning mode on the demo)"
 AGAIN_ROBOT = "it starts again by itself at 00:00 UTC"
+# S151c (the reviews): Robots C's and D's daily stop is a share of their balance at 00:00 UTC
+# (``trend_cd.day_room``, R08), never their mandate's fixed term. ``day_room`` refuses their entries
+# (fail closed: a step built for Robots A and B never opens a C or D trade by that term);
+# ``day_stop`` says nothing for them (it is also read by the morning report and the board, which
+# would otherwise show them stopped every day; their own day is shown by S151e).
+SHARE_DAY = (
+    "WAIT — its daily stop is a share of its balance at 00:00 UTC, judged by its own step "
+    "(trend_cd.day_room), not this one"
+)
 
 
 def day_stop(m: mandates.Mandate, c: Controls, r: Results) -> str | None:
@@ -582,6 +596,8 @@ def day_stop(m: mandates.Mandate, c: Controls, r: Results) -> str | None:
     why this robot opens nothing more today, or None. The daily loss limit, or as many losing
     trades in a row today as the owner's pause allows, stop it until the day (UTC) ends; its
     status stays RUNNING, so with the next day it trades again by itself."""
+    if getattr(m, "strategy_key", None) in mandates.RULE_DAILY_LOSS_PCT:
+        return None  # their own day: ``trend_cd.day_room`` and R08 (S151c)
     again = AGAIN_ROBOT if robots_day(m) else AGAIN
     if r.today <= -m.day_limit:
         return (
@@ -599,6 +615,8 @@ def day_stop(m: mandates.Mandate, c: Controls, r: Results) -> str | None:
 def day_room(m: mandates.Mandate, r: Results, risk: Decimal) -> str | None:
     """Why this entry may not open: a full loss on it would take the robot's day past the
     mandate's daily loss (the owner's 6 USD is a ceiling, never passed by one more trade)."""
+    if getattr(m, "strategy_key", None) in mandates.RULE_DAILY_LOSS_PCT:
+        return SHARE_DAY
     lost = max(-r.today, ZERO)
     if lost + risk > m.day_limit:
         return (

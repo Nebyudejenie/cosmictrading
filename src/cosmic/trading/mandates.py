@@ -91,6 +91,13 @@ AUTO_RULES: dict[str, str] = {
     "turtle_55_20": "Turtle system 2 (55/20 breakout)",
     "ema_200_trend": "Price above its 200-day average",
     "trend_ensemble_6": "Trend ensemble (six trend rules)",
+    # S151c: last, so the first rule (the gold reading) stays the auto-trader pages' default.
+    "gold_trend_c": (
+        "Robot C: gold, Robot A's 4-hour trend and 15-minute trigger, 2 % of its balance a trade"
+    ),
+    "gold_trend_d": (
+        "Robot D: gold, Robot A's 4-hour trend and 15-minute trigger, 10 % of its balance a trade"
+    ),
 }
 # The gold reading (S64, ADR-037 addendum): decided by ``cosmic.gold`` on HFM's own candles, on
 # the HFM demo's gold only; granted from My Gold Auto-Trader, never offered on the older setup
@@ -144,6 +151,50 @@ ROBOT_B_GOLD = {
     "hfm_mt5_demo_2": "CFD:XAU/USD@HFM",
     "exness_mt5_demo_1": "CFD:XAU/USD@EXNESS",
 }
+# Robots C and D (S151c; the owner's request and answers of 2026-12-22, ADR-061): Robot A's rule
+# and signals (its 4-hour trend and 15-minute trigger: the same entries at the same time), each
+# under its own key on its own Exness Pro demo. Their risk a trade is a share of the balance at
+# each trade, never above their cap; their daily stop a share of the balance at 00:00 UTC; their
+# stop for good a drop below their best. Demo only: a grant only on a SANDBOX account on their
+# own terminal's adapter (``_grant``). The database lets gold_trend_d risk up to 10 % (migration
+# 0045) but cannot see the account, so the grant is that lock.
+GOLD_TREND_C = "gold_trend_c"
+GOLD_TREND_D = "gold_trend_d"
+ROBOT_C_ADAPTER = "exness_mt5_demo_4"  # mt5_bridge.ADAPTER_EXNESS_4 (pinned by a test)
+ROBOT_D_ADAPTER = "exness_mt5_demo_5"  # mt5_bridge.ADAPTER_EXNESS_5
+ROBOT_CD_GOLD = "CFD:XAU/USD@EXNESS"
+
+
+@dataclass(frozen=True)
+class ShareRobot:
+    """Robot C's or Robot D's own settings, the owner's (2026-12-22): every other module takes
+    them from here (``gold.trend_cd``, ``gold.controls``), so they are written once."""
+
+    label: str
+    adapter: str
+    terminal: str
+    risk_pct: Decimal  # of its balance at each trade
+    loss_cap: Decimal  # USD a trade at most
+    day_pct: Decimal  # of its balance at 00:00 UTC
+    stop_pct: Decimal  # below its best since START: it stops for good
+
+
+ROBOTS_CD: dict[str, ShareRobot] = {
+    GOLD_TREND_C: ShareRobot(
+        "Robot C", ROBOT_C_ADAPTER, "terminal 4", Decimal(2), Decimal(200), Decimal(6), Decimal(50)
+    ),
+    GOLD_TREND_D: ShareRobot(
+        "Robot D",
+        ROBOT_D_ADAPTER,
+        "terminal 5",
+        Decimal(10),
+        Decimal(1000),
+        Decimal(30),
+        Decimal(80),
+    ),
+}
+# Each demo account of Robots C and D takes no other rule (S151c).
+ROBOT_CD_BY_ADAPTER = {r.adapter: key for key, r in ROBOTS_CD.items()}
 # Which rule runs on which bars. The daily rules (addendum 5, 2026-10-24) are those the research
 # for a $100 gold account favoured; they are forward tests on simulated money, not proven edges
 # (ADR-031 addendum: real money needs a rule that EARNED it).
@@ -210,9 +261,13 @@ CAP_COUNTS_FILLS = frozenset({GOLD_M1})
 #   after 10 losses in a row (the risk policy) stays, the last safety lock.
 # Their sizing, their open trades at most, their stop for good below their best, one direction at
 # a time, the news guard, the broker-held stop and target and every risk check are unchanged.
-ROBOT_RULES = frozenset({GOLD_M1, GOLD_TREND_BUY})
+# S151c: Robots C and D have the same own day, with their daily stop a share of their balance at
+# 00:00 UTC (``RULE_DAILY_LOSS_PCT``, the owner's answer of 2026-12-22), never a fixed amount:
+# they are not in ``RULE_DAILY_LOSS_LIMIT``, and their stored daily term is a record only.
+ROBOT_RULES = frozenset({GOLD_M1, GOLD_TREND_BUY, GOLD_TREND_C, GOLD_TREND_D})
 NO_DAILY_TRADE_CAP = ROBOT_RULES
 RULE_DAILY_LOSS_LIMIT: dict[str, Decimal] = {GOLD_M1: Decimal(30), GOLD_TREND_BUY: Decimal(100)}
+RULE_DAILY_LOSS_PCT: dict[str, Decimal] = {key: r.day_pct for key, r in ROBOTS_CD.items()}
 NO_LOSS_STREAK_STOP = ROBOT_RULES
 MONEY_OPEN_POSITIONS = 2
 # A CFD is held on margin, not paid in full (S60, the owner's choice of 2026-11-04): the
@@ -231,6 +286,7 @@ M1_EXPOSURE = Decimal(50)
 # ceiling as its demo's own margin limit in the risk policy (``gold.hfm_demo.ROBOT_B_LEVERAGE``).
 M1_SHARE_EXPOSURE = Decimal(500)
 SMALLEST_RISK = Decimal("0.01")  # a trade may risk a cent or more (was 1.00 before S60)
+MAX_DAILY_TERM = Decimal(5000)  # a mandate's daily term at most, as granted
 
 
 def exposure(
@@ -241,10 +297,12 @@ def exposure(
     """How many times its money an auto-trader on these markets may hold: CFD_EXPOSURE when
     every one is a CFD, else 1 (fully paid); M1_EXPOSURE for the 1-minute gold rule and Robot A
     on its own demo (demo only: one ounce at 100 USD); M1_SHARE_EXPOSURE for the 1-minute rule
-    above MAX_RISK (S134: Robot B at 10 % of its balance a trade, on its own demo only)."""
+    above MAX_RISK (S134: Robot B at 10 % of its balance a trade, on its own demo only);
+    M1_EXPOSURE for Robots C and D too (S151c, demo only: 500,000 USD of gold on Robot D's
+    10,000, its own ceiling; each of them is held to its own demo's limits in the policy)."""
     if strategy_key == GOLD_M1 and risk_pct is not None and risk_pct > MAX_RISK:
         return M1_SHARE_EXPOSURE
-    if strategy_key in (GOLD_M1, GOLD_TREND_BUY):
+    if strategy_key in (GOLD_M1, GOLD_TREND_BUY) or strategy_key in ROBOTS_CD:
         return M1_EXPOSURE
     return (
         CFD_EXPOSURE
@@ -267,7 +325,7 @@ class MandateTerms(BaseModel):
     max_loss_per_trade: Decimal = Field(gt=0, le=1000)
     max_trades_per_day: int = Field(ge=1, le=20)
     max_open_positions: int = Field(ge=1, le=5)
-    daily_loss_limit: Decimal = Field(gt=0, le=5000)
+    daily_loss_limit: Decimal = Field(gt=0, le=MAX_DAILY_TERM)
     # 90 days at most, except the gold reading on the HFM demo: it runs until the owner stops
     # it (S67, "no unnecessary expiry"), on virtual money only (checked at the grant).
     days: int = Field(ge=1, le=3650)
@@ -295,9 +353,24 @@ class MandateTerms(BaseModel):
         return self.total_loss_limit or self.max_loss_per_trade * TOTAL_STOP_TRADES
 
 
+def _share(money: Decimal, pct: Decimal) -> Decimal:
+    """``pct`` of ``money``, in cents rounded down: never a cent more than the % (S151c)."""
+    return (money * pct / 100).quantize(Decimal("0.01"), ROUND_DOWN)
+
+
+def share_day_term(capital: Decimal, day_pct: Decimal) -> Decimal:
+    """Robot C's or Robot D's stored daily term: its daily % of its START money, at most the
+    term's ceiling (``MAX_DAILY_TERM``). A record of START only: their daily stop is their % of
+    their balance at 00:00 UTC (R08, ``trend_cd.day_room``), never this (S151c)."""
+    return min(_share(capital, day_pct), MAX_DAILY_TERM)
+
+
 def max_risk(strategy_key: str) -> Decimal:
     """The most a trade may risk, in % of the money: 5, or 15 for the daily gold robot (S75), or
-    30 for Robot A on its own HFM demo (S110), or 10 for Robot B on its own demo (S134)."""
+    30 for Robot A on its own HFM demo (S110), or 10 for Robot B on its own demo (S134), or 2 and
+    10 for Robots C and D on theirs (S151c)."""
+    if strategy_key in ROBOTS_CD:
+        return ROBOTS_CD[strategy_key].risk_pct
     return {
         GOLD_DAILY: GOLD_DAILY_MAX_RISK,
         GOLD_TREND_BUY: GOLD_TREND_MAX_RISK,
@@ -413,6 +486,15 @@ class Mandate:
         Robot B 30 USD, the owner's decisions of 2026-12-14), else the term as granted. The
         stored term is kept."""
         return RULE_DAILY_LOSS_LIMIT.get(self.strategy_key, self.daily_loss_limit)
+
+    @property
+    def total_stops(self) -> bool:
+        """Whether its total loss limit stops it for good (``stop_due``, ``entry_refusal``):
+        every rule's, except Robots C's and D's, whose only stop for good is their own 50 % /
+        80 % below their best (``trend_cd.breaker``, R08's drawdown on their demo's own row; the
+        owner's answers of 2026-12-22). Their stored total is a record of START (S151c, the
+        reviews: a START below 5,000 for D would else be ended by it first)."""
+        return self.strategy_key not in ROBOTS_CD
 
     @property
     def own_day(self) -> bool:
@@ -565,11 +647,11 @@ async def grant_approved_in_advance(
     settings: Settings,
     replace: bool = False,
 ) -> uuid.UUID:
-    """A grant the owner approved in advance with their code (S111, ``gold.robot_setup``: Robot A
-    started the moment its own HFM demo is ready), carried out later by the worker: Robot A on
-    an HFM demo only, and only while that owner may still approve trades (as a rehearsal's
+    """A grant the owner approved in advance with their code (S111, ``gold.robot_setup``: a robot
+    started the moment its own demo is ready), carried out later by the worker: a robot's rule
+    only (``ROBOT_RULES``), and only while that owner may still approve trades (as a rehearsal's
     renewal, S49). Every check of a grant runs as for the owner's own."""
-    if terms.strategy_key not in (GOLD_TREND_BUY, GOLD_M1):
+    if terms.strategy_key not in ROBOT_RULES:
         raise ConflictError("only a robot is started from an approval given in advance")
     row = (
         await conn.execute(select(users.c.is_active, users.c.roles).where(users.c.id == owner))
@@ -639,7 +721,36 @@ async def _grant(
         raise ConflictError(f"account {account.alias} is {account.status}")
     if terms.strategy_key not in AUTO_RULES:
         raise ConflictError(f"rule {terms.strategy_key} is not available to the auto-trader")
-    gold = terms.strategy_key in (GOLD_READING, GOLD_DAILY, GOLD_M1, GOLD_TREND_BUY)
+    gold = terms.strategy_key in (GOLD_READING, GOLD_DAILY, GOLD_M1, GOLD_TREND_BUY) or (
+        terms.strategy_key in ROBOTS_CD
+    )
+    owner_of = ROBOT_CD_BY_ADAPTER.get(account.broker_adapter)
+    if owner_of is not None and terms.strategy_key != owner_of:  # S151c: its robot's alone
+        raise ConflictError(
+            f"this demo account is {ROBOTS_CD[owner_of].label}'s own, on "
+            f"{ROBOTS_CD[owner_of].terminal}: it takes no other rule"
+        )
+    cd = ROBOTS_CD.get(terms.strategy_key)
+    if cd is not None and (
+        account.kind != "SANDBOX"
+        or account.broker_adapter != cd.adapter
+        or terms.timeframe != HOURLY
+        or terms.mode != "AUTO"
+        or set(terms.instruments) != {ROBOT_CD_GOLD}
+        or terms.capital is None
+        or terms.risk_pct != cd.risk_pct
+        or terms.max_open_positions != 1
+        or terms.max_loss_per_trade != cd.loss_cap
+        or terms.daily_loss_limit != share_day_term(terms.capital, cd.day_pct)
+        or terms.total_loss_limit != terms.capital
+        or terms.days != UNTIL_STOPPED_DAYS
+        or terms.auto_renew
+    ):
+        raise ConflictError(
+            f"{cd.label} trades Exness gold automatically, on its own demo account on "
+            f"{cd.terminal} only, on the terms its START sets ({cd.risk_pct:f} % of its balance "
+            f"a trade, at most {cd.loss_cap:,.2f}, one trade at a time)"
+        )
     if terms.strategy_key == GOLD_TREND_BUY and (
         terms.timeframe != HOURLY
         or terms.mode != "AUTO"
@@ -713,6 +824,15 @@ async def _grant(
         if equity is not None and terms.capital > equity:
             raise ConflictError(
                 f"{account.alias} holds {equity:,.2f}; the money for the auto-trader cannot be more"
+            )
+        if cd is not None and terms.capital != equity:
+            # S151c (the review): its total stop is its money, and its stop for good counts from
+            # its demo's best; with less than the whole balance the total stop would end it
+            # first (5,000 of 10,000: 49 % down), against the owner's "only 50 % / 80 %".
+            raise ConflictError(
+                f"{cd.label} starts with its demo's whole balance ("
+                + ("not known now" if equity is None else f"{equity:,.2f}")
+                + f"), not {terms.capital:,.2f}"
             )
     if existing is not None:
         await end(
@@ -793,6 +913,7 @@ async def _insert(
             **({"renews": str(renews.id)} if renews is not None else {}),
         },
     )
+    cd_words = ROBOTS_CD.get(terms.strategy_key)  # S151c: Robots C's and D's own words
     started = (
         f"Your $100 rehearsal on {fields['account_ref']} renewed itself, as you chose when you "
         f"started it: a new run until {expires:%Y-%m-%d %H:%M} UTC"
@@ -821,7 +942,11 @@ async def _insert(
                     else ". It trades by itself."
                 )
                 + f" Rule {AUTO_RULES[terms.strategy_key]}"
-                + ("" if terms.strategy_key == GOLD_M1 else f" on {TIMEFRAMES[terms.timeframe]}")
+                + (
+                    ""
+                    if terms.strategy_key == GOLD_M1 or terms.strategy_key in ROBOTS_CD
+                    else f" on {TIMEFRAMES[terms.timeframe]}"
+                )
                 + ", "
                 f"{', '.join(friendly(k) for k in terms.instruments)}; at most "
                 f"{terms.max_loss_per_trade:,.2f} loss per trade, "
@@ -830,10 +955,16 @@ async def _insert(
                     if terms.strategy_key in NO_DAILY_TRADE_CAP
                     else f"{terms.max_trades_per_day} trades a day"
                 )
-                + f", {terms.max_open_positions} open positions; no new trades after a "
-                f"{RULE_DAILY_LOSS_LIMIT.get(terms.strategy_key, terms.daily_loss_limit):,.2f} "
-                "loss in a day; it stops for good after losing "
-                f"{terms.total_limit:,.2f} in total."
+                + f", {terms.max_open_positions} open positions; "
+                + (
+                    f"no new trades in a day after losing {cd_words.day_pct:f} % of its balance "
+                    f"at 00:00 UTC; it stops for good {cd_words.stop_pct:f} % below its best."
+                    if cd_words is not None
+                    else "no new trades after a "
+                    f"{RULE_DAILY_LOSS_LIMIT.get(terms.strategy_key, terms.daily_loss_limit):,.2f} "
+                    "loss in a day; it stops for good after losing "
+                    f"{terms.total_limit:,.2f} in total."
+                )
                 + (" It renews itself when it ends." if terms.auto_renew else "")
             ),
         },
@@ -1115,6 +1246,8 @@ async def stop_due(conn: AsyncConnection, now: datetime) -> int:
     another full losing trade, once nothing is open on its account."""
     stopped = 0
     for m in await active_mandates(conn, now):
+        if not m.total_stops:  # S151c: Robots C and D, their own stop for good only
+            continue
         u = await usage(conn, m, now)
         lost = -u.realized_total
         if u.open_positions:
@@ -1217,6 +1350,8 @@ async def tell_size_changes(conn: AsyncConnection, now: datetime) -> int:
     """Tell the owner, once, when an auto-trader moves to half size or back to full."""
     told = 0
     for m in await active_mandates(conn, now):
+        if m.strategy_key in ROBOTS_CD:  # S151c: they never trade at half size
+            continue
         s = await sizing_now(conn, m)
         if s.switched_after is None:
             continue
@@ -1405,10 +1540,13 @@ def entry_refusal(
             f"{u.open_positions} position(s) are open or waiting to fill "
             f"(at most {m.max_open_positions})"
         )
-    if u.realized_today <= -m.day_limit:
+    # S151c: Robots C and D stop for the day at a share of their balance at 00:00 UTC, which
+    # the risk check (R08, their demo's own %) and their own step judge; their stored term is
+    # a record of START, never a fixed third stop below the owner's %.
+    if m.strategy_key not in RULE_DAILY_LOSS_PCT and u.realized_today <= -m.day_limit:
         return f"today's loss ({u.realized_today:.2f}) reached the {m.day_limit:.2f} limit"
     worst = -u.realized_total + swap_kept + (u.open_positions + 1) * m.max_loss_per_trade
-    if worst > m.total_limit:
+    if m.total_stops and worst > m.total_limit:
         return (
             "a full loss on this trade and on the open ones"
             + (f", with the overnight swap they could pay ({swap_kept:,.2f})," if swap_kept else "")
