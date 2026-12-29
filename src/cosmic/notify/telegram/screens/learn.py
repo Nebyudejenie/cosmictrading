@@ -4,6 +4,9 @@ database, no AI, and an answer is told and forgotten, never stored."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 from cosmic.notify.telegram import glossary, lessons
 from cosmic.notify.telegram.robots import short
 from cosmic.notify.telegram.screens.common import OWNER_ZONE, Ask, Button, Screen, Shown
@@ -46,23 +49,11 @@ def _chosen(args: str) -> tuple[int, int] | None:
     return (n, int(answer)) if 1 <= n <= len(lessons.LESSONS) else None
 
 
-async def _lesson(ask: Ask) -> Shown:
-    """Today's lesson; or, when an answer was pressed, that lesson with what the answer is worth
-    (yesterday's message still answers yesterday's lesson)."""
-    pressed = _chosen(ask.args)
-    today = lessons.number_on(ask.now.astimezone(OWNER_ZONE).date())
-    n, answer = pressed if pressed is not None else (today, 0)
+def lesson(n: int, answer: int = 0) -> Shown:
+    """One lesson with its three buttons; with what the answer is worth once one was pressed. The
+    daily message (T8) is the same, so its buttons answer in that message."""
     lesson = lessons.LESSONS[n - 1]
-    lines = [
-        f"🎓 Lesson {n} of {len(lessons.LESSONS)} · {lesson.topic}: {lesson.title}",
-        lesson.text,
-        "",
-        f"Example (100 USD account): {lesson.example}",
-        "",
-        f"Question: {lesson.question}",
-        *(f"{i}) {a.text}" for i, a in enumerate(lesson.answers, start=1)),
-        "",
-    ]
+    lines = [lessons.told(n), ""]
     if answer == 0:
         lines.append("Press 1, 2 or 3.")
     else:
@@ -73,6 +64,33 @@ async def _lesson(ask: Ask) -> Shown:
             lines.append(f"The right answer is {at}: {lesson.answers[at - 1].says}")
     choices = [(f"· {i} ·" if i == answer else str(i), f"m:lesson:{n}:{i}") for i in (1, 2, 3)]
     return Shown("\n".join(lines), [choices])
+
+
+def _stored(payload: Mapping[str, Any]) -> int | None:
+    """The lesson a daily message is about, when there is such a lesson."""
+    n = payload.get("lesson")
+    return n if isinstance(n, int) and 1 <= n <= len(lessons.LESSONS) else None
+
+
+def daily(payload: Mapping[str, Any]) -> str:
+    """The daily message's words; its stored text when its lesson is not in the list any more."""
+    n = _stored(payload)
+    return str(payload.get("text") or "") if n is None else lesson(n).text
+
+
+def buttons_of(payload: Mapping[str, Any]) -> list[list[Button]]:
+    """Its three answers: a press shows what that answer is worth, in the same message."""
+    n = _stored(payload)
+    return [] if n is None else lesson(n).buttons
+
+
+async def _lesson(ask: Ask) -> Shown:
+    """Today's lesson; or, when an answer was pressed, that lesson (yesterday's message still
+    answers yesterday's lesson)."""
+    pressed = _chosen(ask.args)
+    if pressed is not None:
+        return lesson(*pressed)
+    return lesson(lessons.number_on(ask.now.astimezone(OWNER_ZONE).date()))
 
 
 LESSON = Screen(

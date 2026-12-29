@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import desc, func, or_, select, text
+from sqlalchemy import and_, desc, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.core.config import Settings
@@ -21,6 +21,7 @@ from cosmic.db.schema_gold import gold_hfm_decisions
 from cosmic.db.schema_trading import accounts, bridge_fast, bridge_state
 from cosmic.gold import controls, hfm_demo, loss_lock, robot_setup, sim
 from cosmic.market.jobs import LANE_SILENT, LANE_VERSION
+from cosmic.notify.categories import MUTED, QUIET
 from cosmic.ops import long_run, offsite, watchdog
 from cosmic.ops.backups import parse_stem
 from cosmic.trading.accounts import get_account
@@ -138,15 +139,25 @@ async def _processes(conn: AsyncConnection, now: datetime) -> list[Part]:
         ~notifications.c.payload.has_key("part"),
         notifications.c.payload["part"].as_integer() == 1,
     )
+    by_choice = False  # T8: the owner switched it off in Telegram, or it came in quiet hours
     if in_use:
-        report = await conn.scalar(
-            select(func.max(notifications.c.sent_at)).where(
-                notifications.c.kind == "daily_report",
-                notifications.c.channel == "TELEGRAM",
-                notifications.c.status == "SENT",
-                robots,
+        n = notifications.c
+        at = func.coalesce(n.sent_at, n.tried_at)
+        chosen = and_(n.status == "SKIPPED", n.last_error.in_((MUTED, QUIET)))
+        last = (
+            await conn.execute(
+                select(at, n.status)
+                .where(
+                    n.kind == "daily_report",
+                    n.channel == "TELEGRAM",
+                    or_(n.status == "SENT", chosen),
+                    robots,
+                )
+                .order_by(desc(at))
+                .limit(1)
             )
-        )
+        ).first()
+        report, by_choice = (last[0], last[1] == "SKIPPED") if last is not None else (None, False)
     else:
         report = await conn.scalar(
             select(func.max(notifications.c.created_at)).where(
@@ -160,7 +171,8 @@ async def _processes(conn: AsyncConnection, now: datetime) -> list[Part]:
             "Morning report",
             report is not None and now - report <= MORNING,
             report,
-            f"last one {'sent' if in_use else 'written'} {_ago(now, report)}"
+            f"last one {'sent' if in_use and not by_choice else 'written'} {_ago(now, report)}"
+            + (", on the portal only: your choice in /alerts" if by_choice else "")
             if report is not None
             else f"none {'sent' if in_use else 'written'} yet",
         )

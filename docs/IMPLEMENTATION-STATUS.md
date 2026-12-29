@@ -4442,3 +4442,14 @@ Control, as the owner answered the plan on 2026-12-25: `/pause` and `/stop` by o
 - **The user guide** still told of Robot B's 5 trades a day and a stop after three losses in a row, both gone since S141b (2026-12-15): corrected.
 - **Tests:** `tests/trading/test_telegram_control.py` (robots on emulated terminals: one paused while the others trade; every refusal; a wrong, used, late and eleventh code; a busy robot; no limit lifted), `tests/unit/test_telegram_control.py` (what is deleted and when; which functions that write the bot calls, read from the code).
 - **Not seen yet:** the buttons and a deleted message on the owner's own Telegram.
+
+## T8 — The Telegram bot, step 5: choose your messages, and the daily lesson (2026-12-29)
+
+The last step of the owner's bot plan (approved 2026-12-25). Built in waiting time. ADR-062, addendum T8; `docs/11` §3.5.
+
+- **`/alerts`** (`screens/alerts`, `notify/telegram/choices`): trades, reports, the race and the lessons on or off, and quiet hours (22 to 07, 23 to 07, 00 to 08, the owner's time), all by buttons; each change audited. Migration 0046, `telegram_alert_prefs`.
+- **What may be held back** (`notify/categories`): those four kinds only. Alarms, a robot's state, refusals, unconfirmed orders and stops, the owner's own closes, permissions and approvals are always sent, and so is a kind nobody sorted.
+- **Held back** is recorded `SKIPPED` with its reason; the portal keeps the message; one line counts what quiet hours held back when they are over. The health page's morning report stays green when the owner switched it off, and says so.
+- **The lesson of the day** (`notify.daily_lesson`): at 18:00 the owner's time, once, with its three answers as buttons.
+- **Tests:** `tests/unit/test_alert_categories.py` (every kind of message in the code is sorted; which of the robots' messages are marked), `tests/unit/test_telegram_alerts.py` (quiet hours in the owner's time, the screen's buttons, the lesson), `tests/integration/test_telegram_alerts.py` (held back, counted once, across restarts; every safety kind sent in quiet hours; unreadable choices; the audit log; the owner only; no light red), `tests/integration/test_migrations.py` (0046 up and down).
+- **Not seen yet:** the screen and a quiet night on the owner's own Telegram.

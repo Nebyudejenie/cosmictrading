@@ -13,6 +13,7 @@ handlers or runner.
 from __future__ import annotations
 
 import time
+import uuid
 from dataclasses import replace
 
 from sqlalchemy import text
@@ -22,6 +23,7 @@ from cosmic.core.config import Settings
 from cosmic.core.logs import get_logger
 from cosmic.db.engine import Database
 from cosmic.notify.telegram.screens import (
+    alerts,
     control,
     facts,
     gold,
@@ -69,6 +71,7 @@ SCREENS: dict[str, Screen] = {
         learn.EXPLAIN,
         control.PAUSE,
         control.RESUME,
+        alerts.ALERTS,
     )
 }
 assert all(s.group in GROUPS for s in SCREENS.values())
@@ -98,6 +101,7 @@ async def show(
     settings: Settings,
     args: str = "",
     cache: Cache | None = None,
+    user_id: uuid.UUID | None = None,
 ) -> Shown:
     """The screen now, read-only and within Telegram's limits; never raises."""
     if screen.by_robot:  # "a", "A" and "robot a" are one reading; anything else is no robot
@@ -112,10 +116,10 @@ async def show(
             with db.read_only():
                 async with db.connect() as conn:
                     await conn.execute(text(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'"))
-                    shown = await screen.build(Ask(conn, clock.now(), settings, args))
+                    shown = await screen.build(Ask(conn, clock.now(), settings, args, user_id))
                     await conn.rollback()
         else:
-            shown = await screen.build(Ask(None, clock.now(), settings, args))
+            shown = await screen.build(Ask(None, clock.now(), settings, args, user_id))
     except Exception as exc:  # a screen's trouble is told in fixed words, never as its error
         log.warning("telegram_screen_failed", screen=screen.key, error=type(exc).__name__)
         return Shown(NOT_DONE)

@@ -250,6 +250,7 @@ class _Code:
 # Every function outside the bot that changes something and that the bot calls, and where. The
 # screens call none (and PostgreSQL refuses a write in their READ ONLY transactions anyway).
 WRITERS = {
+    "choices": {"cosmic.audit.service.record"},  # T8: which messages come, and quiet hours
     "codes": {"cosmic.audit.service.record", "cosmic.identity.service.verify_totp_for_user"},
     "control": {"cosmic.gold.owner_controls.pause", "cosmic.gold.owner_controls.resume"},
     "handlers": {

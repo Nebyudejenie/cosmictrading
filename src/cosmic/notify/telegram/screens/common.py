@@ -8,6 +8,7 @@ that fails says so in fixed words, never with its error's text."""
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -32,12 +33,13 @@ GROUPS = ("See", "Understand", "Learn", "Control", "Alerts")
 @dataclass(frozen=True)
 class Ask:
     """What a screen is given: a read-only connection (None for a screen that reads none), the
-    time now, the settings, and what followed the command ("/robot a" gives "a")."""
+    time now, the settings, what followed the command ("/robot a" gives "a"), and who asks."""
 
     conn: AsyncConnection | None
     now: datetime
     settings: Settings
     args: str = ""
+    user_id: uuid.UUID | None = None  # T8: for what is this user's own (their choices)
 
 
 @dataclass(frozen=True)

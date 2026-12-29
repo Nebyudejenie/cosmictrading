@@ -541,7 +541,9 @@ async def _decide_one(
     reasons.append(summary + by_itself)
     await record()
     await sim._open(conn, account_id, decision_id, opened, plan, sz, price, now)
-    await sim._tell(conn, f"gold-sim:{opened}:opened", f"OPENED — {summary}{by_itself}.", now)
+    await sim._tell(
+        conn, f"gold-sim:{opened}:opened", f"OPENED — {summary}{by_itself}.", now, trade=True
+    )
     return f"{account_id}:{side}"
 
 

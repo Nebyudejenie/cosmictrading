@@ -26,7 +26,7 @@ Implementation: server-rendered HTML (Jinja2), one CSS file, no JavaScript frame
 
 - Private chats only; group/channel updates are ignored. The sender's immutable `from.id` must equal a linked user's `telegram_user_id`; otherwise the bot replies with nothing actionable. Since T1 that user must also be the owner (§3.2).
 - Linking: portal generates a one-time code (10 min) → `/link <code>` in a private chat. Since T1 only for the owner.
-- Commands: `/start` (the button menu), the screens of §3.3 (`/status`, `/robots`, `/robot A`, `/trades`, `/today`, `/week`, `/health`, `/why A`, `/lasttrade A`, `/news`), `/pause A` and `/resume A` (§3.4), `/approvals`, `/stop <reason>` (kill switch, with a confirm button), `/help`; `/gold` still answers.
+- Commands: `/start` (the button menu), the screens of §3.3 (`/status`, `/robots`, `/robot A`, `/trades`, `/today`, `/week`, `/health`, `/why A`, `/lasttrade A`, `/news`), `/pause A` and `/resume A` (§3.4), `/alerts` (§3.5), `/approvals`, `/stop <reason>` (kill switch, with a confirm button), `/help`; `/gold` still answers.
 - Proposal message: plain summary — action, instrument, quantity, limit, account alias, key risk, expiry, status `PROPOSED` — with buttons `REVIEW DETAILS`, `EVIDENCE`, `COUNTERARGUMENTS`, `RISK`, `PORTFOLIO IMPACT`, `APPROVE EXACT TRADE`, `REJECT`, `REQUEST CHANGES`.
 - `APPROVE EXACT TRADE` → confirmation message restating exact quantity, instrument, side, account alias, order type, price constraint and permitted exits, plus `CONFIRM APPROVAL` (callback carries an opaque challenge reference) → if TOTP-in-chat is enabled (default), the bot asks for the 6-digit code → server-side approval. Any free text such as "ok" is ignored for approval purposes.
 - Status messages use explicit labels: `PROPOSED`, `APPROVED`, `SUBMITTED`, `ACKNOWLEDGED`, `PARTIALLY FILLED`, `FILLED`, `REJECTED`, `CANCELLED`, `UNKNOWN`, plus `SIMULATED` in paper mode.
@@ -104,5 +104,21 @@ Implementation: server-rendered HTML (Jinja2), one CSS file, no JavaScript frame
 - **After a resume** the answer says what still holds the robot: its daily limit, its account's lock, a news window or the emergency stop. None of them is lifted here.
 - **A wrong code** changes nothing and the question stands; ten within five minutes close the step for five minutes.
 - **A press that fails says so:** "nothing is confirmed", and where to look.
+
+### 3.5 Which messages come (T8; ADR-062, addendum)
+
+`/alerts`, or the menu's 🔔 **Choose your messages**: a button for each switch and for the quiet hours. A press shows the new state in the same message.
+
+| Switch | What it holds back |
+|---|---|
+| Trades | a trade sent, filled, not filled or closed; a setup the robot's own rule left; the setups for the owner's own trading |
+| Reports | the daily, weekly and monthly reports |
+| Robot race | the daily table and Monday's picture |
+| Lessons | the lesson of the day |
+
+- **Quiet hours:** never, 22:00 to 07:00, 23:00 to 07:00 or 00:00 to 08:00, the owner's time. These four kinds are not sent then. When they are over, one line counts them: "While quiet: 5 messages (3 about trades, 1 report, 1 lesson)".
+- **Always sent, whatever is chosen:** every alarm and incident; the emergency stop; a robot that paused, stopped, stopped for good or was locked, and its own setup; a trade that was refused; an order or a stop that is not confirmed; a trade the owner closed by hand; permissions; approvals waiting. So is every kind of message that `notify/categories` does not know.
+- **Nothing is lost:** the portal's Alerts page keeps every message.
+- **The lesson of the day** comes at 18:00 the owner's time with its three answers as buttons; the answer appears in the same message.
 
 The Telegram Mini App is deferred (ADR-021): the portal covers the same functions with less attack surface while the first release is built.

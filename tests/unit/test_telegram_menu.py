@@ -24,7 +24,7 @@ from cosmic.notify.telegram.screens.common import (
 from cosmic.trading import news as calendar
 
 # The prefixes of the bot's other buttons (S136 and before): a menu button never takes one.
-OTHER_PREFIXES = ("rb", "v", "a", "p", "r", "rc", "c", "k", "ct")
+OTHER_PREFIXES = ("rb", "v", "a", "p", "r", "rc", "c", "k", "ct", "al")
 
 
 def test_the_menu_s_buttons_are_telegram_s_size_and_each_opens_something() -> None:
@@ -47,11 +47,11 @@ def test_the_menu_shows_only_what_is_live_and_its_groups_in_order() -> None:
     assert all(s.group in GROUPS for s in screens.SCREENS.values())
     assert list(screens.SCREENS) == [
         *("status", "robots", "robot", "trades", "today", "week", "race", "health"),
-        *("why", "lasttrade", "gold", "news", "lesson", "explain", "pause", "resume"),
+        *("why", "lasttrade", "gold", "news", "lesson", "explain", "pause", "resume", "alerts"),
     ]
     text = menu.menu_text()
     assert text.startswith("Your robots and your money.") and "your time (UTC+3)" in text
-    assert text.endswith("See · Understand · Learn · Control")  # Alerts come with their step
+    assert text.endswith("See · Understand · Learn · Control · Alerts")
     labels = [label for row in menu.menu_buttons() for label, _ in row]
     assert labels == [
         "📋 Status",
@@ -72,6 +72,7 @@ def test_the_menu_shows_only_what_is_live_and_its_groups_in_order() -> None:
         "⏸ Pause a robot",
         "▶ Resume a robot",
         "🛑 Emergency stop",
+        "🔔 Choose your messages",
     ]
 
 

@@ -27,6 +27,8 @@ structlog JSON to stdout: `ts` (UTC), `level`, `event`, `logger`, `process`, `co
 - the outside watchdog unreachable for 10 minutes;
 - the off-site copy (S141e2): two failed tries in a row, a read-back that fails or differs, no set of the last 48 h in B2 (CRITICAL), the bucket at 8 GB.
 
+**What the owner may switch off in Telegram** (T8, `/alerts`): news of trades, reports, the race and the lessons, for good or in quiet hours. An alarm never: `notify/categories` names the few kinds that can be held back, and every other one is sent, also one it does not know. A message held back is recorded `SKIPPED` ("switched off by the owner", "quiet hours") at once, so it never waits and never counts as a failure; the portal keeps it. The health page's morning report is then green once it was written to the portal, and says so.
+
 Telegram's own sending counts as stopped (S141e2) only when two messages failed after all their tries (six over about 12 minutes) with none sent since, a message waited 15 minutes, or the bot is silent; one message sent ends it.
 
 ## 4. Backups (implemented in S9; `deploy/backup/`)

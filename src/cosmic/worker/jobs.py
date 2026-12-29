@@ -9,6 +9,7 @@ from cosmic.audit.service import verify_chain
 from cosmic.core.logs import get_logger
 from cosmic.notify.alerts import Alert, Severity
 from cosmic.notify.outbox import notify_owners
+from cosmic.notify.telegram import lessons
 from cosmic.ops import long_run, offsite, watchdog
 from cosmic.ops.backup_check import KEYS as BACKUP_KEYS
 from cosmic.ops.backup_check import backup_alerts
@@ -19,6 +20,7 @@ from cosmic.ops.job_health import JobBook
 from cosmic.ops.resources import Pressure, disk_status, memory_status
 from cosmic.reporting import daily as report
 from cosmic.reporting import periodic, race, replay_watch, rule_watch
+from cosmic.reporting.hfm_home import ADDIS
 from cosmic.worker.context import WorkerContext
 from cosmic.worker.queue import (
     PRIORITY_BACKGROUND,
@@ -107,6 +109,24 @@ def _register_reports(registry: Registry) -> None:
                     dedup_key=race.dedup_key(kind, now),
                 )
 
+    @registry.handler("notify.daily_lesson")
+    async def daily_lesson(ctx: WorkerContext, _payload: dict[str, Any]) -> None:
+        """T8: the lesson of the day, once, at 18:00 the owner's time. A fixed text, no AI."""
+        now = ctx.clock.now()
+        if not lessons.AT <= now.hour < lessons.AT + lessons.LATE:
+            return
+        async with ctx.db.connect() as conn:
+            if await race.sent_since(conn, lessons.KIND, race.today(now)):
+                return
+        async with ctx.db.transaction() as conn:
+            await notify_owners(
+                conn,
+                kind=lessons.KIND,
+                payload=lessons.message(lessons.number_on(now.astimezone(ADDIS).date())),
+                now=now,
+                dedup_key=race.dedup_key(lessons.KIND, now),
+            )
+
     @registry.handler("notify.period_reports")
     async def period_reports(ctx: WorkerContext, _payload: dict[str, Any]) -> None:
         now = ctx.clock.now()
@@ -134,6 +154,7 @@ def _register_reports(registry: Registry) -> None:
 
     registry.every(Periodic("notify.daily_report", 900, PRIORITY_DEFAULT))
     registry.every(Periodic("notify.robot_race", 300, PRIORITY_DEFAULT))
+    registry.every(Periodic("notify.daily_lesson", 300, PRIORITY_BACKGROUND))
     registry.every(Periodic("notify.period_reports", 900, PRIORITY_DEFAULT))
     # Daily bars change once a day; every six hours tells a parting within the owner's day.
     registry.every(Periodic("rehearsal.replay_watch", 6 * 3600, PRIORITY_BACKGROUND))

@@ -86,3 +86,17 @@
   9. **Nothing else in the bot can change anything:** a test reads the code and lists every function the bot calls that writes, and fails on one more.
 - **What this replaces:** the owner's rule of 2026-11-04 (never an authenticator code in Telegram), for `/resume` only. A trade is still approved in the portal only.
 - **Consequences:** no migration; no limit, check, mode or order route changes. The owner can stop a robot from a phone in two presses. Whoever holds the owner's unlocked phone could pause a robot or press the emergency stop, which only take risk away; to resume one they would need the authenticator app too.
+
+## Addendum T8 (2026-12-29): which messages come: /alerts and the daily lesson (step 5 of the owner's plan)
+
+- **Context:** the owner's request of 2026-12-25: "choose which messages I get (trades, daily report, race, lessons) and quiet hours; safety alarms always on", and one lesson a day with an answer to press. Their answer to the plan: what is held back stays on the portal, with one line when quiet hours end; the lesson comes at 18:00 their time.
+- **Decision:**
+  1. **Only what is named can be held back** (`notify/categories`): four switches, and the kinds of message each covers. Every other message is always sent, and so is a kind the file does not know. A test reads the code for every kind that is sent and fails on one that nobody sorted.
+  2. **An alarm is an alarm whatever its kind:** a message with the six answers of an alert is always sent. So is a trade the owner closed by hand.
+  3. **A robot's own messages** share one kind. Its sender marks the few that only tell of a trade; a pause, a lock, a refusal, a question or its setup is never marked, and a test lists the marked ones.
+  4. **Held back means `SKIPPED` at once,** with the reason, never waiting: neither the watchdog nor the health page can take the owner's choice for a stopped Telegram. The portal's copy is untouched.
+  5. **Quiet hours are four fixed choices** in the owner's time; nothing is typed. When they are over (or the owner ends them), one message counts what they held back; a restart of the bot neither loses nor repeats it.
+  6. **When the choices cannot be read, everything is sent.**
+  7. **A button names the state it sets,** never "the other one", so an old message or a double press does what it says. Each change is audited (`telegram.alerts_changed`). No code: it can hold back news only.
+  8. **The daily lesson** is `/lesson`'s own, a fixed text, sent by the worker between 15:00 and 18:00 UTC, once; after a longer stop of the worker the next one is tomorrow's. An answer is told and never stored.
+- **Consequences:** migration 0046 adds one small table (`telegram_alert_prefs`); its downgrade drops it, and every message is sent again. Nothing trades differently.

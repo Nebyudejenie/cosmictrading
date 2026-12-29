@@ -13,6 +13,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from typing import Any
+
+KIND = "lesson"  # T8: the daily message
+AT = 15  # 15:00 UTC, 18:00 the owner's time
+LATE = 3  # hours: after a longer stop of the worker, the next one is tomorrow's
 
 RISK, DISCIPLINE, TESTING = "Risk", "Discipline", "Testing"
 
@@ -493,6 +498,27 @@ LESSONS: tuple[Lesson, ...] = (
         ("4 / 2 = 2", "50 / 100 = 0.5"),
     ),
 )
+
+
+def told(n: int) -> str:
+    """A lesson in words, with its question and the three answers to choose from."""
+    lesson = LESSONS[n - 1]
+    return "\n".join(
+        [
+            f"🎓 Lesson {n} of {len(LESSONS)} · {lesson.topic}: {lesson.title}",
+            lesson.text,
+            "",
+            f"Example (100 USD account): {lesson.example}",
+            "",
+            f"Question: {lesson.question}",
+            *(f"{i}) {a.text}" for i, a in enumerate(lesson.answers, start=1)),
+        ]
+    )
+
+
+def message(n: int) -> dict[str, Any]:
+    """The daily message as it is stored: the portal shows its text; the bot adds the buttons."""
+    return {"text": f"{told(n)}\n\nAnswer it in Telegram: /lesson.", "lesson": n}
 
 
 def number_on(day: date) -> int:

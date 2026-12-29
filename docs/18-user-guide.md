@@ -46,6 +46,8 @@ The rest is under **More**; the Binance pages are marked paused.
    - **Pause a robot:** its letter, then CONFIRM. No code, so it is fast. (Or type `/pause A`.)
    - **Resume a robot:** its letter, then your 6-digit code as a message of its own; the bot deletes that message at once. It ends only a pause you made, and only while Exness holds every open trade's stop and the robot's terminal reports its own demo. Anything else (a robot that stopped or paused itself) you decide in the portal. (Or type `/resume A`.)
    - **Emergency stop:** one CONFIRM button.
+   - **Choose your messages:** switch trades, reports, the race and the lessons on or off, and choose quiet hours. Alarms and everything about safety always come. What you do not get in Telegram is on the portal, under Alerts. (Or type `/alerts`.)
+6. **A lesson every day at 18:00** your time, with one question: press 1, 2 or 3 and the answer appears.
 
 **Robots C and D (demo only).** They trade Robot A's rule on the same signals, just after Robot A, each on its own Exness demo with virtual money. Only their size and limits differ:
 

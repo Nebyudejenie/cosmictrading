@@ -54,6 +54,7 @@ BUDGET = {
     "explain": 0,
     "pause": 130,
     "resume": 130,
+    "alerts": 3,
 }
 
 

@@ -1830,6 +1830,67 @@ async def test_the_offsite_copy_log_is_append_only_and_the_app_changes_only_what
         await bootstrap.drop_database(settings, name)
 
 
+async def test_the_owner_s_choice_of_messages_is_bounded_and_the_downgrade_drops_it(
+    settings: Settings,
+) -> None:
+    """0046 (T8, ADR-062): only the four kinds of news can be stored as switched off, quiet hours
+    are both ends or neither, within a day; the app changes a row and never deletes one; the
+    downgrade drops the table (every message is sent again), and it comes back empty."""
+    name = f"cosmic_migr_{secrets.token_hex(3)}"
+    app = settings.db_app_user
+    await bootstrap.bootstrap(settings, name)
+    try:
+        await asyncio.to_thread(upgrade, settings, "head", name)
+        conn = await _superuser(settings, name)
+        try:
+            owner = uuid.uuid4()
+            await conn.execute(
+                "INSERT INTO users (id, username, display_name, password_hash, roles, "
+                "password_changed_at, created_at, updated_at) VALUES ($1, 'owner', 'o', 'x', "
+                "ARRAY['OWNER'], now(), now(), now())",
+                owner,
+            )
+            await conn.execute(
+                "INSERT INTO telegram_alert_prefs (user_id, updated_at) VALUES ($1, now())", owner
+            )
+            row = await conn.fetchrow("SELECT * FROM telegram_alert_prefs")
+            assert (row["muted"], row["quiet_from"], row["quiet_to"]) == ([], None, None)
+            put = "UPDATE telegram_alert_prefs SET muted = $1, quiet_from = $2, quiet_to = $3"
+            every = ["trades", "daily_report", "race", "lessons"]
+            for good in ((every, 1320, 420), ([], 0, 480), (["race"], None, None), ([], 0, 1439)):
+                await conn.execute(put, *good)
+            for bad in (
+                (["incident"], None, None),
+                (["trades", "emergency_stop"], None, None),
+                (["trades", None], None, None),
+                (None, None, None),
+                ([], 1320, None),
+                ([], None, 420),
+                ([], 420, 420),
+                ([], -1, 420),
+                ([], 0, 1440),
+            ):
+                with pytest.raises((asyncpg.CheckViolationError, asyncpg.NotNullViolationError)):
+                    await conn.execute(put, *bad)
+            may = "SELECT has_table_privilege($1, 'telegram_alert_prefs', $2)"
+            assert [
+                await conn.fetchval(may, app, x)
+                for x in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE")
+            ] == [True, True, True, False, False]
+        finally:
+            await conn.close()
+        await asyncio.to_thread(downgrade, settings, "0045_robots_c_d", name)
+        assert "telegram_alert_prefs" not in await _tables(settings, name)
+        await asyncio.to_thread(upgrade, settings, "head", name)
+        conn = await _superuser(settings, name)
+        try:
+            assert await conn.fetchval("SELECT count(*) FROM telegram_alert_prefs") == 0
+        finally:
+            await conn.close()
+    finally:
+        await bootstrap.drop_database(settings, name)
+
+
 async def test_a_removed_key_or_watchdog_address_stays_removed(settings: Settings) -> None:
     """0044 (the review of S141e2): the app may mark a key removed, never undo or rewrite it."""
     name = f"cosmic_migr_{secrets.token_hex(3)}"

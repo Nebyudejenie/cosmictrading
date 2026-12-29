@@ -168,6 +168,18 @@ notifications = Table(
     Index("notifications_pending", "created_at", postgresql_where=text("status = 'PENDING'")),
 )
 
+# T8 (migration 0046): which Telegram messages a user switched off, and their quiet hours. No row:
+# every message is sent at once.
+telegram_alert_prefs = Table(
+    "telegram_alert_prefs",
+    metadata,
+    Column("user_id", Uuid, ForeignKey("users.id"), primary_key=True),
+    Column("muted", ARRAY(Text), nullable=False, server_default=text("'{}'")),
+    Column("quiet_from", SmallInteger),  # minutes of the owner's day; both or neither
+    Column("quiet_to", SmallInteger),
+    Column("updated_at", TS, nullable=False),
+)
+
 # S141e (migration 0043): the outside watchdog's address, sealed, and the long-run samples.
 ops_watchdog = Table(
     "ops_watchdog",

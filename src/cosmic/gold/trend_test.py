@@ -70,6 +70,7 @@ from cosmic.gold.home import of as of_account
 from cosmic.identity.service import Principal
 from cosmic.market import data as md
 from cosmic.market import hfm_candles
+from cosmic.notify.categories import about_a_trade
 from cosmic.notify.outbox import notify_owners
 from cosmic.trading import adaptive_risk, context_builder, flags, mandates, news
 from cosmic.trading.accounts import Account, get_account
@@ -526,8 +527,13 @@ async def _opened_at(conn: AsyncConnection, intent_id: Any) -> datetime | None:
     )
 
 
-async def _tell(conn: AsyncConnection, key: str, message: str, now: datetime) -> None:
-    await notify_owners(conn, kind="gold_sim", payload={"text": message}, now=now, dedup_key=key)
+async def _tell(
+    conn: AsyncConnection, key: str, message: str, now: datetime, *, setup: bool = False
+) -> None:
+    """``setup``: it only tells of a setup the robot's own rule did not take (T8,
+    ``categories``): never a refusal."""
+    payload = about_a_trade(message) if setup else {"text": message}
+    await notify_owners(conn, kind="gold_sim", payload=payload, now=now, dedup_key=key)
 
 
 async def latch(conn: AsyncConnection, m: mandates.Mandate, breach: str, now: datetime) -> None:
@@ -791,6 +797,7 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
             f"gold-test:{m.id}:rejected:{stamp}",
             f"{home.word.upper()} ({LABEL}): a {side} signal REJECTED, below your 30 %: {weighed}.",
             now,
+            setup=True,
         )
         return await record()
     if now_r.expected_r <= 0 and not learn:
@@ -806,6 +813,7 @@ async def _decide_one(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
             "record made no money, and your rule opens a trade by itself only with a positive "
             "expected value.",
             now,
+            setup=True,
         )
         return await record()
     if res is not None:

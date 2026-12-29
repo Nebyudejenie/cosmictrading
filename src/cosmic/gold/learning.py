@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.core.money import ZERO
 from cosmic.db.schema_execution import orders, post_trade_reviews, trade_intents
+from cosmic.notify.categories import about_a_trade
 from cosmic.notify.outbox import notify_owners
 from cosmic.trading import mandates
 from cosmic.trading.accounts import Account
@@ -334,7 +335,7 @@ async def tell_closed(conn: AsyncConnection, m: mandates.Mandate, now: datetime)
         told += await notify_owners(
             conn,
             kind="gold_sim",
-            payload={"text": closed_message(after, code, net, r)},
+            payload=about_a_trade(closed_message(after, code, net, r)),
             now=now,
             dedup_key=f"learning:{review}",
         )

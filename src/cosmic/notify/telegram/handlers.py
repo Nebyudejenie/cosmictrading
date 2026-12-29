@@ -33,9 +33,10 @@ from cosmic.db.schema_execution import approval_challenges, trade_intents
 from cosmic.identity.capabilities import Capability, Role
 from cosmic.identity.ratelimit import RateLimiter
 from cosmic.identity.service import Principal
-from cosmic.notify.telegram import codes, control, menu, screens
+from cosmic.notify.telegram import choices, codes, control, menu, screens
 from cosmic.notify.telegram import format as fmt
 from cosmic.notify.telegram.linking import link, principal_for_telegram
+from cosmic.notify.telegram.screens import alerts
 from cosmic.notify.telegram.screens import control as questions
 from cosmic.notify.telegram.screens.common import Shown
 from cosmic.notify.telegram.screens.facts import letter_of
@@ -71,6 +72,7 @@ HELP = (
     "/lesson — the lesson of the day, with a question\n"
     "/pause A (or B, C, D) — that robot opens no new trade; one button, no code\n"
     "/resume A — end a pause you made; with your 6-digit code, deleted at once\n"
+    "/alerts — which messages you get, and your quiet hours; safety alarms always come\n"
     "/approvals — trades waiting for your decision\n"
     "/stop <reason> — emergency stop: no new trades (open trades keep their stops)\n"
     "/start — the button menu, so you need not type.\n"
@@ -81,6 +83,7 @@ FAILED = (
     "Something went wrong here, so nothing is confirmed. Look at the portal: it shows what is true "
     "now. If this was the emergency stop, press it there."
 )
+TOO_MANY = "Too many presses; wait a minute and press again."
 NO_CODE_ASKED = "No code was asked for, so yours was not used. To end a pause: /resume."
 # T1 (the owner's choice of 2026-12-25): the old boards left Telegram; the portal keeps them.
 MOVED = {
@@ -246,7 +249,12 @@ class TelegramHandlers:
     ) -> Reply:
         """A registered screen, in place of the pressed message (``edit``) or as a new one."""
         if not self._presses.allow(f"screen:{p.user_id}"):
-            return Reply(u.chat_id, "Too many presses; wait a minute and press again.")
+            return Reply(u.chat_id, TOO_MANY)
+        return await self._show(u, p, screen, args, edit=edit)
+
+    async def _show(
+        self, u: Update, p: Principal, screen: screens.Screen, args: str, *, edit: bool
+    ) -> Reply:
         shown = await screens.show(
             screen,
             db=self.db,
@@ -254,6 +262,7 @@ class TelegramHandlers:
             settings=self.settings,
             args=args,
             cache=self._cache,
+            user_id=p.user_id,
         )
         letter = letter_of(args) if screen.by_robot else ""
         if screen.group == "Control":  # the newest question is what a code is for, or none is
@@ -316,6 +325,8 @@ class TelegramHandlers:
             return [await self._screen(u, p, screens.SCREENS[old], "", edit=True)]
         if kind == questions.PREFIX:  # T6: a pause confirmed, a resume called off
             return [await self._control_press(u, p, ref)]
+        if kind == alerts.PREFIX:  # T8: a message switched on or off, or the quiet hours
+            return [await self._alerts_press(u, p, ref)]
         if kind == "v":  # view section: v:<intent>:<section>
             intent_ref, _, name = ref.partition(":")
             intent_id = _uuid_or_none(intent_ref)
@@ -414,6 +425,18 @@ class TelegramHandlers:
                 f"Not resumed: {exc.message}. Your code is used up: ask again with {again}.",
             )
         return Reply(u.chat_id, shown.text, shown.buttons)
+
+    async def _alerts_press(self, u: Update, p: Principal, ref: str) -> Reply:
+        """The owner's choice stored, and the screen shown again as it is now. No code: what it can
+        hold back is news, never an alarm (``categories``)."""
+        to = choices.asked(ref)
+        if to is None:
+            return Reply(u.chat_id, "Unknown action.")
+        if not self._presses.allow(f"screen:{p.user_id}"):  # before the change: all or nothing
+            return Reply(u.chat_id, TOO_MANY)
+        async with self.db.transaction() as conn:
+            await choices.change(conn, p, to, self.clock.now())
+        return await self._show(u, p, screens.SCREENS["alerts"], "", edit=True)
 
     async def _in_the_portal(self, u: Update, intent_id: uuid.UUID) -> Reply:
         async with self.db.connect() as conn:

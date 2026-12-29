@@ -6,7 +6,7 @@ with nothing live yet is not shown), plus what is not a screen: the trades waiti
 and the emergency stop. A press opens its screen in the same message (the runner edits it), with
 Refresh and Menu under it, so the chat is not flooded; under a screen of one robot (T2) stand the
 four robots' letters, ``m:why:A``. Every button's data starts with ``m:``, which no other button of
-the bot uses (rb, v, a, p, r, rc, c, k, ct), and fits Telegram's 64 bytes."""
+the bot uses (rb, v, a, p, r, rc, c, k, ct, al), and fits Telegram's 64 bytes."""
 
 from __future__ import annotations
 

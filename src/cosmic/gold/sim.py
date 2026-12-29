@@ -50,6 +50,7 @@ from cosmic.db.schema_gold import (
 from cosmic.db.schema_trading import bridge_fast, bridge_state
 from cosmic.gold import analysis, second_opinion
 from cosmic.market import hfm_candles
+from cosmic.notify.categories import about_a_trade
 from cosmic.notify.outbox import notify_owners
 from cosmic.trading import venue_terms
 from cosmic.trading.authority import get_state
@@ -687,6 +688,7 @@ async def close(
         f"{words.get(reason, reason)} at {exit_price}: {'+' if result >= 0 else ''}"
         f"{result.quantize(CENT)} USD.",
         now,
+        trade=True,
     )
     account_id = await conn.scalar(
         select(gold_sim_positions.c.account_id).where(gold_sim_positions.c.id == p.id)
@@ -1033,6 +1035,7 @@ async def _decide_one(
         f"gold-sim:{opened}:opened",
         f"SIMULATION (not sent to the broker): {plan.text}. Why: {'; '.join(reading.reasons)}.",
         now,
+        trade=True,
     )
     return f"{account_id}:{side}"
 
@@ -1142,14 +1145,20 @@ async def _open(
 
 
 async def _tell(
-    conn: AsyncConnection, key: str, text_: str, now: datetime, *, telegram: bool = True
+    conn: AsyncConnection,
+    key: str,
+    text_: str,
+    now: datetime,
+    *,
+    telegram: bool = True,
+    trade: bool = False,
 ) -> None:
     """One alert to the owner (the portal, and Telegram unless ``telegram`` is off), never twice
-    for the same event."""
+    for the same event. ``trade``: it only tells of a trade (T8, ``categories``)."""
     await notify_owners(
         conn,
         kind="gold_sim",
-        payload={"text": text_},
+        payload=about_a_trade(text_) if trade else {"text": text_},
         now=now,
         dedup_key=key,
         telegram=telegram,
@@ -1215,6 +1224,7 @@ async def answer(
         f"gold-sim:{opened}:opened",
         f"SIMULATION (not sent to the broker): you approved {plan.text}.",
         now,
+        trade=True,
     )
     return f"opened: {plan.text}"
 

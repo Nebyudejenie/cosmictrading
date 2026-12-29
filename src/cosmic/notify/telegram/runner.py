@@ -7,6 +7,7 @@ import contextlib
 import os
 import socket
 import time
+import uuid
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from html import escape
@@ -22,7 +23,7 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     Message,
 )
-from sqlalchemy import ColumnElement, and_, exists, or_, select, update
+from sqlalchemy import ColumnElement, Row, and_, exists, or_, select, update
 
 from cosmic.core.clock import SystemClock
 from cosmic.core.config import Settings
@@ -32,12 +33,14 @@ from cosmic.core.redaction import scrub_text
 from cosmic.db.engine import Database
 from cosmic.db.schema import notifications, users
 from cosmic.db.schema_trading import broker_connections
+from cosmic.notify import categories
 from cosmic.notify.alerts import FIELDS, LABELS, alert_from_payload, alert_headline
-from cosmic.notify.telegram import codes, race_chart
+from cosmic.notify.telegram import choices, codes, lessons, race_chart
 from cosmic.notify.telegram.handlers import Reply, TelegramHandlers, Update
 from cosmic.notify.telegram.mask import mask
 from cosmic.notify.telegram.menu import fits
 from cosmic.notify.telegram.robots import robot_text
+from cosmic.notify.telegram.screens import learn
 from cosmic.ops.heartbeat import beat
 from cosmic.reporting import race
 from cosmic.trading.services import TradingServices
@@ -116,6 +119,7 @@ COMMANDS = (
     ("explain", "A trading word in simple English: add the word"),
     ("pause", "Pause a robot, no new trades: add A, B, C or D"),
     ("resume", "End a pause you made, with your code: add A to D"),
+    ("alerts", "Choose your messages and quiet hours"),
     ("approvals", "Trades waiting for your decision"),
     ("stop", "Emergency stop: no new trades (add a reason)"),
     ("help", "What this bot can do"),
@@ -248,6 +252,10 @@ def notification_text(kind: str, payload: dict[str, Any]) -> str:
         return "\n".join([head] + [f"{LABELS[f]}: {alert[f]}" for f in FIELDS])
     if kind in ("daily_report", "weekly_report", "monthly_report", race.KIND, race.CHART_KIND):
         return str(payload.get("text") or "")
+    if kind == lessons.KIND:  # T8: as /lesson shows it; its answers are its buttons
+        return learn.daily(payload)
+    if kind == choices.SUMMARY:
+        return str(payload.get("text") or "")
     # Newer payloads name the account with its environment (DIR-02); older ones only say whether
     # they were simulated.
     ref = payload.get("account_ref")
@@ -349,6 +357,70 @@ def notification_text(kind: str, payload: dict[str, Any]) -> str:
     return f"{kind}: {payload.get('trade_code', '')}{on}"
 
 
+class Quiet:
+    """Whether quiet hours may have held back a message nobody has counted for the owner yet; after
+    a start of the bot, perhaps (T8)."""
+
+    def __init__(self) -> None:
+        self.waiting = True
+
+
+async def _choices(db: Database) -> dict[uuid.UUID, choices.Choices]:
+    """What each user chose. When it cannot be read, nothing: every message is sent."""
+    try:
+        async with db.connect() as conn:
+            return await choices.read(conn)
+    except Exception as exc:
+        log.warning("telegram_choices_unread", error=type(exc).__name__)
+        return {}
+
+
+async def _count_the_quiet(db: Database, quiet: Quiet, now: datetime) -> None:
+    """The one line after quiet hours, never in the way of the messages themselves."""
+    try:
+        async with db.transaction() as conn:
+            quiet.waiting = await choices.while_quiet(conn, now)
+    except Exception as exc:
+        log.warning("telegram_quiet_not_counted", error=type(exc).__name__)
+
+
+async def _deliver(
+    bot: Bot, masker: Masker, handlers: TelegramHandlers, n: Row[Any], held: str | None
+) -> dict[str, Any]:
+    """One due message sent, or not: what its row then says (its status, and why)."""
+    last = n.attempts + 1 >= TRIES
+    try:
+        said = "" if n.kind == "approval_requested" else notification_text(n.kind, n.payload)
+        if n.kind != "approval_requested" and not said:
+            # S136: said by the message that follows (a trade's close)
+            return {"status": "SKIPPED", "last_error": "said by the close message"}
+        if held is not None:  # T8: the owner's own choice
+            return {"status": "SKIPPED", "last_error": held}
+        if n.telegram_user_id is None:
+            raise RuntimeError("user is no longer linked")
+        if n.kind == "approval_requested":
+            reply = await handlers._proposal_message(
+                n.telegram_user_id, uuid.UUID(n.payload["intent_id"])
+            )
+        else:
+            reply = Reply(
+                n.telegram_user_id,
+                said,
+                learn.buttons_of(n.payload) if n.kind == lessons.KIND else [],
+                table=table_of(n.payload),
+                # the last try sends the words alone: a picture Telegram does not take (a slow
+                # line, a refusal) never costs the owner its words too
+                photo=None if last else await drawn(n.kind, n.payload),
+            )
+        await send(bot, masker, reply, request_timeout=SEND_TIMEOUT)
+        return {"status": "SENT"}
+    except Exception as exc:  # delivery failures are recorded, never hidden
+        return {
+            "status": "FAILED" if last else "PENDING",
+            "last_error": scrub_text(str(exc))[:500],
+        }
+
+
 def _first_untried() -> ColumnElement[bool]:
     """A later message of a report (``part``, S151d) while an earlier one of the same report has
     not been tried yet: they go out in order. Once the first was tried, both are retried in
@@ -373,10 +445,13 @@ async def deliver_outbox(
     handlers: TelegramHandlers,
     now: datetime | None = None,
     masker: Masker | None = None,
+    quiet: Quiet | None = None,
 ) -> int:
     """Send the Telegram messages that are due (``due``), oldest first, 20 at most; a report's
-    second message is not tried before its first has been (``_first_untried``). ``now`` is for
-    tests: each try is stamped with it; otherwise with the clock at the try."""
+    second message is not tried before its first has been (``_first_untried``). One the owner
+    switched off, or that comes in their quiet hours, is recorded SKIPPED instead (T8,
+    ``choices``). ``now`` is for tests: each try is stamped with it; otherwise with the clock at
+    the try."""
     sent = 0
     clock = SystemClock()
     masker = masker or Masker(db)
@@ -399,40 +474,18 @@ async def deliver_outbox(
                 .limit(20)
             )
         )
+    chosen = await _choices(db) if any(categories.of(n.kind, n.payload) for n in rows) else {}
     began = time.monotonic()
     for n in rows:
         if time.monotonic() - began > BATCH_SECONDS:
             break  # the rest wait for the next batch, untried
-        try:
-            if n.telegram_user_id is None:
-                raise RuntimeError("user is no longer linked")
-            if n.kind == "approval_requested":
-                import uuid as _uuid
-
-                reply = await handlers._proposal_message(
-                    n.telegram_user_id, _uuid.UUID(n.payload["intent_id"])
-                )
-            else:
-                reply = Reply(
-                    n.telegram_user_id,
-                    notification_text(n.kind, n.payload),
-                    table=table_of(n.payload),
-                    # the last try sends the words alone: a picture Telegram does not take (a slow
-                    # line, a refusal) never costs the owner its words too
-                    photo=None if n.attempts + 1 >= TRIES else await drawn(n.kind, n.payload),
-                )
-            values: dict[str, Any]
-            if not reply.text:  # S136: said by the message that follows (a trade's close)
-                values = {"status": "SKIPPED", "last_error": "said by the close message"}
-            else:
-                await send(bot, masker, reply, request_timeout=SEND_TIMEOUT)
-                values = {"status": "SENT", "sent_at": stamp()}
-                sent += 1
-        except Exception as exc:  # delivery failures are recorded, never hidden
-            values = {
-                "status": "FAILED" if n.attempts + 1 >= TRIES else "PENDING",
-                "last_error": scrub_text(str(exc))[:500],
-            }
+        held = chosen.get(n.user_id, choices.EVERYTHING).silent(n.kind, n.payload, stamp())
+        values = await _deliver(bot, masker, handlers, n, held)
+        if values["status"] == "SENT":
+            values["sent_at"] = stamp()
+            sent += 1
+        if quiet is not None and values.get("last_error") == categories.QUIET:
+            quiet.waiting = True
         async with db.transaction() as conn:
             await conn.execute(
                 update(notifications)
@@ -443,6 +496,8 @@ async def deliver_outbox(
                     **values,
                 )
             )
+    if quiet is not None and quiet.waiting:
+        await _count_the_quiet(db, quiet, stamp())
     return sent
 
 
@@ -457,6 +512,7 @@ async def run_bot(settings: Settings) -> int:
     bot = Bot(settings.telegram_bot_token.get_secret_value())
     dp = Dispatcher()
     masker = Masker(db)
+    quiet = Quiet()
 
     @dp.message()
     async def on_message(message: Message) -> None:
@@ -500,7 +556,7 @@ async def run_bot(settings: Settings) -> int:
     async def outbox_loop() -> None:
         while True:
             try:
-                await deliver_outbox(bot, db, handlers, masker=masker)
+                await deliver_outbox(bot, db, handlers, masker=masker, quiet=quiet)
                 async with db.transaction() as conn:  # liveness + "Telegram is configured"
                     await beat(
                         conn,
