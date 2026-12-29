@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cosmic.gold import learning, robot_setup, trend_cd
+from cosmic.gold import learning, loss_lock, robot_setup, trend_cd
 from cosmic.gold.trend_test import BelowBest
 from cosmic.notify.telegram import robots
 from cosmic.notify.telegram.handlers import HELP
@@ -186,9 +186,11 @@ def _standing(p: trend_cd.RobotProfile, **known: object) -> trend_cd.Standing:
     return trend_cd.Standing(p=p, **{**figures, **known})  # type: ignore[arg-type]
 
 
-def _four_robots(monkeypatch: pytest.MonkeyPatch, **known: object) -> None:
-    """All four running with an open trade, each reason at its longest; ``known``: what Robots
-    C's and D's standing says instead."""
+def _four_robots(
+    monkeypatch: pytest.MonkeyPatch, lock: loss_lock.Locked | None = None, **known: object
+) -> None:
+    """All four running with an open trade, each reason at its longest; ``lock``: Robots A's and
+    B's accounts'; ``known``: what Robots C's and D's standing says instead."""
     specs = robot_setup.robots()
     assert [s.name for s in specs] == ["Robot A", "Robot B", "Robot C", "Robot D"]
     by_id = {uuid.uuid4(): s for s in specs}
@@ -245,6 +247,7 @@ def _four_robots(monkeypatch: pytest.MonkeyPatch, **known: object) -> None:
         (robots.edge, "robot_a", answer(SimpleNamespace(stats=None))),
         (robots.edge, "robot_b", answer(None)),
         (robots.learning, "card", answer(card)),
+        (robots.loss_lock, "of", answer(lock)),
         (robots, "_balance", answer((D("9900.12"), D("9876.54"), False))),
         (robots.venue_balance, "amounts", answer((D("5900.12"), D("4000")))),
         (robots, "_last", last),
@@ -278,6 +281,20 @@ async def test_four_robots_fit_one_message(monkeypatch: pytest.MonkeyPatch) -> N
     assert asked.split("🤖 Robot B")[1].split("🤖")[0].count("• ") == 6
 
 
+async def test_robots_a_and_b_locked_never_only_running_nor_may_still_lose(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Robot B's demo was locked for six days while /robots said RUNNING (2026-12-23 to 29)."""
+    _four_robots(monkeypatch, loss_lock.Locked(10, 10, NOW))
+    said = await robots.card(_Conn(), NOW)  # type: ignore[arg-type]
+    assert len(said) <= 4096 and said.endswith("virtual money (demos).")
+    a, b = (said.split(f"🤖 Robot {x}")[1].split("🤖")[0] for x in "AB")
+    for text in (a, b):
+        assert ", locked after 10 losses in a row" in text.split("\n")[0]
+        assert " USD · locked: opens nothing more on this demo\n" in text
+        assert "may still lose" not in text
+
+
 async def test_a_locked_robot_and_one_stopped_for_today_never_may_still_lose(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -300,7 +317,8 @@ async def test_a_figure_not_known_is_unknown_and_one_robots_fault_hides_no_other
     d = said.split("🤖 Robot D")[1]
     assert "now at most UNKNOWN USD" in d and "may still lose UNKNOWN today" in d
     assert "Stops for good at UNKNOWN USD" in d
-    assert "Floating now UNKNOWN USD" in d  # no price now
+    for x in "ABCD":  # no price now: never a result worked out from a price of 0
+        assert "\nFloating now UNKNOWN USD\n" in said.split(f"🤖 Robot {x}")[1].split("🤖")[0], x
 
     async def broken(*_: object, **__: object) -> None:
         raise RuntimeError("not for the owner")

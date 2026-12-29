@@ -9,12 +9,14 @@ import socket
 import time
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from html import escape
 from typing import Any
 
 from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import (
     BotCommand,
+    BufferedInputFile,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -31,11 +33,13 @@ from cosmic.db.engine import Database
 from cosmic.db.schema import notifications, users
 from cosmic.db.schema_trading import broker_connections
 from cosmic.notify.alerts import FIELDS, LABELS, alert_from_payload, alert_headline
+from cosmic.notify.telegram import race_chart
 from cosmic.notify.telegram.handlers import Reply, TelegramHandlers, Update
 from cosmic.notify.telegram.mask import mask
 from cosmic.notify.telegram.menu import fits
 from cosmic.notify.telegram.robots import robot_text
 from cosmic.ops.heartbeat import beat
+from cosmic.reporting import race
 from cosmic.trading.services import TradingServices
 
 log = get_logger(__name__)
@@ -128,9 +132,47 @@ class Masker:
         return mask(text, self.known)
 
 
+def in_one_width(text: str, table: tuple[int, int]) -> str:
+    """The message as Telegram's HTML, its lines ``table`` (first..last) in one width, so the
+    columns stand under each other; every line escaped. Made after the masking, which keeps the
+    number of lines."""
+    lines = [escape(line, quote=False) for line in text.split("\n")]
+    first, last = table
+    head, rows, tail = lines[:first], lines[first : last + 1], lines[last + 1 :]
+    return "\n".join([*head, "<pre>" + "\n".join(rows) + "</pre>", *tail])
+
+
 async def send(bot: Bot, masker: Masker, r: Reply, **kw: Any) -> None:
     """One reply as a new message, masked."""
-    await bot.send_message(r.chat_id, await masker(r.text), reply_markup=_markup(r), **kw)
+    text = await masker(r.text)
+    if r.photo is not None:
+        photo = BufferedInputFile(r.photo, "robot-race.png")
+        await bot.send_photo(r.chat_id, photo, caption=text, reply_markup=_markup(r), **kw)
+        return
+    if r.table is not None:
+        text, kw = in_one_width(text, r.table), {**kw, "parse_mode": "HTML"}
+    await bot.send_message(r.chat_id, text, reply_markup=_markup(r), **kw)
+
+
+async def drawn(kind: str, payload: dict[str, Any]) -> bytes | None:
+    """The picture of the robots' race, drawn beside the bot's loop; None for every other
+    message, and when it cannot be drawn (its words are then sent alone)."""
+    if kind != race.CHART_KIND:
+        return None
+    try:
+        return await asyncio.to_thread(race_chart.png, payload["chart"])
+    except Exception as exc:
+        log.warning("race_chart_not_drawn", error=type(exc).__name__)
+        return None
+
+
+def table_of(payload: dict[str, Any]) -> tuple[int, int] | None:
+    """The lines of a stored message that are its table (``race.message``); None: it has none."""
+    lines = payload.get("table")
+    if not isinstance(lines, list) or len(lines) != 2 or not all(type(n) is int for n in lines):
+        return None
+    first, last = lines
+    return (first, last) if 0 <= first <= last else None
 
 
 async def show(bot: Bot, masker: Masker, r: Reply) -> str | None:
@@ -162,7 +204,7 @@ def notification_text(kind: str, payload: dict[str, Any]) -> str:
     if alert is not None:  # every alert answers the same six questions (TRD-33)
         head = f"{alert['severity']}: {alert_headline(alert)}"
         return "\n".join([head] + [f"{LABELS[f]}: {alert[f]}" for f in FIELDS])
-    if kind in ("daily_report", "weekly_report", "monthly_report"):
+    if kind in ("daily_report", "weekly_report", "monthly_report", race.KIND, race.CHART_KIND):
         return str(payload.get("text") or "")
     # Newer payloads name the account with its environment (DIR-02); older ones only say whether
     # they were simulated.
@@ -329,7 +371,14 @@ async def deliver_outbox(
                     n.telegram_user_id, _uuid.UUID(n.payload["intent_id"])
                 )
             else:
-                reply = Reply(n.telegram_user_id, notification_text(n.kind, n.payload))
+                reply = Reply(
+                    n.telegram_user_id,
+                    notification_text(n.kind, n.payload),
+                    table=table_of(n.payload),
+                    # the last try sends the words alone: a picture Telegram does not take (a slow
+                    # line, a refusal) never costs the owner its words too
+                    photo=None if n.attempts + 1 >= TRIES else await drawn(n.kind, n.payload),
+                )
             values: dict[str, Any]
             if not reply.text:  # S136: said by the message that follows (a trade's close)
                 values = {"status": "SKIPPED", "last_error": "said by the close message"}

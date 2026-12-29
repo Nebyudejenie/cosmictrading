@@ -19,7 +19,7 @@ from cosmic.db.schema import incidents, notifications, worker_heartbeats
 from cosmic.db.schema_execution import reconciliation_runs
 from cosmic.db.schema_gold import gold_hfm_decisions
 from cosmic.db.schema_trading import accounts, bridge_fast, bridge_state
-from cosmic.gold import controls, hfm_demo, robot_setup, sim
+from cosmic.gold import controls, hfm_demo, loss_lock, robot_setup, sim
 from cosmic.market.jobs import LANE_SILENT, LANE_VERSION
 from cosmic.ops import long_run, offsite, watchdog
 from cosmic.ops.backups import parse_stem
@@ -302,6 +302,11 @@ async def _market_and_robots(conn: AsyncConnection, now: datetime) -> list[Part]
         )
         if ctl is not None and ctl.status != controls.RUNNING:
             out.append(Part(spec.name, True, last, f"{ctl.status.lower()}: {ctl.status_reason}"))
+            continue
+        # its account's lock (R08): it decides, and every entry is refused
+        locked = await loss_lock.of(conn, m.account_id)
+        if locked is not None:
+            out.append(Part(spec.name, False, last, locked.words))
             continue
         # its money too small for its smallest trade: it decides, and can open nothing
         still = await hfm_demo.stands_still(

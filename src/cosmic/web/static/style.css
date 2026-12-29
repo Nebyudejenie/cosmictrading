@@ -193,3 +193,5 @@ summary h2.inline { display: inline; margin: 0; font-size: 1.1rem; }
 .nav-more { display: inline-block; }
 .nav-more summary { cursor: pointer; color: var(--accent); }
 .nav-more[open] { display: flex; flex-wrap: wrap; gap: .25rem .9rem; flex-basis: 100%; }
+/* A message whose lines hold a table (the robots' race): its columns stand under each other. */
+pre.wrap { white-space: pre-wrap; overflow-wrap: anywhere; margin: .5rem 0; font-size: .9rem; }

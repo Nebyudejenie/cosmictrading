@@ -55,7 +55,16 @@ from cosmic.db.schema_execution import (
 )
 from cosmic.db.schema_gold import gold_hfm_decisions
 from cosmic.db.schema_trading import bridge_state
-from cosmic.gold import cent_book, controls, hfm_demo, learning, robot_setup, sim, trend_cd
+from cosmic.gold import (
+    cent_book,
+    controls,
+    hfm_demo,
+    learning,
+    loss_lock,
+    robot_setup,
+    sim,
+    trend_cd,
+)
 from cosmic.gold.home import of as home_of
 from cosmic.market import data as md
 from cosmic.notify.telegram.robots import (
@@ -511,6 +520,11 @@ async def robot(
     if price is None and fresh and off is None:
         words = sim.FEED_WORDS.get(feed, feed)
         warnings.append(f"  BLOCKED: no usable price now ({words}): it opens nothing until then")
+    # its account's lock after losing trades in a row (Robot B, locked 2026-12-23 while its status
+    # still said RUNNING); switched off too, as its START would open nothing
+    locked = await loss_lock.of(conn, account.id)
+    if locked is not None:
+        warnings.append(f"  BLOCKED: {locked.words}")
     if m is not None:  # an emergency stop or protection only: no new trade (S140, Qodo)
         try:
             authority = await get_state(conn)
@@ -535,8 +549,8 @@ async def robot(
         setup = await robot_setup.status(conn, now, spec)
         state = f"NOT RUNNING ({setup.stage}): it takes no trade until its START"
     elif ctl is not None and ctl.status != controls.RUNNING:
-        said = f" ({ctl.status_reason})" if ctl.status_reason else ""
-        state = ctl.status.replace("_", " ") + said
+        why_now = f" ({ctl.status_reason})" if ctl.status_reason else ""
+        state = ctl.status.replace("_", " ") + why_now
     elif spec.profile is not None:  # Robots C and D: their own day, a share of their balance
         st = await trend_cd.standing(conn, spec.profile, account, m, now)
         state = share_state(st, ctl, held=bool(await held(conn, account.id, spec.rule)))
@@ -546,11 +560,11 @@ async def robot(
             if ctl is not None and res is not None and learning.on(account)
             else None
         )
-        state = (
-            "RUNNING, stopped for today: " + stopped.removeprefix(STOPPED_TODAY)
-            if stopped is not None
-            else "RUNNING"
-        )
+        state = "RUNNING"
+        if locked is not None:  # never the day's stop with it: "it starts again by itself"
+            state += f", {locked.state}"
+        elif stopped is not None:
+            state += ", stopped for today: " + stopped.removeprefix(STOPPED_TODAY)
     lines = [f"{head} · {short(state, STATUS_WIDTH)}"]
     open_lines = []
     unusable = (

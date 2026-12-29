@@ -42,6 +42,7 @@ from cosmic.gold import (
     edge,
     hfm_demo,
     learning,
+    loss_lock,
     robot_setup,
     sim,
     trend_cd,
@@ -67,6 +68,7 @@ TEXT_LIMIT = 4096  # Telegram's longest message
 LINE_WIDTH = 160  # an answer past ``TEXT_LIMIT``: its longest lines are cut to this
 STOPPED_TODAY = "WAIT — stopped for today: "
 PUT_IN_SINCE = "it is not traded until OFF and a new START"
+LOCKED = "locked: opens nothing more on this demo"
 # A risk check's code, as the owner reads it (trading.risk.checks).
 CHECKS = {
     "R05": "the size limit of one order",
@@ -360,6 +362,10 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
             refused = await trend_cd_start.refusal(conn, now, spec)
             if refused is not None:  # e.g. a trade still open after OFF
                 said += f"\nSTART is refused now: {refused}."
+        own = await robot_setup.own_account(conn, spec) if spec.profile is None else None
+        lock = await loss_lock.of(conn, own) if own is not None else None
+        if lock is not None:  # Robots A and B: their START does not look at it
+            said += f"\nA START would open nothing: {lock.words}."
         return said
     m = running[0]
     account = await get_account(conn, account_id=m.account_id)
@@ -378,6 +384,10 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
     status = ctl.status if ctl is not None else controls.RUNNING
     why_status = f" ({ctl.status_reason})" if ctl is not None and status != controls.RUNNING else ""
     balance, equity, fresh = await _balance(conn, account.broker_adapter, now)
+    # Robots A and B: their account's lock (R08); C's and D's is in ``share_state``
+    lock = await loss_lock.of(conn, account.id) if st is None else None
+    if lock is not None:  # before a reason, so that a long one never cuts it off
+        status = f"{status}, {lock.state}"
     if st is not None:
         why_status = short(why_status, SHARE_WIDTH)
         why_status = f" {why_status}" if why_status else ""
@@ -441,7 +451,7 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
         if st.breach is not None or (ctl is not None and ctl.status in controls.SHUT):
             left = "opens nothing more until a new START"
         elif st.locked is not None:
-            left = "locked: opens nothing more on this demo"
+            left = LOCKED
         elif st.stopped_today is not None:
             left = "stopped for today"
         elif st.day_full is not None and not held:
@@ -454,9 +464,10 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
         )
     elif res is not None:
         room = max(m.day_limit - max(-res.today, ZERO), ZERO)
+        left = LOCKED if lock is not None else f"may still lose {usd(room)} today"
         lines.append(
             f"Today: {int(trades_today or 0)} trade(s), net {usd(res.today, sign=True)} USD · "
-            f"may still lose {usd(room)} today"
+            f"{left}"
         )
     for intent_id, qty in held:
         side = await conn.scalar(
@@ -464,9 +475,9 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
         )
         lines.append(f"Open: {side} {ounces(qty)} (its stop and target held by {spec.broker})")
     if res is not None and held:
-        floating = usd(res.floating, sign=True)
-        if st is not None and price is None:
-            floating = "UNKNOWN"
+        # without a price (gold's daily break, a weekend) its result was worked out from 0: a loss
+        # of the trade's whole value
+        floating = "UNKNOWN" if price is None else usd(res.floating, sign=True)
         lines.append(f"Floating now {floating} USD")
     card = await learning.card(conn, m) if learning.on(account) else None
     if card is not None:

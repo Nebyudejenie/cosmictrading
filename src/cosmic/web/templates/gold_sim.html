@@ -319,16 +319,16 @@
 <section class="card" aria-labelledby="robot-b-h">
   <div class="hero-head">
     <h2 id="robot-b-h">Robot B on its own Exness demo <span class="tag tag-sim">EXNESS DEMO 1 · real orders · virtual money</span></h2>
-    <span class="pill {{ 'pill-off' if rb.stopped and rb.stage != 'PAUSED' else ('pill-ask' if rb.stopped or rb.today else 'pill-on') }}"><span class="dot" aria-hidden="true"></span>{{ rb.stage }}</span>
+    <span class="pill {{ 'pill-off' if rb.stage == 'STOPPED' or (rb.stopped and rb.stage != 'PAUSED') else ('pill-ask' if rb.stopped or rb.today else 'pill-on') }}"><span class="dot" aria-hidden="true"></span>{{ rb.stage }}</span>
   </div>
   <p role="status"><strong>{{ rb.stage }}</strong> — {{ rb.text }}.</p>
-  {% if request.query_params.get("robot") == "paused" and rb.stage == "PAUSED" %}<p class="pos" role="status">✓ Robot B is paused.</p>{% elif request.query_params.get("robot") == "resumed" and rb.running and not rb.stopped %}<p class="pos" role="status">✓ Robot B is on again, in a new session from now.</p>{% endif %}
+  {% if request.query_params.get("robot") == "paused" and rb.stage == "PAUSED" %}<p class="pos" role="status">✓ Robot B is paused.</p>{% elif request.query_params.get("robot") == "resumed" and rb.running and not rb.stopped %}{% if rb.locked %}<p role="status">Robot B's pause is over, but its account is still locked, as said above.</p>{% else %}<p class="pos" role="status">✓ Robot B is on again, in a new session from now.</p>{% endif %}{% endif %}
   {% if rb.running and rb.rules and principal.has("APPROVE_TRADE") %}
   {% if rb.stopped %}
   <form method="post" action="/gold/robot/resume" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="mandate_id" value="{{ rb.mandate.id }}">
-    <p class="muted">It may trade again from now, in a new session. Its losing trades in a row count from 0 again. Today's loss limit ({{ rb.day_limit|dec(2) }}) still counts the whole day.</p>
+    <p class="muted">{% if rb.locked %}This ends the pause only: its account stays locked, as said above.{% else %}It may trade again from now, in a new session. Its losing trades in a row count from 0 again. Today's loss limit ({{ rb.day_limit|dec(2) }}) still counts the whole day.{% endif %}</p>
     {{ code_field(mfa_fresh, "code-resume-b") }}
     <button type="submit">RESUME Robot B</button>
   </form>

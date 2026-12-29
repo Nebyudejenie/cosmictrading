@@ -32,7 +32,16 @@ from cosmic.db.schema_execution import order_events, orders, trade_intents
 from cosmic.db.schema_gold import ai_gold_opinions, gold_hfm_decisions
 from cosmic.db.schema_market import instruments
 from cosmic.db.schema_trading import accounts, bridge_fast, bridge_state
-from cosmic.gold import controls, hfm_demo, learning, predictions, probability, robot_setup, sim
+from cosmic.gold import (
+    controls,
+    hfm_demo,
+    learning,
+    loss_lock,
+    predictions,
+    probability,
+    robot_setup,
+    sim,
+)
 from cosmic.gold.home import of as home_of
 from cosmic.market import data as md
 from cosmic.market import hfm_candles
@@ -76,6 +85,7 @@ class Robot:
     last_decision: Any | None = None
     learning: learning.Card | None = None  # S124: a demo in learning mode, its card
     still: str | None = None  # S141e: its money is too small for its smallest trade
+    locked: str | None = None  # its account's lock after losing trades in a row (R08), in words
 
     @property
     def own_day(self) -> bool:
@@ -432,6 +442,7 @@ async def build(conn: AsyncConnection, now: datetime) -> Panel:
                 trade_intents.c.details["mandate_id"].astext == str(m.id),
             )
         )
+        lock = await loss_lock.of(conn, account.id)
         robots.append(
             Robot(
                 mandate=m,
@@ -449,6 +460,7 @@ async def build(conn: AsyncConnection, now: datetime) -> Panel:
                 ticket=await predictions.waiting(conn, m.id, now, expire=False),
                 learning=await learning.card(conn, m) if learning.on(account) else None,
                 still=await hfm_demo.stands_still(conn, m, account, now),
+                locked=None if lock is None else lock.words,
                 last_decision=(
                     await conn.execute(
                         select(gold_hfm_decisions)

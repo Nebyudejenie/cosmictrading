@@ -18,7 +18,7 @@ from cosmic.ops.incidents import Category, raise_incident, resolve_by_key
 from cosmic.ops.job_health import JobBook
 from cosmic.ops.resources import Pressure, disk_status, memory_status
 from cosmic.reporting import daily as report
-from cosmic.reporting import periodic, replay_watch, rule_watch
+from cosmic.reporting import periodic, race, replay_watch, rule_watch
 from cosmic.worker.context import WorkerContext
 from cosmic.worker.queue import (
     PRIORITY_BACKGROUND,
@@ -73,6 +73,40 @@ def _register_reports(registry: Registry) -> None:
                     dedup_key=report.dedup_key(now, part),
                 )
 
+    @registry.handler("notify.robot_race")
+    async def robot_race(ctx: WorkerContext, _payload: dict[str, Any]) -> None:
+        """S151f: the robots side by side, once a day, after the day's report was written; from
+        the day Robot C or D first started. With the week's first one (Monday's), its picture."""
+        now = ctx.clock.now()
+        if now.hour < ctx.settings.daily_report_hour_utc:
+            return
+        told: dict[str, dict[str, Any]] = {}
+        async with ctx.db.connect() as conn:
+            if not await report.sent_today(conn, now) or await race.sent_since(
+                conn, race.KIND, race.today(now)
+            ):
+                return
+            rows = await race.racers(conn, now)
+            if not rows:
+                return
+            told[race.KIND] = race.message(rows, now)
+            week = race.monday(now)
+            if min(r.since for r in rows) < week and not await race.sent_since(
+                conn, race.CHART_KIND, week
+            ):
+                picture = await race.chart(conn, rows, now)
+                if picture is not None:
+                    told[race.CHART_KIND] = picture
+        async with ctx.db.transaction() as conn:
+            for kind, payload in told.items():
+                await notify_owners(
+                    conn,
+                    kind=kind,
+                    payload=payload,
+                    now=now,
+                    dedup_key=race.dedup_key(kind, now),
+                )
+
     @registry.handler("notify.period_reports")
     async def period_reports(ctx: WorkerContext, _payload: dict[str, Any]) -> None:
         now = ctx.clock.now()
@@ -99,6 +133,7 @@ def _register_reports(registry: Registry) -> None:
         await rule_watch.watch(ctx.db, ctx.clock)
 
     registry.every(Periodic("notify.daily_report", 900, PRIORITY_DEFAULT))
+    registry.every(Periodic("notify.robot_race", 300, PRIORITY_DEFAULT))
     registry.every(Periodic("notify.period_reports", 900, PRIORITY_DEFAULT))
     # Daily bars change once a day; every six hours tells a parting within the owner's day.
     registry.every(Periodic("rehearsal.replay_watch", 6 * 3600, PRIORITY_BACKGROUND))

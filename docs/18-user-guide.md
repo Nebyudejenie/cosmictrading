@@ -55,6 +55,8 @@ Each has its own card on My Gold Auto-Trader, with these limits in USD now. A fi
 6. **Ten losing trades in a row** lock that demo's account (the number is in your risk policy). Neither RESUME nor a new START opens it again.
 7. **Money you add** to its demo while it runs is not traded until you press OFF and START again.
 
+**Robot race:** from the day C or D first starts, one Telegram message each morning shows the four robots side by side: balance, change since the start, trades won and lost, best and worst trade, and the deepest fall below the best. On Mondays a picture comes with it: one line for each robot. The change counts only what the robot's own trades made of the money it started with: money you add or take out, and your own trades on its demo, are not in it.
+
 Pausing Robot A, or switching it off, does not stop C or D. On the **Auto-trader** page, the button **Stop all** does stop them too.
 
 **The SIMULATED 100 USD Cent book:** Robots A's and B's Exness demo trades replayed on a 100 USD book at a real account's limits (1 % a trade for the first 100 trades, 2 % after; at most 3 % at risk at once; no new trade after a 6 % day). It is never an account and never trades: it shows what your 100 USD real account would have done with each robot's trades, and whether a real account would take them today.

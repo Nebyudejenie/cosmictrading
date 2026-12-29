@@ -26,6 +26,7 @@ from cosmic.gold import (
     hfm_demo,
     hfm_selftest,
     learning,
+    loss_lock,
     probability,
     robot_setup,
     sim,
@@ -435,21 +436,32 @@ async def test_trader(conn: AsyncConnection, now: datetime) -> TestTrader:
         except ConflictError:  # the risk policy unreadable: the card still shows (Qodo's third)
             account_stop, limits_due = None, False
     ctl = await controls.get(conn, m.id) if m is not None else None
+    locked = await loss_lock.of(conn, account.id) if account is not None else None
     b = spec.broker
     if account is None:
         status = (WAITING, f"Robot A's own {b} demo sets itself up: {setup.text}")
     elif m is None:
         status = (READY, f"Robot A's own {b} demo is open; START Robot A below with your code")
-    elif ctl is not None and ctl.status == controls.LOSS_LIMIT:  # S139a, Qodo's review
+        if locked is not None:
+            status = (STOPPED, f"Robot A's own {b} demo is open, but {locked.words}")
+    elif locked is not None or (ctl is not None and ctl.status == controls.LOSS_LIMIT):
+        # S139a, Qodo's review; and its account's lock after losing trades in a row (R08)
         # the 24-hour exit's own test of its terminal's price (Qodo's third review): it waits
         # as soon as the exit would, not a minute later
         silent = bool(held) and (
             home is None
             or await sim.price_now(conn, now, bridge=home.prices, symbol=home.symbol) is None
         )
+        why = (
+            f"stopped for good: {ctl.status_reason}"
+            if ctl is not None and ctl.status == controls.LOSS_LIMIT
+            else locked.words
+            if locked is not None
+            else ""
+        )
         status = (
             ATTENTION if silent else STOPPED,
-            f"stopped for good: {ctl.status_reason}"
+            why
             + (f" ({held} trade open, its stop-loss and target held by {b})" if held else "")
             + (
                 f"; {spec.terminal}'s bridge is not reporting: its 24-hour exit waits for it"
@@ -509,6 +521,7 @@ class RobotBSetup:
     account_open: bool = False
     rules: controls.Controls | None = None  # S141a: its controls while it runs (PAUSE, RESUME)
     today: str | None = None  # why it opens nothing more today, RUNNING (``controls.day_stop``)
+    locked: str | None = None  # its account's lock after losing trades in a row (R08), in words
     # S141e (the review of S141k, START-1): its smallest trade at the last price, and its money
     # once its account is open, so its START says what that trade needs
     smallest: hfm_demo.Smallest | None = None
@@ -527,11 +540,15 @@ class RobotBSetup:
         said RUNNING whenever its run was active, a paused Robot B too (2026-12-10)."""
         if self.stopped is not None:
             return self.stopped.status.replace("_", " ")
+        if self.running and self.locked is not None:
+            return STOPPED
         return self.setup.stage
 
     @property
     def text(self) -> str:
-        r = self.stopped
+        r, locked = self.stopped, self.locked
+        if r is None and locked is not None:
+            return locked if self.running else f"{self.setup.text}; but {locked}"
         if r is None:
             return self.today or self.setup.text
         since = f"since {r.status_at:%d %b %H:%M} UTC: " if r.status_at is not None else ""
@@ -542,7 +559,8 @@ class RobotBSetup:
             if r.status in controls.SHUT
             else "it opens no new trade until you resume it; a trade still open is left open"
         )
-        return f"{since}{r.status_reason}. Robot B is not trading: {then}"
+        also = "" if locked is None else f". Its RESUME would open nothing: {locked}"
+        return f"{since}{r.status_reason}. Robot B is not trading: {then}{also}"
 
     @property
     def stopped(self) -> controls.Controls | None:
@@ -595,6 +613,7 @@ async def robot_b_setup(conn: AsyncConnection, now: datetime) -> RobotBSetup | N
     m = running[0] if running else None
     rules = await controls.get(conn, m.id) if m is not None else None
     own = await robot_setup.own_account(conn, spec)
+    lock = await loss_lock.of(conn, own) if own is not None else None
     small, money = await _smallest(conn, spec, own, now)
     return RobotBSetup(
         await robot_setup.status(conn, now, spec),
@@ -603,6 +622,7 @@ async def robot_b_setup(conn: AsyncConnection, now: datetime) -> RobotBSetup | N
         own is not None,
         rules,
         await _stopped_today(conn, m, rules, now) if m is not None and rules is not None else None,
+        None if lock is None else lock.words,
         small,
         money,
     )

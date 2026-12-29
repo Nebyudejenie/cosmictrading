@@ -328,6 +328,7 @@ The bridge runs on a dedicated Windows VM on the owner's Proxmox host, next to M
   - **Only the first bridge** feeds HFM's prices, candles and status. The second only trades its own account.
   - **Its account is opened** after `cosmic broker hfm-check --bridge hfm-demo-2` PASSES. That check refuses the first robot's MT5 account.
   - **When it stops:** its account shows "venue unreachable, account not reconciled". There is no heartbeat incident of its own.
+- **The "Robot race" message (S151f):** once a day after the 05:00 UTC report, from the day Robot C or D first started. None came: look for that day's report first (it waits for it), then at the worker's job `notify.robot_race`. It only reads. On Mondays a picture follows it, from the race's second week on; words without a picture: the bot's log says `race_chart_not_drawn`.
 - **Terminals 4 and 5 (S151a, ADR-061): Robot C's and Robot D's own Exness demos.**
   - **Where:** their own portable MT5 copies (`C:\Users\cosmic\mt5-terminal4`, `-5`) and bridge folders (`cosmic-bridge-4`, `-5`) on the same Windows VM; bridges `exness-demo-4` and `exness-demo-5`, each bound to its demo (`only_account`) before its first start.
   - **Their tokens:** `/srv/cosmic/secrets/exness_demo4_token` and `exness_demo5_token`, made once by `deploy.sh` (never shown); each syncs only as its own bridge.

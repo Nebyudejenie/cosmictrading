@@ -24,10 +24,10 @@ from cosmic.db.engine import Database
 from cosmic.db.schema import incidents, notifications, users
 from cosmic.notify import watchdog as adapter
 from cosmic.notify.outbox import notify_owners
-from cosmic.notify.telegram import runner
+from cosmic.notify.telegram import race_chart, runner
 from cosmic.notify.telegram.handlers import TelegramHandlers
 from cosmic.ops import heartbeat, long_run, watchdog
-from cosmic.reporting import daily
+from cosmic.reporting import daily, race
 from tests.helpers import make_user
 
 ADDRESS = "https://hc-ping.com/0f4d3c4a-8a5e-4a51-9a8e-1b2c3d4e5f60"
@@ -38,16 +38,39 @@ class Bot:
 
     def __init__(self) -> None:
         self.down = False
+        self.takes_pictures = True
         self.sent: list[str] = []
+        self.photos: list[tuple[bytes, str]] = []
         self.timeouts: list[int | None] = []
 
     async def send_message(
-        self, chat_id: int, text: str, reply_markup: Any = None, request_timeout: int | None = None
+        self,
+        chat_id: int,
+        text: str,
+        reply_markup: Any = None,
+        request_timeout: int | None = None,
+        parse_mode: str | None = None,
     ) -> None:
+        self._try(request_timeout)
+        self.sent.append(text if parse_mode is None else f"{parse_mode}: {text}")
+
+    async def send_photo(
+        self,
+        chat_id: int,
+        photo: Any,
+        caption: str,
+        reply_markup: Any = None,
+        request_timeout: int | None = None,
+    ) -> None:
+        self._try(request_timeout)
+        if not self.takes_pictures:
+            raise TimeoutError("the upload took too long")
+        self.photos.append((photo.data, caption))
+
+    def _try(self, request_timeout: int | None) -> None:
         self.timeouts.append(request_timeout)
         if self.down:
             raise OSError("Cannot connect to host api.telegram.org:443")
-        self.sent.append(text)
 
 
 @pytest.fixture
@@ -139,6 +162,60 @@ async def test_a_message_that_fails_once_is_sent_on_its_next_try_and_no_alarm(
         assert await watchdog.not_well(conn, clock.now()) == []
         await long_run.check(conn, settings, clock.now())
     assert await _alarm(db) is None
+
+
+async def test_the_robots_race_goes_out_as_a_table_and_its_picture_with_the_same_tries(
+    db: Database, clock: FrozenClock, owner: Any
+) -> None:
+    """S151f: the picture is drawn at each try; one that cannot be drawn sends its words alone."""
+    bot, now = Bot(), clock.now()
+    began = now - timedelta(days=6)
+    said = race.message([race.Racer("C", began, None, None)], now)
+    numbers = {
+        "began": began.isoformat(),
+        "now": now.isoformat(),
+        "series": [{"robot": "C", "points": [[0, "0"], [8640, "1.21"]]}],
+    }
+    messages = (
+        (race.KIND, said),
+        (race.CHART_KIND, {"text": "the week", "chart": numbers}),
+        (race.CHART_KIND, {"text": "another week", "chart": {}}),
+    )
+    async with db.transaction() as conn:
+        for i, (kind, payload) in enumerate(messages):
+            at = now + timedelta(milliseconds=i)
+            await notify_owners(conn, kind=kind, payload=payload, now=at, dedup_key=f"race-{i}")
+    clock.advance(seconds=1)
+    bot.down = True
+    assert await _deliver(bot, db, clock) == 0 and len(bot.timeouts) == 3
+    bot.down = False
+    clock.advance(seconds=30)
+    assert await _deliver(bot, db, clock) == 3
+    table, alone = bot.sent
+    assert table.startswith("HTML: ") and "<pre>" in table and alone == "another week"
+    assert bot.photos == [(race_chart.png(numbers), "the week")]
+    assert set(bot.timeouts) == {runner.SEND_TIMEOUT}
+
+
+async def test_a_picture_telegram_does_not_take_never_costs_its_words(
+    db: Database, clock: FrozenClock, owner: Any
+) -> None:
+    bot, now = Bot(), clock.now()
+    bot.takes_pictures = False
+    numbers = {
+        "began": (now - timedelta(days=6)).isoformat(),
+        "now": now.isoformat(),
+        "series": [{"robot": "C", "points": [[0, "0"], [8640, "1.21"]]}],
+    }
+    async with db.transaction() as conn:
+        payload = {"text": "the week", "chart": numbers}
+        await notify_owners(conn, kind=race.CHART_KIND, payload=payload, now=now, dedup_key="race")
+    assert await _deliver(bot, db, clock) == 0
+    for gap in runner.RETRY_GAPS:
+        assert bot.sent == []  # the picture is tried first, each time
+        clock.advance(seconds=gap.total_seconds())
+        await _deliver(bot, db, clock)
+    assert bot.sent == ["the week"] and bot.photos == [] and len(bot.timeouts) == runner.TRIES
 
 
 async def test_six_tries_over_twelve_minutes_before_a_message_fails(

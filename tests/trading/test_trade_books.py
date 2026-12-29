@@ -17,12 +17,13 @@ from cosmic.core.config import Settings
 from cosmic.db.engine import Database
 from cosmic.db.schema_execution import fills, orders, post_trade_reviews, trade_intents
 from cosmic.db.schema_gold import gold_hfm_decisions
-from cosmic.gold import hfm_demo, robot_setup
-from cosmic.reporting import gold_training
+from cosmic.gold import hfm_demo, loss_lock, robot_setup
+from cosmic.reporting import gold_training, race
 from cosmic.trading.brokers.mt5_bridge import BRIDGE_EXNESS_1
 from cosmic.web.app import create_app
 from tests.helpers import client_for, full_login
 from tests.trading.test_gold_m1 import _setup
+from tests.trading.test_robot_b_cap import _streak_lock
 from tests.trading.test_robots_on_exness import _exness_world, _later, _start, _terminals
 
 pytestmark = [pytest.mark.keeps_binance_paused, pytest.mark.exness_market]
@@ -108,18 +109,42 @@ async def test_two_trades_open_at_once_each_keep_their_own_result_and_exit(
                 await _later(h, emus, 1)
             raise AssertionError(f"{len(found)} review(s), not {n}")
 
+        async def shown() -> tuple[race.Racer, loss_lock.Locked | None]:
+            """What the daily race and the account's lock say of it now."""
+            now = h.env.clock.now()
+            async with db.connect() as conn:
+                return (
+                    await race.racer(conn, now, robot_setup.ROBOT_B, m.account_id, m.granted_at),
+                    await loss_lock.of(conn, m.account_id),
+                )
+
+        money = t1.balance
         first = await opened()
         t1.move("XAUUSD", *case.moved)
         await _later(h, emus, 60)
         second = await opened()  # beside the first
         assert (first.price_open, second.price_open) == (D(case.first), D(case.second))
         t1.move("XAUUSD", *case.stopped)
+        await _streak_lock(h, settings, 1)
         await _later(h, emus, 1)
         await reviews(1)
+        # One lost, one still open: what it began with is not moved by the books' average price
+        # (a review of 2026-12-29). Its account is locked, and the open one may still end that.
+        r, lock = await shown()
+        assert r.began is not None and round(r.began, 9) == money
+        assert (r.made, r.lost, r.open_now is None) == (D("-1.96"), 1, False)
+        assert lock is not None and lock.words.endswith("on this demo unless its open trade wins")
+        assert r.note == lock.words
+        async with db.transaction() as conn:
+            assert await loss_lock.tell(conn, m.account_id, "Robot B", h.env.clock.now()) > 0
         t1.move("XAUUSD", *case.closed)
         t1.by_hand("SELL" if case.side == "BUY" else "BUY", "0.01", position=first.ticket)
         await _later(h, emus, 1)
         lost, won = await reviews(2)
+        r, lock = await shown()  # it won: the account is open again, by itself
+        assert r.began is not None and round(r.began, 9) == money
+        assert (r.made, r.lost, r.by_hand, r.open_now) == (D("-1.32"), 1, 1, None)
+        assert (r.note, lock) == (None, None)
         assert [D(str(r.realized_pnl)) for r in (lost, won)] == [D("-1.96"), D("0.64")]
         books = [D(r.actual["realized_in_the_books"]) for r in (lost, won)]
         assert books == [D("-0.16"), D("-1.16")]

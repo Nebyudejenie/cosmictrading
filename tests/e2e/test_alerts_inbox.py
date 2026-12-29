@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 
 from cosmic.core.config import Settings
 from cosmic.db.engine import Database
 from cosmic.identity.capabilities import Role
+from cosmic.notify.outbox import notify_owners
+from cosmic.reporting import race
 from cosmic.web.app import create_app
 from tests.e2e.test_trading_portal import _setup
 from tests.helpers import client_for, csrf_from, full_login, make_user
@@ -51,3 +54,22 @@ async def test_alert_inbox(settings: Settings, db: Database) -> None:
     async with client_for(app) as v:
         await full_login(v, viewer, clock)
         assert "No alerts." in (await v.get("/alerts")).text  # alerts go to owners only
+
+
+async def test_the_robots_race_keeps_its_columns(settings: Settings, db: Database) -> None:
+    """S151f: the race's table in one width, escaped; the week's picture is Telegram's alone."""
+    clock, _ctx = await _setup(settings, db)
+    owner = await make_user(db, clock)
+    now = clock.now()
+    racer = race.Racer("C", now - timedelta(days=5), None, note="its terminal <b>silent</b>")
+    week = {"text": "the week's words", "chart": {}}
+    async with db.transaction() as conn:
+        for kind, payload in ((race.KIND, race.message([racer], now)), (race.CHART_KIND, week)):
+            await notify_owners(conn, kind=kind, payload=payload, now=now, dedup_key=kind)
+    async with client_for(create_app(settings, db=db, clock=clock)) as c:
+        await full_login(c, owner, clock)
+        page = (await c.get("/alerts")).text
+    table = re.search(r'<pre class="wrap">(.*?)</pre>', page, re.DOTALL)
+    assert table and "\n    Balance   Change Won Lost\nC         ?" in table[1]
+    assert "&lt;b&gt;silent&lt;/b&gt;" in table[1] and page.count("day 6") == 1
+    assert "the week&#39;s words" in page and page.count("The picture itself is in Telegram.") == 1

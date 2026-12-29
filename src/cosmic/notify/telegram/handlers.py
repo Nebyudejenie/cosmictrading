@@ -85,6 +85,8 @@ class Reply:
     text: str
     buttons: list[list[Button]] = field(default_factory=list)
     edit: int | None = None  # T1: shown in place of this message (a menu press), else a new one
+    table: tuple[int, int] | None = None  # S151f: its lines first..last are a table (one width)
+    photo: bytes | None = None  # S151f: a picture (PNG); the text is then its caption
 
 
 @dataclass

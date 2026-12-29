@@ -16,6 +16,7 @@ from cosmic.gold import (
     hfm_demo,
     hfm_selftest,
     learning,
+    loss_lock,
     predictions,
     robot_setup,
     sim,
@@ -318,7 +319,9 @@ async def history_adapters(ctx: WorkerContext) -> tuple[list[HfmBridgeAdapter], 
 
 
 async def tell_learning(ctx: WorkerContext, now: datetime) -> int:
-    """Learning mode (S124): each robot's newly closed demo trades, told once with its card."""
+    """Learning mode (S124): each robot's newly closed demo trades, told once with its card; and
+    once that Robot A's or B's account is locked after losing trades in a row (``loss_lock``: C's
+    and D's own step says theirs)."""
     told = 0
     try:
         async with ctx.db.transaction() as conn:
@@ -326,6 +329,9 @@ async def tell_learning(ctx: WorkerContext, now: datetime) -> int:
                 account = await get_account(conn, account_id=m.account_id)
                 if learning.on(account):
                     told += await learning.tell_closed(conn, m, now)
+                    if m.strategy_key in (mandates.GOLD_TREND_BUY, mandates.GOLD_M1):
+                        name = learning.RECORDS[m.strategy_key].robot
+                        told += await loss_lock.tell(conn, m.account_id, name, now)
     except Exception as exc:  # the next minute tries again; a message is never sent twice
         log.error("learning_tell_failed", error=type(exc).__name__, detail=str(exc)[:200])
     return told
