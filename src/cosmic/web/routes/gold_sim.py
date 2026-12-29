@@ -17,7 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import record as audit
 from cosmic.core import exness_only
-from cosmic.core.errors import ConflictError, NotFoundError, ValidationFailedError
+from cosmic.core.errors import (
+    ConflictError,
+    NotFoundError,
+    PermissionDeniedError,
+    RateLimitedError,
+    ValidationFailedError,
+)
 from cosmic.db.schema_execution import trading_mandates
 from cosmic.db.schema_trading import accounts
 from cosmic.gold import (
@@ -33,11 +39,12 @@ from cosmic.gold import (
     robot_setup,
     sim,
     timing,
+    trend_cd_start,
     trend_sim,
     trend_test,
 )
 from cosmic.identity.capabilities import Capability
-from cosmic.identity.service import require
+from cosmic.identity.service import Principal, load_principal, require, step_up
 from cosmic.reporting import gold_training as training
 from cosmic.trading import connections, mandates, venue_balance
 from cosmic.trading.accounts import get_account
@@ -47,7 +54,7 @@ from cosmic.trading.policy import (
     change_policy,
     hundred_limits,
 )
-from cosmic.web.deps import authorize, authorize_form, state
+from cosmic.web.deps import authorize, authorize_form, portal_principal, state, verify_csrf
 from cosmic.web.views import render
 from cosmic.worker import queue
 
@@ -1087,6 +1094,117 @@ async def gold_test_off(request: Request) -> Response:
                 now=now,
             )
     return RedirectResponse("/gold/sim", status_code=303)
+
+
+CD = {"c": robot_setup.ROBOT_C, "d": robot_setup.ROBOT_D}
+
+
+def _cd(key: str) -> robot_setup.Spec:
+    spec = CD.get(key)
+    if spec is None:
+        raise NotFoundError("not found")
+    return spec
+
+
+def _cd_card(key: str) -> Response:
+    return RedirectResponse(f"/gold/sim#robot-{key}-h", status_code=303)
+
+
+async def _typed_code(request: Request, principal: Principal, form: Any) -> Principal:
+    """The owner's 6-digit code, checked every time: START and RESUME of Robots C and D never go
+    by an earlier verification (``authorize_form`` asks for none within ten minutes of one, and
+    then does not look at the one typed). One use, and limited, as every step-up."""
+    st = state(request)
+    now = st.clock.now()
+    code = str(form.get("code") or "").strip()
+    if not code:
+        raise PermissionDeniedError("type the 6-digit code of your authenticator app on the card")
+    if not st.mfa_limiter.allow(f"step-up:{principal.user_id}"):
+        raise RateLimitedError("too many authenticator codes tried; wait a few minutes")
+    async with st.db.transaction() as conn:
+        ok = await step_up(conn, principal=principal, code=code, settings=st.settings, now=now)
+    if not ok:  # committed above, so the failed attempt stays audited
+        raise PermissionDeniedError(
+            "the authenticator code was wrong or already used: wait for the next one, then press "
+            "again"
+        )
+    async with st.db.connect() as conn:
+        token = request.cookies.get(st.settings.cookie_name, "")
+        refreshed = await load_principal(conn, token=token, now=now, settings=st.settings)
+    if refreshed is None:
+        raise PermissionDeniedError("your session has ended; sign in again")
+    require(refreshed, Capability.APPROVE_TRADE, now=now, settings=st.settings)
+    return refreshed
+
+
+async def _cd_owner(request: Request) -> tuple[Principal, Any]:
+    """The owner's form, before its code is looked at: what is refused first spends no code."""
+    principal = await portal_principal(request)
+    form = await request.form()
+    await verify_csrf(request, principal, form)
+    if not principal.has(Capability.APPROVE_TRADE):
+        raise PermissionDeniedError(f"missing capability {Capability.APPROVE_TRADE.value}")
+    return principal, form
+
+
+@router.post("/gold/robot/{key}/start", include_in_schema=False)
+async def gold_robot_cd_start(request: Request, key: str) -> Response:
+    """START Robot C or Robot D on its own Exness demo (S151e, ADR-061), with the owner's code
+    typed now: its demo's whole balance, its own limits, one transaction
+    (``trend_cd_start.start``). Robots A and B are never touched."""
+    st = state(request)
+    principal, form = await _cd_owner(request)
+    spec = _cd(key)
+    if trend_cd_start.near_a_close(st.clock.now()):
+        raise ConflictError(trend_cd_start.AT_A_CLOSE)
+    principal = await _typed_code(request, principal, form)
+    async with st.db.transaction() as conn:
+        await trend_cd_start.start(
+            conn,
+            spec=spec,
+            principal=principal,
+            now=st.clock.now(),
+            settings=st.settings,
+            clock=st.clock,
+        )
+    return _cd_card(key)
+
+
+@router.post("/gold/robot/{key}/off", include_in_schema=False)
+async def gold_robot_cd_off(request: Request, key: str) -> Response:
+    """Robot C or Robot D OFF: its run ends, an entry not sent yet is withdrawn. An open trade
+    keeps the stop-loss and target Exness holds. No code: it only takes risk away."""
+    st = state(request)
+    principal, _ = await authorize_form(request, Capability.MANAGE_APPROVED_POSITION)
+    spec = _cd(key)
+    async with st.db.transaction() as conn:
+        await trend_cd_start.off(conn, spec=spec, principal=principal, now=st.clock.now())
+    return _cd_card(key)
+
+
+@router.post("/gold/robot/{key}/pause", include_in_schema=False)
+async def gold_robot_cd_pause(request: Request, key: str) -> Response:
+    """PAUSE Robot C or Robot D: no new entry; an open trade is left as it is, its 24-hour exit
+    too. No code: it only takes risk away."""
+    st = state(request)
+    principal, _ = await authorize_form(request, Capability.MANAGE_APPROVED_POSITION)
+    spec = _cd(key)
+    async with st.db.transaction() as conn:
+        await trend_cd_start.pause(conn, spec=spec, principal=principal, now=st.clock.now())
+    return _cd_card(key)
+
+
+@router.post("/gold/robot/{key}/resume", include_in_schema=False)
+async def gold_robot_cd_resume(request: Request, key: str) -> Response:
+    """RESUME Robot C or Robot D after a PAUSE, with the owner's code typed now. After a stop for
+    good only a new START trades again."""
+    st = state(request)
+    principal, form = await _cd_owner(request)
+    spec = _cd(key)
+    principal = await _typed_code(request, principal, form)
+    async with st.db.transaction() as conn:
+        await trend_cd_start.resume(conn, spec=spec, principal=principal, now=st.clock.now())
+    return _cd_card(key)
 
 
 @router.post("/gold/testsim/start", include_in_schema=False)

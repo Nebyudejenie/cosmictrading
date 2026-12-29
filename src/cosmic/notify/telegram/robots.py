@@ -16,10 +16,14 @@ and quantities such as 1.000000000000000000, and answered a refusal with "10004 
   its last setup.
 - **/why** (``why``): each robot's recent setups and what came of each, and what it waits for now.
 
+Robots C and D (S151e) are judged by shares of their balance (``trend_cd.standing``), never by
+their run's stored amounts, and told shorter; both answers stay within one message (``fitted``).
+
 Read-only, like every command but the emergency stop. Other accounts' messages are unchanged."""
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -27,6 +31,7 @@ from typing import Any
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from cosmic.core.logs import get_logger
 from cosmic.core.money import ZERO
 from cosmic.db.schema_execution import trade_intents
 from cosmic.db.schema_gold import gold_hfm_decisions
@@ -39,18 +44,29 @@ from cosmic.gold import (
     learning,
     robot_setup,
     sim,
+    trend_cd,
+    trend_cd_start,
+    trend_cd_step,
     trend_test,
 )
 from cosmic.gold.home import of as home_of
 from cosmic.market import data as md
-from cosmic.trading import flags, mandates
+from cosmic.trading import flags, mandates, venue_balance
 from cosmic.trading.accounts import get_account
 from cosmic.trading.brokers.mt5_bridge import BY_ADAPTER
+
+log = get_logger(__name__)
 
 SAID_BY_THE_CLOSE = ("STOP_LOSS", "TAKE_PROFIT")
 REPORT_FRESH = timedelta(seconds=60)  # its terminal's report, as the robot panel reads it
 SETUPS = 6  # /why: the setups shown for each robot
+SHARE_SETUPS = 2  # and for Robots C and D: they take Robot A's setups
+SHARE_WIDTH = 120  # Robots C and D: a reason, in characters
 RECENT = timedelta(minutes=5)  # /why: a decision this recent is "now"
+TEXT_LIMIT = 4096  # Telegram's longest message
+LINE_WIDTH = 160  # an answer past ``TEXT_LIMIT``: its longest lines are cut to this
+STOPPED_TODAY = "WAIT — stopped for today: "
+PUT_IN_SINCE = "it is not traded until OFF and a new START"
 # A risk check's code, as the owner reads it (trading.risk.checks).
 CHECKS = {
     "R05": "the size limit of one order",
@@ -84,6 +100,29 @@ def usd(value: Any, *, sign: bool = False) -> str:
     if d is None:
         return "—"
     return f"{d:+,.2f}" if sign else f"{d:,.2f}"
+
+
+def known(value: Decimal | None) -> str:
+    """An amount, or UNKNOWN: never a 0 or a dash for a limit that is not known now."""
+    return "UNKNOWN" if value is None else usd(value)
+
+
+def short(text: str, width: int) -> str:
+    """``text`` on one line within ``width`` characters, cut with an ellipsis."""
+    text = " ".join(text.split())
+    return text if len(text) <= width else text[: width - 1].rstrip() + "…"
+
+
+def fitted(text: str) -> str:
+    """An answer within one Telegram message: only when it is too long are its longest lines cut,
+    so the last robot and the closing line are never lost."""
+    lines = text.split("\n")
+    while len("\n".join(lines)) > TEXT_LIMIT:
+        i = max(range(len(lines)), key=lambda n: len(lines[n]))
+        if len(lines[i]) <= LINE_WIDTH:
+            break
+        lines[i] = short(lines[i], LINE_WIDTH)
+    return "\n".join(lines)
 
 
 def ounces(qty: Any) -> str:
@@ -290,16 +329,48 @@ async def _last_size(conn: AsyncConnection, m: mandates.Mandate) -> dict[str, An
     return chosen if isinstance(chosen, dict) else None
 
 
+def share_state(st: trend_cd.Standing, ctl: controls.Controls | None, *, held: bool = False) -> str:
+    """Robot C's or D's state while its status is RUNNING, with all that stops it now. ``held``:
+    it holds a trade (its result still decides what is left of the day)."""
+    if ctl is None:
+        return "RUNNING, but its controls are missing: it opens nothing"
+    said = ["RUNNING"]
+    if st.breach is not None:
+        said.append(f"stopped for good: {st.breach}")
+    if st.locked is not None:
+        said.append(f"locked after {st.streak} losses in a row")
+    if st.stopped_today is not None:
+        said.append(
+            f"stopped for today: lost {known(st.lost_today)} of at most {known(st.day_limit)}; "
+            "it starts again by itself at 00:00 UTC"
+        )
+    elif st.lost_today is None:
+        said.append("its day's result unknown now")
+    elif st.day_full is not None and not held and len(said) == 1:
+        said.append(st.day_full)
+    return ", ".join(said)
+
+
 async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -> str:
     running = await robot_setup.running(conn, now, spec)
     if not running:
         setup = await robot_setup.status(conn, now, spec)
-        return f"🤖 {spec.name} · {spec.broker} demo · {setup.stage}\n{setup.text}."
+        said = f"🤖 {spec.name} · {spec.broker} demo · {setup.stage}\n{setup.text}."
+        if spec.profile is not None and setup.stage == "READY":  # as on its card
+            refused = await trend_cd_start.refusal(conn, now, spec)
+            if refused is not None:  # e.g. a trade still open after OFF
+                said += f"\nSTART is refused now: {refused}."
+        return said
     m = running[0]
     account = await get_account(conn, account_id=m.account_id)
+    p = spec.profile
+    st = await trend_cd.standing(conn, p, account, m, now) if p is not None else None
     home = home_of(account)
     inst = await md.instrument_by_key(conn, home.gold)
-    price = await sim.price_now(conn, now, bridge=home.prices, symbol=home.symbol)
+    if p is not None:  # Robots C and D: at the price they decide at
+        price = await trend_cd_step.price_of(conn, trend_cd_step.home_of(account), now)
+    else:
+        price = await sim.price_now(conn, now, bridge=home.prices, symbol=home.symbol)
     bid, ask = (price.bid, price.ask) if price is not None else (ZERO, ZERO)
     held = await hfm_demo._held_entries(conn, account, inst.id, {str(m.id)})
     ctl = await controls.get(conn, m.id)
@@ -307,12 +378,25 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
     status = ctl.status if ctl is not None else controls.RUNNING
     why_status = f" ({ctl.status_reason})" if ctl is not None and status != controls.RUNNING else ""
     balance, equity, fresh = await _balance(conn, account.broker_adapter, now)
+    if st is not None:
+        why_status = short(why_status, SHARE_WIDTH)
+        why_status = f" {why_status}" if why_status else ""
+        if status == controls.RUNNING:
+            status = short(share_state(st, ctl, held=bool(held)), LINE_WIDTH)
     lines = [f"🤖 {spec.name} · {spec.broker} demo · {status}{why_status}"]
     money = f"Balance {usd(balance)} USD" if balance is not None else "Balance not reported"
     if equity is not None and balance is not None and _dec(equity) != _dec(balance):
         money += f" · equity {usd(equity)}"
     lines.append(money + ("" if fresh else " (last report)"))
-    if m.strategy_key == mandates.GOLD_M1 and (
+    if st is not None:
+        _, apart = await venue_balance.amounts(conn, account)
+        if apart > ZERO:
+            lines.append(f"{usd(apart)} USD of it was put in since START: {PUT_IN_SINCE}")
+        lines.append(
+            f"A trade risks {num(st.p.risk_pct)} % of its balance: now at most "
+            f"{known(st.risk_now)} USD"
+        )
+    elif m.strategy_key == mandates.GOLD_M1 and (
         flags.adaptive_risk(m.strategy_key) is flags.Mode.ENFORCE
     ):  # S137: it sizes itself from its measured edge, inside its mandate's amount
         base = await hfm_demo.balance_base(conn, account, now)
@@ -352,7 +436,23 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
             trade_intents.c.details["mandate_id"].astext == str(m.id),
         )
     )
-    if res is not None:
+    if st is not None:
+        net = "UNKNOWN" if res is None else usd(res.today, sign=True)
+        if st.breach is not None or (ctl is not None and ctl.status in controls.SHUT):
+            left = "opens nothing more until a new START"
+        elif st.locked is not None:
+            left = "locked: opens nothing more on this demo"
+        elif st.stopped_today is not None:
+            left = "stopped for today"
+        elif st.day_full is not None and not held:
+            left = f"{known(st.room_today)} left of its limit, too little for a full-size trade"
+        else:
+            left = f"may still lose {known(st.room_today)} today"
+        lines.append(f"Today: {int(trades_today or 0)} trade(s), net {net} USD · {left}")
+        lines.append(
+            f"Stops for good at {known(st.stop_line)} USD ({num(st.p.stop_pct)} % below its best)"
+        )
+    elif res is not None:
         room = max(m.day_limit - max(-res.today, ZERO), ZERO)
         lines.append(
             f"Today: {int(trades_today or 0)} trade(s), net {usd(res.today, sign=True)} USD · "
@@ -364,7 +464,10 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
         )
         lines.append(f"Open: {side} {ounces(qty)} (its stop and target held by {spec.broker})")
     if res is not None and held:
-        lines.append(f"Floating now {usd(res.floating, sign=True)} USD")
+        floating = usd(res.floating, sign=True)
+        if st is not None and price is None:
+            floating = "UNKNOWN"
+        lines.append(f"Floating now {floating} USD")
     card = await learning.card(conn, m) if learning.on(account) else None
     if card is not None:
         lines.append(
@@ -375,49 +478,73 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
     last = await _last(conn, m.id, setups=True)
     if last:
         d = last[0]
-        lines.append(f"Last setup {d.at:%d %b %H:%M} UTC: {d.decision}, {_outcome(d)}")
+        came = _outcome(d) if st is None else short(_outcome(d), SHARE_WIDTH)
+        lines.append(f"Last setup {d.at:%d %b %H:%M} UTC: {d.decision}, {came}")
     return "\n".join(lines)
+
+
+async def _each(
+    conn: AsyncConnection,
+    now: datetime,
+    build: Callable[[AsyncConnection, datetime, robot_setup.Spec], Awaitable[str]],
+) -> list[str]:
+    """Each robot's part under its own savepoint: one that fails never hides the others."""
+    parts = []
+    for spec in robot_setup.robots():
+        try:
+            async with conn.begin_nested():
+                parts.append(await build(conn, now, spec))
+        except Exception as exc:
+            log.warning("telegram_robot_failed", robot=spec.name, error=type(exc).__name__)
+            parts.append(
+                f"🤖 {spec.name}: could not be read now, so it is UNKNOWN. Try again soon."
+            )
+    return parts
 
 
 async def card(conn: AsyncConnection, now: datetime) -> str:
     """/robots: each robot now."""
-    parts = [await _robot(conn, now, spec) for spec in robot_setup.robots()]
+    parts = await _each(conn, now, _robot)
     books = await cent_book.books(conn, now)
     parts.append(
-        "Your 100 USD real account, SIMULATED (the demos' trades replayed on a 100 USD Exness "
-        "Cent book, never an account):\n"
+        "Your 100 USD real account, SIMULATED (Robots A's and B's demo trades replayed on a "
+        "100 USD Exness Cent book, never an account):\n"
         + "\n".join(f"• {line}" for line in cent_book.summary(books))
     )
-    return "\n\n".join(parts) + f"\n\nAs of {now:%d %b %H:%M:%S} UTC · virtual money (demos)."
+    return fitted(
+        "\n\n".join(parts) + f"\n\nAs of {now:%d %b %H:%M:%S} UTC · virtual money (demos)."
+    )
+
+
+async def _why(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -> str:
+    running = await robot_setup.running(conn, now, spec)
+    if not running:
+        return f"🤖 {spec.name}: not running, so it takes no setup."
+    share = spec.profile is not None
+
+    def came(d: Any) -> str:
+        return short(_outcome(d), SHARE_WIDTH) if share else _outcome(d)
+
+    m = running[0]
+    lines = [f"🤖 {spec.name} · {spec.broker} demo"]
+    now_d = await _last(conn, m.id, setups=False)
+    if now_d:
+        d = now_d[0]
+        waits = d.decision not in ("BUY", "SELL")
+        when = (  # S137: an old decision (a closed market) is not called "now"
+            f"Now ({d.at:%H:%M} UTC)"
+            if now - d.at <= RECENT
+            else f"Last check {d.at:%a %d %b %H:%M} UTC"
+        )
+        lines.append(f"{when}: " + (f"waiting: {came(d)}" if waits else f"{d.decision}, {came(d)}"))
+    setups = await _last(conn, m.id, setups=True, n=SHARE_SETUPS if share else SETUPS)
+    if not setups:
+        lines.append("No setup since it started.")
+    for d in setups:
+        lines.append(f"• {d.at:%d %b %H:%M} {d.decision}: {came(d)}")
+    return "\n".join(lines)
 
 
 async def why(conn: AsyncConnection, now: datetime) -> str:
     """/why: each robot's recent setups and what came of each, and what it waits for now."""
-    parts: list[str] = []
-    for spec in robot_setup.robots():
-        running = await robot_setup.running(conn, now, spec)
-        if not running:
-            parts.append(f"🤖 {spec.name}: not running, so it takes no setup.")
-            continue
-        m = running[0]
-        lines = [f"🤖 {spec.name} · {spec.broker} demo"]
-        now_d = await _last(conn, m.id, setups=False)
-        if now_d:
-            d = now_d[0]
-            waits = d.decision not in ("BUY", "SELL")
-            when = (  # S137: an old decision (a closed market) is not called "now"
-                f"Now ({d.at:%H:%M} UTC)"
-                if now - d.at <= RECENT
-                else f"Last check {d.at:%a %d %b %H:%M} UTC"
-            )
-            lines.append(
-                f"{when}: "
-                + (f"waiting: {_outcome(d)}" if waits else f"{d.decision}, {_outcome(d)}")
-            )
-        setups = await _last(conn, m.id, setups=True, n=SETUPS)
-        if not setups:
-            lines.append("No setup since it started.")
-        for d in setups:
-            lines.append(f"• {d.at:%d %b %H:%M} {d.decision}: {_outcome(d)}")
-        parts.append("\n".join(lines))
-    return "\n\n".join(parts)
+    return fitted("\n\n".join(await _each(conn, now, _why)))

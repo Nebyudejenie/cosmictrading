@@ -27,6 +27,7 @@ from cosmic.core.errors import (
     ValidationFailedError,
 )
 from cosmic.db.schema import audit_events
+from cosmic.gold import trend_cd_start
 from cosmic.identity import service as identity
 from cosmic.identity.capabilities import Capability, Role
 from cosmic.market import data as md
@@ -100,16 +101,16 @@ SANDBOX_TEXT = {
     },
     "exness_mt5_demo_4": {  # S151a: terminal 4's bridge, bound to Robot C's own Exness demo
         "note": "Robot C's own Exness demo account on terminal 4, through its own bridge (it "
-        "works only while that demo is signed in); virtual funds. Robot C's own setup opens it "
-        "in a later release; nothing uses it yet.",
+        "works only while that demo is signed in); virtual funds. It sets itself up; "
+        "Robot C trades there only after START on its own card.",
         "quote": "USD",
         "example": "exness-demo-4",
         "fingerprint_label": "account",
     },
     "exness_mt5_demo_5": {  # S151a: terminal 5's bridge, bound to Robot D's own Exness demo
         "note": "Robot D's own Exness demo account on terminal 5, through its own bridge (it "
-        "works only while that demo is signed in); virtual funds. Robot D's own setup opens it "
-        "in a later release; nothing uses it yet.",
+        "works only while that demo is signed in); virtual funds. It sets itself up; "
+        "Robot D trades there only after START on its own card.",
         "quote": "USD",
         "example": "exness-demo-5",
         "fingerprint_label": "account",
@@ -953,14 +954,21 @@ async def ops_auto_trader_revoke(request: Request, mandate_id: str) -> Response:
     principal = await authorize(request, Capability.VIEW)
     form = await request.form()
     await verify_csrf(request, principal, form)
+    if not principal.has(Capability.APPROVE_TRADE):  # before any lock a robot would wait for
+        raise PermissionDeniedError("missing capability APPROVE_TRADE")
+    wanted, now = _uuid(mandate_id), st.clock.now()
+    why = str(form.get("reason", ""))[:300] or "stopped by the owner"
     async with st.db.transaction() as conn:
-        await mandates.revoke(
-            conn,
-            principal=principal,
-            mandate_id=_uuid(mandate_id),
-            reason=str(form.get("reason", ""))[:300] or "stopped by the owner",
-            now=st.clock.now(),
+        runs = [m for m in await mandates.active_mandates(conn, now) if m.id == wanted]
+        await trend_cd_start.withdraw_first(conn, runs, why, now)
+        ended = await mandates.revoke(
+            conn, principal=principal, mandate_id=wanted, reason=why, now=now
         )
+        if not ended and any(m.strategy_key in mandates.ROBOTS_CD for m in runs):
+            raise ConflictError(
+                "this run ended at this moment, and a new one may have started: "
+                "look at this page again, and press Stop on what still runs"
+            )
     return RedirectResponse("/ops", status_code=303)
 
 

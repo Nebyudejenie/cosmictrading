@@ -135,7 +135,7 @@ async def test_the_morning_report_opens_with_each_robot_its_trades_in_r_and_what
         assert any(x.startswith("🤖 Robot A · Exness demo · CHECKING") for x in lines)
         # the SIMULATED Cent book after them
         cent = lines.index(
-            "Your 100 USD real account, SIMULATED (the demos' trades on a 100 USD Cent book):"
+            "Your 100 USD real account, SIMULATED (Robots A's and B's demo trades on a 100 USD Cent book):"
         )
         assert b < cent < d and "(SIMULATED 100 USD Cent book)" in lines[cent + 1]
         # reported once: a later report's window no longer holds it
@@ -474,7 +474,7 @@ async def test_one_part_that_fails_never_hides_the_others_or_the_rest_of_the_rep
         lines = (await daily.daily_report(conn, h.env.clock.now())).split("\n")
     assert sum(x.startswith("🤖 Robot ") for x in lines) == 4  # every robot still there
     assert (
-        "Your 100 USD real account, SIMULATED (the demos' trades on a 100 USD Cent book): "
+        "Your 100 USD real account, SIMULATED (Robots A's and B's demo trades on a 100 USD Cent book): "
         "not available this time (see the portal)"
     ) in lines
     assert any(x.startswith("Mode ") for x in lines)

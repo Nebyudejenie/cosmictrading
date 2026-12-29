@@ -21,7 +21,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
 from markupsafe import Markup
 
-from cosmic.core.errors import ValidationFailedError
+from cosmic.core.errors import PermissionDeniedError, ValidationFailedError
+from cosmic.gold import robot_setup, trend_cd_start
 from cosmic.identity.capabilities import Capability
 from cosmic.reporting import autotrader
 from cosmic.research.library import auto, compete, compete_store
@@ -133,6 +134,9 @@ def setup_href(board: autotrader.Board) -> str:
     """The setup page for this board's account, prefilled with its mandate when it has one."""
     if board.account is not None and board.account.alias.startswith(mandates.REHEARSAL_PREFIX):
         return "/rehearsal"  # renewed only there, keeping its floor
+    if board.account is not None and board.account.broker_adapter in mandates.ROBOT_CD_BY_ADAPTER:
+        # Robots C and D (S151e): started only on their own card, never by this form
+        return f"/gold/sim#{robot_setup.card_of(board.account.alias)}"
     m = board.mandate or board.ended
     query: dict[str, object] = {"account": board.account.alias} if board.account else {}
     if m is not None and m.capital is not None:
@@ -341,6 +345,8 @@ async def trader_stop(request: Request) -> Response:
     principal = await authorize(request, Capability.VIEW)
     form = await request.form()
     await verify_csrf(request, principal, form)
+    if not principal.has(Capability.APPROVE_TRADE):  # before any lock a robot would wait for
+        raise PermissionDeniedError("missing capability APPROVE_TRADE")
     now = st.clock.now()
     alias = str(form.get("account", ""))
     everything = form.get("all") == "1"
@@ -350,14 +356,14 @@ async def trader_stop(request: Request) -> Response:
             if not alias:
                 raise ValidationFailedError("say which auto-trader to stop")
             account_id = (await get_account(conn, alias=alias)).id
-        for m in await mandates.active_mandates(conn, now):
-            if everything or m.account_id == account_id:
-                await mandates.revoke(
-                    conn,
-                    principal=principal,
-                    mandate_id=m.id,
-                    reason="stopped by the owner",
-                    now=now,
-                )
+        why = "stopped by the owner"
+        for m in await trend_cd_start.runs_to_stop(conn, now, why, account_id):
+            await mandates.revoke(
+                conn,
+                principal=principal,
+                mandate_id=m.id,
+                reason=why,
+                now=now,
+            )
     target = "/trader" if everything else f"/trader?{urlencode({'account': alias})}"
     return RedirectResponse(target, status_code=303)

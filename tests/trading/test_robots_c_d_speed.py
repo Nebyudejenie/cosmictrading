@@ -157,6 +157,7 @@ async def test_a_slow_read_of_robot_c_s_never_costs_robots_a_and_b_their_warm_co
     with monkeypatch.context() as patch:
         patch.setattr(trend_cd, "standing", many)
         patch.setattr(warm, "AT_MOST", timedelta(seconds=limit))
+        patch.setattr(warm, "CD_READ_MS", 20_000)  # far above one of them, on a busy machine too
         patch.setattr(warm, "CD_LEFT", 0.2)
         patch.setattr(warm, "CD_HANGS", 60.0)
         started = time.monotonic()

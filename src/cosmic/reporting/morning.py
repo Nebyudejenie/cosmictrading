@@ -55,10 +55,18 @@ from cosmic.db.schema_execution import (
 )
 from cosmic.db.schema_gold import gold_hfm_decisions
 from cosmic.db.schema_trading import bridge_state
-from cosmic.gold import cent_book, controls, hfm_demo, learning, robot_setup, sim
+from cosmic.gold import cent_book, controls, hfm_demo, learning, robot_setup, sim, trend_cd
 from cosmic.gold.home import of as home_of
 from cosmic.market import data as md
-from cosmic.notify.telegram.robots import CHECKS, ounces, plain_reason, usd
+from cosmic.notify.telegram.robots import (
+    CHECKS,
+    STOPPED_TODAY,
+    ounces,
+    plain_reason,
+    share_state,
+    short,
+    usd,
+)
 from cosmic.ops.incidents import is_open
 from cosmic.trading import flags, mandates, news
 from cosmic.trading.accounts import Account, get_account
@@ -78,20 +86,15 @@ REASON_WIDTH = 70  # one reason, in characters: a long one never crowds out the 
 STATUS_WIDTH = 160
 FILLED = frozenset({"FILLED", "PARTIALLY_FILLED"})
 HEADING = "Your robots, last 24 h (demos: real orders, virtual money):"
-CENT = "Your 100 USD real account, SIMULATED (the demos' trades on a 100 USD Cent book):"
+CENT = (
+    "Your 100 USD real account, SIMULATED (Robots A's and B's demo trades on a 100 USD Cent book):"
+)
 DETAILS = "Their closed trades, one by one:"
 NEWS = f"📰 News guard: {news.RULE}."
 HELD_SINCE = timedelta(days=60)  # how far back the last window that held a signal is looked for
 # a risk refusal: at proposal "R08 …"; at execution "Blocked: R08 … | R03 …"
 RISK = re.compile(r"(?:Blocked:\s*)?(R\d\d)\b")
-STOPPED_TODAY = "WAIT — stopped for today: "
 UNVERIFIED = "the login its account was opened on is not on record"
-
-
-def short(text: str, width: int) -> str:
-    """``text`` on one line within ``width`` characters, cut with an ellipsis."""
-    text = " ".join(text.split())
-    return text if len(text) <= width else text[: width - 1].rstrip() + "…"
 
 
 @dataclass(frozen=True)
@@ -534,6 +537,9 @@ async def robot(
     elif ctl is not None and ctl.status != controls.RUNNING:
         said = f" ({ctl.status_reason})" if ctl.status_reason else ""
         state = ctl.status.replace("_", " ") + said
+    elif spec.profile is not None:  # Robots C and D: their own day, a share of their balance
+        st = await trend_cd.standing(conn, spec.profile, account, m, now)
+        state = share_state(st, ctl, held=bool(await held(conn, account.id, spec.rule)))
     else:
         stopped = (
             controls.day_stop(m, ctl, res)

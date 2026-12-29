@@ -208,6 +208,19 @@ class Totals:
         return round(100 * self.wins / self.closed) if self.closed else None
 
 
+def _pct(value: Decimal) -> str:
+    return f"{value.normalize():f} %"
+
+
+def share_words(r: mandates.ShareRobot) -> str:
+    """Robot C's or D's limits: shares of its balance, never its run's stored amounts (S151e)."""
+    return (
+        f"{_pct(r.risk_pct)} of its balance a trade, at most {r.loss_cap:,.2f} · "
+        f"{_pct(r.day_pct)} of its balance at 00:00 UTC a day · stops for good "
+        f"{_pct(r.stop_pct)} below its best"
+    )
+
+
 @dataclass
 class Board:
     account: Account | None
@@ -230,9 +243,22 @@ class Board:
     curve_values: list[float] = field(default_factory=list)
 
     @property
+    def share(self) -> mandates.ShareRobot | None:
+        """Robot C's or D's settings when this is its own demo, running or not; else None."""
+        key = mandates.ROBOT_CD_BY_ADAPTER.get(
+            (self.account.broker_adapter if self.account is not None else None) or ""
+        )
+        return mandates.ROBOTS_CD[key] if key is not None else None
+
+    @property
     def lost_total(self) -> Decimal:
         """What the auto-trader has lost under the mandate in force (zero while ahead)."""
         return max(-self.usage.realized_total, ZERO) if self.usage is not None else ZERO
+
+    @property
+    def rule_on(self) -> str:
+        """Its rule and the bars it runs on, in words; Robots C's and D's rule names its own."""
+        return self.rule if self.share is not None else f"{self.rule} on {self.bars}"
 
     @property
     def bars(self) -> str:
@@ -329,8 +355,11 @@ async def build(conn: AsyncConnection, now: datetime, account: str | None = None
     )
     await _trades(conn, board, acct, now)
     if m is not None:
-        board.sizing = await mandates.sizing_now(conn, m)
-        board.watch = await watch_list(conn, m, acct, now, board.open)
+        if board.share is None:  # Robots C and D never trade at half size, and have no care level
+            board.sizing = await mandates.sizing_now(conn, m)
+            board.watch = await watch_list(conn, m, acct, now, board.open)
+        else:  # nor is there a level to watch: they read their own candles
+            board.care = None
     else:
         board.ended = latest[0] if latest else None
     return board
@@ -341,12 +370,13 @@ async def running(conn: AsyncConnection, now: datetime) -> list[dict[str, str]]:
     out = []
     for m in await mandates.active_mandates(conn, now):
         a = await get_account(conn, account_id=m.account_id)
+        rule = mandates.AUTO_RULES.get(m.strategy_key, m.strategy_key)
         out.append(
             {
                 "alias": a.alias,
                 "account_ref": account_ref(a.alias, a.kind, a.broker_adapter),
-                "rule": mandates.AUTO_RULES.get(m.strategy_key, m.strategy_key),
-                "bars": m.bars,
+                # as ``Board.rule_on``
+                "rule_on": rule if m.strategy_key in mandates.ROBOTS_CD else f"{rule} on {m.bars}",
             }
         )
     return out
@@ -1161,6 +1191,8 @@ async def mandate_expectation(
     m = board.mandate
     if m is None or board.account is None:
         return None
+    if board.share is not None:  # no replay takes shares of a balance: none on stored amounts
+        return None
     return await expectation(
         conn,
         now,
@@ -1206,16 +1238,19 @@ def telegram_lines(b: Board, now: datetime, e: Expectation | None = None) -> lis
     if b.account is None:
         return ["No paper or demo account can run the auto-trader yet."]
     m = b.mandate
-    head = (
-        f"Auto-trader {'ASKS FIRST' if m.mode == 'ASK' else 'ON'} on {b.account_ref}: "
-        f"{b.rule} on {b.bars}"
-        if m is not None
-        else f"Auto-trader OFF ({b.account_ref}). Start it in the portal: Auto-trader."
-    )
+    if m is None:
+        head = f"Auto-trader OFF ({b.account_ref}). Start it in the portal: Auto-trader."
+    elif b.share is not None:  # paused, locked or stopped for good it is still switched on
+        head = f"Auto-trader SWITCHED ON on {b.account_ref}: {b.rule_on}; its status: /robots"
+    else:
+        asks = "ASKS FIRST" if m.mode == "ASK" else "ON"
+        head = f"Auto-trader {asks} on {b.account_ref}: {b.rule_on}"
     lines = [head]
     if m is None and b.ended is not None and b.ended.status == "STOPPED":
         lines.append(f"It stopped itself: {b.ended.end_reason}.")
-    if m is not None:
+    if m is not None and b.share is not None:
+        lines.append(f"Limits: {share_words(b.share)} · until you stop it")
+    elif m is not None:
         money = f"{m.capital:,.2f} {b.currency}" if m.capital is not None else "the account"
         lost = b.lost_total
         lines.append(

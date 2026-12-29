@@ -186,6 +186,14 @@ async def test_privileged_posts_refused_for_viewer(settings: Settings, db: Datab
             "/gold/robot-b/arm",  # S125
             "/gold/robot-b/disarm",
             "/gold/robot-b/start",  # S134
+            "/gold/robot/c/start",  # S151e
+            "/gold/robot/c/off",
+            "/gold/robot/c/pause",
+            "/gold/robot/c/resume",
+            "/gold/robot/d/start",
+            "/gold/robot/d/off",
+            "/gold/robot/d/pause",
+            "/gold/robot/d/resume",
             "/manual/journal",  # S113
             "/manual/execute",
             "/manual/rules",
@@ -222,6 +230,8 @@ async def test_privileged_posts_refused_for_viewer(settings: Settings, db: Datab
             "/golive/revoke",
             "/golive/auto-trader",
             "/golive/auto-trader/stop",
+            "/trader/stop",  # S151e2: refused before any lock a robot would wait for
+            f"/ops/auto-trader/{U}/revoke",
             "/health/watchdog",  # S141e
             "/health/watchdog/remove",
             "/health/access-token",

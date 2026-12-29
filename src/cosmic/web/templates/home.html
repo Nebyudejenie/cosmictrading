@@ -88,7 +88,11 @@
   {% endif %}
   {% endif %}
   {% else %}
+  {% if robots.others %}
+  <p role="status"><strong>SWITCHED ON:</strong> {% for name, card in robots.others %}<a href="/gold/sim#{{ card }}">{{ name }}</a>{% if not loop.last %} · {% endif %}{% endfor %}. Each one's status, limits and trades are on its own card on My Gold Auto-Trader.</p>
+  {% else %}
   <p role="status"><strong>NO DEMO ROBOT RUNNING.</strong> Start one on My Gold Auto-Trader.</p>
+  {% endif %}
   {% endfor %}
   <div class="hero-grid">
     {% set pr = robots.prediction %}{% set acc = robots.accuracy %}
@@ -252,10 +256,10 @@
   <div class="hero-top">
     <h2 id="home-trader">Your auto-trader</h2>
     {% if tm and tm.mode == "ASK" %}<span class="pill pill-ask"><span class="dot" aria-hidden="true"></span>ASKS YOU FIRST</span>
-    {% elif tm %}<span class="pill pill-on"><span class="dot" aria-hidden="true"></span>RUNNING</span>
+    {% elif tm %}<span class="pill pill-on"><span class="dot" aria-hidden="true"></span>{{ "SWITCHED ON" if trader.share else "RUNNING" }}</span>
     {% else %}<span class="pill pill-off"><span class="dot" aria-hidden="true"></span>OFF</span>{% endif %}
   </div>
-  <p class="muted">{{ trader.account_ref }} · {{ trader.rule }} on {{ trader.bars }}{% if trader_running|length > 1 %} · <a href="/trader">{{ trader_running|length - 1 }} more running: see each</a>{% endif %}</p>
+  <p class="muted">{{ trader.account_ref }} · {{ trader.rule_on }}{% if trader_running|length > 1 %} · <a href="/trader">{{ trader_running|length - 1 }} more running: see each</a>{% endif %}</p>
   <div class="hero-grid">
     <div><span class="k">Total result</span><span class="v {{ 'pos' if tt.total > 0 else ('neg' if tt.total < 0 else '') }}">{{ tt.total|signed }}</span></div>
     <div><span class="k">Today</span><span class="v {{ 'pos' if tt.today > 0 else ('neg' if tt.today < 0 else '') }}">{{ tt.today|signed }}</span></div>

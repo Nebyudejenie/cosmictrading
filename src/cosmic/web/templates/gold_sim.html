@@ -376,13 +376,91 @@
   {% endif %}
 </section>
 {% endif %}
+{# their START and RESUME check the code typed each time, so its field always shows (never ``code_field``) #}
+{% for x in b.share %}{% set p = x.profile %}{% set xst, xmeaning = x.status %}{% set xm = x.mandate %}{% set st = x.standing %}{% set nm = x.spec.name %}
+<section class="card{% if xst == 'NEEDS ATTENTION' %} card-attention{% endif %}" aria-labelledby="robot-{{ x.key }}-h">
+  <div class="hero-head">
+    <h2 id="robot-{{ x.key }}-h">{{ nm }} on its own Exness demo <span class="tag tag-sim">EXNESS DEMO {{ x.spec.terminal[-1] }} · real orders · virtual money</span></h2>
+    <span class="pill {{ {'PAUSED': 'pill-ask', 'STOPPED': 'pill-off', 'NEEDS ATTENTION': 'pill-bad'}.get(xst, 'pill-on') }}"><span class="dot" aria-hidden="true"></span>{{ xst }}</span>
+  </div>
+  <p role="status"><strong>{{ xst }}</strong> — {{ xmeaning.rstrip(".") }}.</p>
+  <p>It trades Robot A's rule on the same signals, after Robot A: it buys when gold's 4-hour trend points up and the 15-minute momentum has just turned up, and sells in the mirror case. Only its size and its limits are its own: <strong>{{ p.risk_pct|plain }} % of its balance a trade</strong>, at most {{ p.loss_cap|dec(2) }} USD. The rule is <strong>not a proven edge</strong>; this is virtual money.</p>
+  {% if xm and st %}
+  <div class="hero-grid">
+    <div><span class="k">Risk a trade now</span><span class="v">{{ st.risk_now|dec(2) if st.risk_now is not none else "UNKNOWN" }}</span><span class="s">USD at the stop, costs included: {{ p.risk_pct|plain }} % of its balance, at most {{ p.loss_cap|dec(2) }}</span></div>
+    <div><span class="k">A day may lose</span><span class="v">{{ st.day_limit|dec(2) if st.day_limit is not none else "UNKNOWN" }}</span><span class="s">USD: {{ p.day_pct|plain }} % of {{ st.day_start|dec(2) if st.day_start is not none else "UNKNOWN" }}, its balance at 00:00 UTC; {{ st.room_today|dec(2) if st.room_today is not none else "UNKNOWN" }} left today; then no new trade until 00:00 UTC</span></div>
+    <div><span class="k">Stops for good</span><span class="v">{{ "at " ~ st.stop_line|dec(2) if st.stop_line is not none else "UNKNOWN" }}</span><span class="s">USD: {{ p.stop_pct|plain }} % below its best of {{ st.below.best|dec(2) if st.below is not none else "UNKNOWN" }} since START</span></div>
+    <div><span class="k">Balance · equity</span><span class="v">{{ x.money|dec(2) if x.money is not none else "UNKNOWN" }}</span><span class="s">its demo's balance at Exness; equity {{ st.equity|dec(2) if st.equity is not none else "UNKNOWN" }}; it started with {{ xm.capital|dec(2) if xm.capital is not none else "UNKNOWN" }}{% if x.apart > 0 %}; {{ x.apart|dec(2) }} was put in since: it is not traded until OFF and a new START{% endif %}</span></div>
+    <div><span class="k">Today</span><span class="v">{{ (st.equity - st.day_start)|signed if st.equity is not none and st.day_start is not none else "UNKNOWN" }}</span><span class="s">USD since 00:00 UTC, an open trade counted</span></div>
+    <div><span class="k">Trades open</span><span class="v">{{ x.held }}</span><span class="s">one at a time</span></div>
+    <div><span class="k">Losing trades in a row</span><span class="v">{{ st.streak }}</span><span class="s">after {{ st.lock if st.lock is not none else "UNKNOWN" }} in a row the account is locked, and a new START does not open it</span></div>
+    {% if x.learning %}{% set lc = x.learning %}
+    <div><span class="k">Its record <span class="tag tag-sim">{{ lc.label }}</span></span><span class="v">{% if lc.trades %}{{ lc.net|signed }}{% else %}—{% endif %}</span><span class="s">{% if lc.trades %}USD net from {{ lc.trades }} demo trade(s) since START{{ lc.in_r }}: won {{ lc.won }}, lost {{ lc.lost }}{% else %}no demo trade closed yet{% endif %}{% if lc.sent %}; orders sent {{ lc.sent }}: filled {{ lc.filled }}, not filled {{ lc.expired }}{% if lc.rejected %}, refused {{ lc.rejected }}{% endif %}{% endif %}</span></div>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if principal.has("APPROVE_TRADE") %}
+  {% if x.can_start %}
+  {% if x.refused %}
+  <p class="card-attention"><strong>START is refused now:</strong> {{ x.refused.rstrip(".") }}.</p>
+  {% else %}
+  <form method="post" action="/gold/robot/{{ x.key }}/start" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <p>With your code, {{ nm }} starts{% if x.stopped_for_good %} a new run (the one that stopped for good ends){% endif %} on its demo's whole balance, {{ x.money|dec(2) if x.money is not none else "UNKNOWN" }} USD:</p>
+    <ul>
+      <li>each trade risks {{ p.risk_pct|plain }} % of its balance at that moment (now {{ x.first_risk|dec(2) if x.first_risk is not none else "UNKNOWN" }} USD), never more than {{ p.loss_cap|dec(2) }}; one trade at a time;</li>
+      <li>no new trade for the rest of the day once it has lost {{ p.day_pct|plain }} % of its balance at 00:00 UTC, or once another full loss would pass that: usually after three full losses in a day;</li>
+      <li>it stops for good {{ p.stop_pct|plain }} % below its best. Its best counts from this START, also after OFF;</li>
+      <li>after {{ b.loss_lock if b.loss_lock else "UNKNOWN" }} losing trades in a row the account is locked: that ends trading on this demo, and a new START does not open it again;</li>
+      <li>your news guard holds back its new trades, as Robot A's;</li>
+      <li>for its demo alone, the risk policy then allows up to {{ "{:,}".format(p.notional) }} USD of gold, on margin at up to {{ p.leverage|plain }} × its money. A sudden jump past the stop can cost more than the risk above.</li>
+    </ul>
+    <p class="muted">Virtual money. Robots A and B and their demos are not touched.</p>
+    <label for="code-start-{{ x.key }}">Authenticator code (asked every time)</label><input id="code-start-{{ x.key }}" name="code" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" required autocomplete="one-time-code">
+    <button type="submit">START {{ nm }}</button>
+  </form>
+  {% endif %}
+  {% endif %}
+  {% if x.can_resume %}
+  <form method="post" action="/gold/robot/{{ x.key }}/resume" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <p class="muted">It may trade again from the next signal. Today's loss, its best and its losing trades in a row still count.</p>
+    <label for="code-resume-{{ x.key }}">Authenticator code (asked every time)</label><input id="code-resume-{{ x.key }}" name="code" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" required autocomplete="one-time-code">
+    <button type="submit">RESUME {{ nm }}</button>
+  </form>
+  {% endif %}
+  {% if x.can_pause %}
+  <form method="post" action="/gold/robot/{{ x.key }}/pause" class="hero-actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="secondary">PAUSE {{ nm }}</button>
+    <span class="muted">It opens no new trade until you resume it. An open trade keeps the stop-loss and target Exness holds; its 24-hour exit still runs. No code needed.</span>
+  </form>
+  {% endif %}
+  {% if x.can_stop %}
+  <form method="post" action="/gold/robot/{{ x.key }}/off" class="hero-actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="secondary">{{ nm }} OFF</button>
+    <span class="muted">Its run ends. An open trade keeps the stop-loss and target Exness holds; its 24-hour exit no longer runs. No code needed.</span>
+  </form>
+  {% endif %}
+  {% endif %}
+  {% if x.decisions %}
+  <details><summary>Its last decisions (one every 15 minutes)</summary>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">Candle (UTC)</th><th scope="col">Decision</th><th scope="col">Why</th></tr></thead>
+    <tbody>{% for d in x.decisions %}<tr><td>{{ d.bar.strftime("%d %b %H:%M") }}</td><td>{{ d.action }}</td><td>{{ d.reasons[-1] if d.reasons else "—" }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  </details>
+  {% endif %}
+</section>
+{% endfor %}
 
 {% if cent %}
 <section class="card" aria-labelledby="cent-h">
   <h2 id="cent-h">Your 100 USD real account, simulated {{ label("SIMULATED") }}</h2>
-  <p>Exness has no Cent demo. So each robot's trades on its own Exness demo are replayed here on a 100 USD Exness Standard Cent book, the way a real account would have to take them: at most 1 % of its balance a trade for its first 100 trades (2 % after), in 0.01-ounce steps, never more than 3 % at risk at once, no new trade after a day's loss of 6 %, suspended 15 % below its best. A trade's result is the demo trade's own result an ounce. Not an account: nothing is sent or stored, and no limit, report or robot reads it. Assumed until a real Cent account is read: the 0.01-ounce smallest trade, and the demo's spread.</p>
+  <p>Exness has no Cent demo. So Robots A's and B's trades, each on its own Exness demo, are replayed here on a 100 USD Exness Standard Cent book, the way a real account would have to take them: at most 1 % of its balance a trade for its first 100 trades (2 % after), in 0.01-ounce steps, never more than 3 % at risk at once, no new trade after a day's loss of 6 %, suspended 15 % below its best. A trade's result is the demo trade's own result an ounce. Not an account: nothing is sent or stored, and no limit, report or robot reads it. Assumed until a real Cent account is read: the 0.01-ounce smallest trade, and the demo's spread.</p>
   <div class="scroll"><table>
-    <caption class="muted">Each robot's simulated 100 USD Cent book</caption>
+    <caption class="muted">Robots A and B: each robot's simulated 100 USD Cent book</caption>
     <thead><tr><th scope="col">Robot</th><th scope="col">Balance</th><th scope="col">Closed (won / lost)</th><th scope="col">Open</th><th scope="col">Refused</th><th scope="col">Worst fall</th><th scope="col">Typical smallest trade</th><th scope="col">A real account today</th></tr></thead>
     <tbody>
     {% for bk in cent %}

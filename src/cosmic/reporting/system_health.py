@@ -221,6 +221,16 @@ def terminal_part(
     return Part(label, fresh and off is None and not silent, at, detail)
 
 
+async def _share_robots(conn: AsyncConnection) -> list[robot_setup.Spec]:
+    """Robots C and D whose own demo account is open: before that, their terminal and books are
+    not set up yet, which is no fault."""
+    return [
+        spec
+        for spec in robot_setup.robots()
+        if spec.profile is not None and await robot_setup.own_account(conn, spec) is not None
+    ]
+
+
 async def _terminals(conn: AsyncConnection, now: datetime) -> list[Part]:
     reports = {
         r.bridge: (r.received_at, r.snapshot)
@@ -233,7 +243,11 @@ async def _terminals(conn: AsyncConnection, now: datetime) -> list[Part]:
         for r in await conn.execute(select(bridge_fast.c.bridge, bridge_fast.c.received_at))
     }
     out = []
-    for bridge, label in TERMINALS:
+    own = [
+        (s.bridge, f"{s.terminal.capitalize()} · {s.name}'s demo")
+        for s in await _share_robots(conn)
+    ]
+    for bridge, label in (*TERMINALS, *own):
         at, snap = reports.get(bridge, (None, None))
         out.append(terminal_part(label, at, lanes.get(bridge), snap, now))
     return out
@@ -297,6 +311,11 @@ async def _market_and_robots(conn: AsyncConnection, now: datetime) -> list[Part]
             out.append(Part(spec.name, False, last, f"stands still: {still}"))
             continue
         due = DECIDES.get(spec.name, timedelta(minutes=17))
+        if spec.profile is not None and last is None and now - m.granted_at <= due:
+            # Robots C and D just started: no fault before their first candle has completed
+            words = f"started {_ago(now, m.granted_at)}; it decides at the next 15-minute candle"
+            out.append(Part(spec.name, True, None, words))
+            continue
         deciding = last is not None and now - last <= due
         out.append(
             Part(
@@ -308,7 +327,9 @@ async def _market_and_robots(conn: AsyncConnection, now: datetime) -> list[Part]
                 + (" (the market is closed)" if closed else ""),
             )
         )
-    for alias, label in (("exness-demo-1", "Robot B"), ("exness-demo-2", "Robot A")):
+    books = [("exness-demo-1", "Robot B"), ("exness-demo-2", "Robot A")]
+    books += [(s.alias, s.name) for s in await _share_robots(conn)]
+    for alias, label in books:
         runs = (
             select(reconciliation_runs.c.started_at, reconciliation_runs.c.status)
             .join(accounts, accounts.c.id == reconciliation_runs.c.account_id)

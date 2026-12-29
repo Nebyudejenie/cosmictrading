@@ -4384,3 +4384,13 @@ ADR-061, addendum S151e1. C and D can decide, size and send; no route starts the
 - **Tests:** `tests/trading/test_robots_c_d_step.py` (the real loop and bridge program, terminals 1, 2, 4 and 5), `test_robots_c_d_speed.py` (statements prepared after a restart with four robots), `test_s151e_robots_a_b_unchanged.py` with its golden file (captured on 2f7114e's own code), `tests/unit/test_robots_c_d_standing.py`, `test_robots_c_d_turn.py`.
 - **Three independent reviewers** (money; the loop and the warm-up; the tests), findings verified by others: no P0, P1 or P2; five P3s fixed (the warm-up's 10 seconds could still cut off a read of C's or D's; four tests missing; two sentences here and in ADR-061 that said too much).
 - **Not measured:** real step times with four robots, terminals 4's and 5's price against terminal 2's, the web process with five trading bridges.
+
+## S151e2 — Robots C and D, part 5b: START, PAUSE, RESUME and OFF on their own cards (2026-12-28)
+
+ADR-061, addendum S151e2. The owner can start both; nothing starts them by itself.
+- **The four buttons** (`gold/trend_cd_start`, `/gold/robot/c|d/start|pause|resume|off`): START and RESUME with a code typed each time, PAUSE and OFF without one; each one transaction; an entry not sent yet is withdrawn before anything audited is written. The other OFF buttons withdraw theirs too.
+- **Their cards** on My Gold Auto-Trader, `/robots`, `/why`, the trader and Operations pages, the morning report, System health and the home page show their shares of the balance, never the amounts stored at START; UNKNOWN when a figure is not known.
+- **Two independent reviewers** (the buttons; the pages and messages): no P0 or P1; two P2s (an OFF pressed while a START commits left the new run going; Operations still said "in a later release") and three P3s, all fixed.
+- **A second, fresh review of the finished code** (security; locks and transactions; figures and words; tests): no P0 or P1. Fixed, each with a test that fails without it: the Auto-trader page's stops answered as done while a START committed (P2); "Stop all" could deadlock with the emergency stop (P2) and with the expiry sweep (P3); the permission was asked after the locks (P3). Words: a day with no room for another full loss said "waiting for a signal" (P2); the Auto-trader page, the home page and the 05:00 briefing said RUNNING for a paused or stopped C or D (P2); six P3s. The tests had seven gaps, now closed (no fault behind them).
+- **Tests:** `tests/trading/test_robots_c_d_start.py` (through the portal, the real loop, the bridge program and emulated terminals).
+- **Not measured:** as in S151e1.

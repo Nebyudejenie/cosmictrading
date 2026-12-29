@@ -6,40 +6,50 @@
 {% block content %}
 {% set m = b.mandate %}
 {% set t = b.totals %}
+{%- set sr = b.share %}{# Robots C and D: shares of their balance, never their run's stored amounts #}
 {% set close_word = "an hourly" if b.timeframe == "1h" else "a daily" %}
 {% if running|length > 1 or (running and not m) %}
 <nav class="card switcher" aria-label="Your auto-traders">
   <p><strong>{{ running|length }} auto-trader{{ "s" if running|length > 1 else "" }} run{{ "" if running|length > 1 else "s" }}</strong>, each on its own account:</p>
-  <ul class="plain">{% for r in running %}<li>{% if b.account and r.alias == b.account.alias %}<strong aria-current="page">{{ r.account_ref }}</strong>{% else %}<a href="/trader?account={{ r.alias|urlencode }}">{{ r.account_ref }}</a>{% endif %} · {{ r.rule }} on {{ r.bars }}</li>{% endfor %}</ul>
+  <ul class="plain">{% for r in running %}<li>{% if b.account and r.alias == b.account.alias %}<strong aria-current="page">{{ r.account_ref }}</strong>{% else %}<a href="/trader?account={{ r.alias|urlencode }}">{{ r.account_ref }}</a>{% endif %} · {{ r.rule_on }}</li>{% endfor %}</ul>
 </nav>
 {% endif %}
 <section class="hero" aria-labelledby="trader-title">
   <div class="hero-top">
     <h1 id="trader-title">Your auto-trader</h1>
     {% if m and m.mode == "ASK" %}<span class="pill pill-ask"><span class="dot" aria-hidden="true"></span>ASKS YOU FIRST</span>
-    {% elif m %}<span class="pill pill-on"><span class="dot" aria-hidden="true"></span>RUNNING</span>
+    {% elif m %}<span class="pill pill-on"><span class="dot" aria-hidden="true"></span>{{ "SWITCHED ON" if sr else "RUNNING" }}</span>
     {% elif b.ended and b.ended.status == "STOPPED" %}<span class="pill pill-ask"><span class="dot" aria-hidden="true"></span>STOPPED ITSELF</span>
     {% else %}<span class="pill pill-off"><span class="dot" aria-hidden="true"></span>OFF</span>{% endif %}
   </div>
   {% if b.account %}
-  <p class="hero-sub">{{ label("SIMULATED") }} {{ b.account_ref }} · {{ b.rule }} on {{ b.bars }}{% if m %} · valid until {{ m.expires_at|ts }}{% endif %}</p>
+  <p class="hero-sub">{{ label("SIMULATED") }} {{ b.account_ref }} · {{ b.rule_on }}{% if m %} · valid until {{ m.expires_at|ts }}{% endif %}</p>
   {% if m %}
   <div class="hero-grid">
+    {%- if sr %}
+    <div><span class="k">Its demo's equity now</span><span class="v">{% if b.equity is not none %}{{ b.equity|dec(2) }} {{ b.currency }}{% else %}UNKNOWN{% endif %}</span></div>
+    <div><span class="k">Most one trade can lose</span><span class="v">{{ sr.risk_pct|plain }} %</span><span class="s">of its balance a trade, at most {{ sr.loss_cap|dec(2) }}</span></div>
+    <div><span class="k">Stops for the day after losing</span><span class="v">{{ sr.day_pct|plain }} %</span><span class="s">of its balance at 00:00 UTC, or once another full loss would pass that</span></div>
+    <div><span class="k">Stops for good</span><span class="v">{{ sr.stop_pct|plain }} %</span><span class="s">below its best since START; <a href="{{ more_href }}">the amounts now are on its card</a></span></div>
+    {%- else %}
     <div><span class="k">Your money</span><span class="v">{% if m.capital %}{{ m.capital|dec(2) }} {{ b.currency }}{% else %}whole account{% endif %}</span></div>
     <div><span class="k">Most one trade can lose</span><span class="v">{{ m.max_loss_per_trade|dec(2) }}</span></div>
     <div><span class="k">Stops for the day after losing</span><span class="v">{{ m.day_limit|dec(2) }}</span></div>
     <div><span class="k">Stops for good after losing</span><span class="v">{{ m.total_limit|dec(2) }}</span><span class="s">lost so far {{ b.lost_total|dec(2) }}</span></div>
     <div><span class="k">Trade size</span><span class="v {{ 'neg' if b.sizing and b.sizing.half else '' }}">{{ "HALF" if b.sizing and b.sizing.half else "FULL" }}</span><span class="s">{% if b.sizing and b.sizing.half %}{{ b.sizing.drop|dec(2) }} below its best; full again below {{ (m.max_loss_per_trade * restore_below)|dec(2) }}{% else %}half after {{ (m.max_loss_per_trade * halve_after)|dec(2) }} below its best{% endif %}</span></div>
+    {%- endif %}
     <div><span class="k">Today</span><span class="v">{{ b.usage.trades_today }}{% if m.daily_cap is not none %}/{{ m.daily_cap }}{% endif %} trades{% if m.daily_cap is none %} (no daily cap){% endif %} · {{ b.usage.open_positions }}/{{ m.max_open_positions }} open or waiting</span></div>
   </div>
-  <p class="muted">{% if m.mode == "ASK" %}When a good moment comes, Telegram says <strong>TIME TO TRADE</strong>; it trades only after you approve with your code.{% else %}It trades by itself within these limits and tells you every trade on Telegram.{% endif %}{% if b.care %} Care level: {{ b.care|lower }}.{% endif %}</p>
+  <p class="muted">{% if m.mode == "ASK" %}When a good moment comes, Telegram says <strong>TIME TO TRADE</strong>; it trades only after you approve with your code.{% elif sr %}Whether it trades now, is paused or has stopped is on its own card. Telegram tells you every trade.{% else %}It trades by itself within these limits and tells you every trade on Telegram.{% endif %}{% if b.care %} Care level: {{ b.care|lower }}.{% endif %}</p>
   {% elif b.ended and b.ended.status == "STOPPED" %}
-  <p class="alert" role="status">It stopped itself on {{ b.ended.ended_at|ts }} to protect your money: {{ b.ended.end_reason }}. Open trades keep their stop. When you are ready, start it again; a new start begins a new total.</p>
+  <p class="alert" role="status">It stopped itself on {{ b.ended.ended_at|ts }} to protect your money: {{ b.ended.end_reason }}. Open trades keep their stop. When you are ready, start it again; {% if sr %}a new START, on its own card, counts its best from then{% else %}a new start begins a new total{% endif %}.</p>
+  {% elif sr %}
+  <p>It is off. {{ sr.label }} starts only with START on its own card, with your code.</p>
   {% else %}
   <p>It is off. Put in an amount of money and choose how careful it should be: it works out the rest.</p>
   {% endif %}
   <div class="hero-actions">
-    <a class="button" href="{{ more_href }}">{% if m %}Change money or settings{% else %}Start the auto-trader{% endif %}</a>
+    <a class="button" href="{{ more_href }}">{% if sr %}Open {{ sr.label }}'s card{% elif m %}Change money or settings{% else %}Start the auto-trader{% endif %}</a>
     {% if m and principal.has("APPROVE_TRADE") %}
     <form method="post" action="/trader/stop" class="inline-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -93,7 +103,7 @@
     {% endfor %}
     </tbody>
   </table></div>
-  {% else %}<p class="muted">No open trade. {% if m %}It waits for the rule's next signal.{% endif %}</p>{% endif %}
+  {% else %}<p class="muted">No open trade. {% if m and not sr %}It waits for the rule's next signal.{% endif %}</p>{% endif %}
 </section>
 
 {% if b.watch %}
@@ -164,6 +174,15 @@
 
 <section class="card how">
   <h2>How it works</h2>
+  {%- if sr %}
+  <ol>
+    <li><strong>It takes Robot A's signals</strong>, BUY and SELL: the 15-minute momentum turning with the 4-hour trend. It decides once every 15 minutes, one trade at a time.</li>
+    <li><strong>Each trade risks {{ sr.risk_pct|plain }} % of its balance</strong>, at most {{ sr.loss_cap|dec(2) }}, with its stop-loss and target held by Exness. Every trade still passes every risk check.</li>
+    <li><strong>It stops for the day</strong> after losing {{ sr.day_pct|plain }} % of its balance at 00:00 UTC, or once another full loss would pass that. It starts again by itself the next day.</li>
+    <li><strong>It stops for good</strong> {{ sr.stop_pct|plain }} % below its best since START.</li>
+  </ol>
+  <p class="muted">Demo money ({{ label("SIMULATED") }}). A forward test, not a proven edge. Past results do not promise future results.</p>
+  {%- else %}
   <ol>
     <li><strong>It watches</strong> its markets on {{ b.bars }}{% if b.timeframe == "1d" %} (it decides once a day, usually within the hour after 00:00 UTC){% endif %}, with the {{ b.rule }} rule.</li>
     <li><strong>When {% if is_breakout %}a price breaks out above its recent high{% else %}the rule turns long{% endif %}</strong>, it {% if m and m.mode == "ASK" %}asks you on Telegram (TIME TO TRADE){% else %}buys{% endif %}, sized so a loss at the stop stays within your limit, and places the stop with the order.</li>
@@ -173,5 +192,6 @@
     <li><strong>It switches itself off for good</strong> when its losses reach your total loss limit (ten losing trades' worth): it starts a trade only if a full loss on it and on the open ones stays within that limit.</li>
   </ol>
   <p class="muted">Demo money ({{ label("SIMULATED") }}). {% if b.timeframe == "1h" %}The rule was tested on daily bars; on hourly bars this is a forward test.{% else %}The rule runs on daily bars, as tested: still a forward test, not a proven edge.{% endif %} Past results do not promise future results.</p>
+  {%- endif %}
 </section>
 {% endblock %}

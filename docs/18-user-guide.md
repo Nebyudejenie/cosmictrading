@@ -11,7 +11,7 @@ For the person who runs COSMICTRADING QUANT and approves trades. It describes th
 
 ## 2. The command center (home page)
 
-**Your two robots come first (both on Exness since 30 Nov 2026).** The **Robot cockpit** shows each robot on its own Exness demo account, with virtual money:
+**Robots A and B come first (both on Exness since 30 Nov 2026).** The **Robot cockpit** shows each of them on its own Exness demo account, with virtual money:
 
 - **Robot A** (the 4-hour and 1-hour trend rule) on Exness demo 2, and **Robot B** (the 1-minute rule) on Exness demo 1;
 - for each: DEMO account, Exness connected or NOT REPORTING, MT5 ready, its status and why;
@@ -23,14 +23,14 @@ For the person who runs COSMICTRADING QUANT and approves trades. It describes th
 **The menu, gold on Exness only (since 6 Dec 2026):**
 - **Dashboard:** the robots and the statuses, each "yes" only on evidence.
 - **Gold analysis:** gold's price and candles from Exness, read on 1-minute to daily candles, and BUY, SELL or WAIT with the reasons.
-- **My Gold Auto-Trader:** both robots (START, PAUSE, their limits and records), the SIMULATED 100 USD Cent book, and the simulation.
+- **My Gold Auto-Trader:** your four robots (START, PAUSE, their limits and records), the SIMULATED 100 USD Cent book, and the simulation.
 - **Manual Trading:** your real Exness account, read-only, with your PDF plan's next trade.
 - **Exness demo:** your own Exness demo, where the portal's BUY and SELL are tested.
 - **Broker connections**, **AI**, **Risk settings** and **System health**.
 
 The rest is under **More**; the Binance pages are marked paused.
 
-**The robots, on My Gold Auto-Trader:**
+**Robots A and B, on My Gold Auto-Trader:**
 1. **START** (with your code): the robot sets itself up on its own Exness demo (its safety check, then its account) and starts by itself.
 2. **Learning mode on the demo:** it takes every signal by itself, within its loss limits; three losses in a row stop it for the rest of the day.
    Robot B takes at most 5 trades a day. Only filled trades count: an entry Exness requotes, lets expire or refuses never uses one up (your choice of 7 Dec 2026).
@@ -38,7 +38,26 @@ The rest is under **More**; the Binance pages are marked paused.
 4. **PAUSE** (no code needed): no new trades; open ones keep the stop-loss and take-profit Exness holds.
 5. On Telegram, `/robots` and `/why` say how each robot is doing, and why it did or did not trade.
 
-**The SIMULATED 100 USD Cent book:** both robots' Exness demo trades replayed on a 100 USD book at a real account's limits (1 % a trade for the first 100 trades, 2 % after; at most 3 % at risk at once; no new trade after a 6 % day). It is never an account and never trades: it shows what your 100 USD real account would have done with each robot's trades, and whether a real account would take them today.
+**Robots C and D (demo only).** They trade Robot A's rule on the same signals, just after Robot A, each on its own Exness demo with virtual money. Only their size and limits differ:
+
+| | Robot C (terminal 4) | Robot D (terminal 5) |
+|---|---|---|
+| Risk a trade | 2 % of its balance, at most 200 USD | 10 % of its balance, at most 1,000 USD |
+| Stopped for today after losing | 6 % of its balance at 00:00 UTC (or when another full loss would pass that) | 30 % of its balance at 00:00 UTC (the same) |
+| Stopped for good | 50 % below its best | 80 % below its best |
+
+Each has its own card on My Gold Auto-Trader, with these limits in USD now. A figure the system does not know shows as UNKNOWN.
+1. **START** (with a new code each time) works once its demo account is open. It uses the demo's whole balance. If START is refused, the card says why. Near a full minute the robots are deciding, so it may ask you to press again in about ten seconds.
+2. **PAUSE** (no code): no new trades. An open trade keeps the stop-loss and target Exness holds, and still closes after 24 hours. **RESUME** needs a new code too.
+3. **OFF** (no code): the run ends. An open trade keeps its stop-loss and target at Exness, but the 24-hour exit no longer runs. You can START again once that trade has closed.
+4. **Stopped for today** ends by itself at 00:00 UTC. You do nothing. Usually three full losses in one day are enough: what is left of the day's limit is then less than one more full loss, and the card says so.
+5. **Stopped for good** does not end by itself. Only a new START, with your code, begins again, and its best then counts from that START.
+6. **Ten losing trades in a row** lock that demo's account (the number is in your risk policy). Neither RESUME nor a new START opens it again.
+7. **Money you add** to its demo while it runs is not traded until you press OFF and START again.
+
+Pausing Robot A, or switching it off, does not stop C or D. On the **Auto-trader** page, the button **Stop all** does stop them too.
+
+**The SIMULATED 100 USD Cent book:** Robots A's and B's Exness demo trades replayed on a 100 USD book at a real account's limits (1 % a trade for the first 100 trades, 2 % after; at most 3 % at risk at once; no new trade after a 6 % day). It is never an account and never trades: it shows what your 100 USD real account would have done with each robot's trades, and whether a real account would take them today.
 
 **The simulation** (SIMULATED; nothing is sent to a broker):
 1. Write **your amount** (for example $50). The simulation starts with it.
@@ -156,7 +175,9 @@ Exness is reached through MetaTrader 5 on the Windows virtual machine: one termi
 
 - terminal 1: Robot B's Exness demo;
 - terminal 2: Robot A's Exness demo;
-- terminal 3: your real Exness account, read-only (its bridge refuses every order), and your own Exness demo.
+- terminal 3: your real Exness account, read-only (its bridge refuses every order), and your own Exness demo;
+- terminal 4: Robot C's Exness demo;
+- terminal 5: Robot D's Exness demo.
 
 Keep MT5 signed in and the bridges running. If one stops, its robot shows NOT REPORTING and nothing new is sent. **Broker connections** lists your accounts and the terminals, each as Exness reports it.
 

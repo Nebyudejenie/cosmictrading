@@ -13,6 +13,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.core.errors import ConflictError, NotFoundError
+from cosmic.core.logs import get_logger
 from cosmic.core.money import ZERO
 from cosmic.db.schema_execution import trade_intents
 from cosmic.db.schema_gold import gold_hfm_decisions, gold_sim_accounts, gold_sim_decisions
@@ -29,6 +30,8 @@ from cosmic.gold import (
     robot_setup,
     sim,
     trend_buy,
+    trend_cd,
+    trend_cd_start,
     trend_sim,
     trend_test,
 )
@@ -38,6 +41,8 @@ from cosmic.trading import flags, mandates, venue_balance
 from cosmic.trading.accounts import get_account
 from cosmic.trading.brokers.mt5_bridge import ADAPTER_2, BRIDGE_2
 from cosmic.trading.policy import active_policy
+
+log = get_logger(__name__)
 
 # Statuses, in the owner's words (the directive of 2026-11-04).
 READY, RUNNING, WAITING = "READY", "RUNNING", "WAITING"
@@ -624,6 +629,193 @@ async def _smallest(
 
 
 @dataclass
+class ShareTrader:
+    """Robot C or Robot D on its own Exness demo (S151e, ADR-061), sized and stopped by shares of
+    its balance (``trend_cd.standing``): never by Robot A's terms or its run's stored amounts."""
+
+    spec: robot_setup.Spec
+    status: tuple[str, str]
+    account: Any | None = None
+    mandate: mandates.Mandate | None = None
+    setup: robot_setup.Setup | None = None
+    standing: trend_cd.Standing | None = None  # while it has a run
+    rules: controls.Controls | None = None
+    held: int = 0
+    decisions: list[Any] = field(default_factory=list)
+    learning: learning.Card | None = None
+    money: Decimal | None = None  # its demo's balance at Exness, from a fresh report only
+    apart: Decimal = ZERO  # put in since its START, which its run does not trade
+    refused: str | None = None  # why START would be refused now (asked only when ``can_start``)
+    readable: bool = True  # False: its figures failed to load; PAUSE and OFF still show
+
+    @property
+    def profile(self) -> trend_cd.RobotProfile:
+        return trend_cd.profile_of(self.spec.rule)
+
+    @property
+    def key(self) -> str:
+        """Its letter in its routes and its card's anchor."""
+        return self.spec.name[-1].lower()
+
+    @property
+    def stopped_for_good(self) -> bool:
+        return self.rules is not None and self.rules.status in controls.SHUT
+
+    @property
+    def can_start(self) -> bool:
+        """Its account is open and no run is going (one that stopped for good is replaced)."""
+        return self.account is not None and (self.mandate is None or self.stopped_for_good)
+
+    @property
+    def can_pause(self) -> bool:
+        return not self.readable or (
+            self.rules is not None and self.rules.status == controls.RUNNING
+        )
+
+    @property
+    def can_resume(self) -> bool:
+        """Paused, and its account is not locked (R08's lock stays: RESUME would trade nothing)."""
+        locked = self.standing is not None and self.standing.locked is not None
+        return self.rules is not None and self.rules.status == controls.PAUSED and not locked
+
+    @property
+    def can_stop(self) -> bool:
+        return not self.readable or self.mandate is not None
+
+    @property
+    def first_risk(self) -> Decimal | None:
+        """The most its first trade would risk, of its demo's money now."""
+        if self.money is None:
+            return None
+        return min(self.profile.loss_cap, trend_cd._share(self.money, self.profile.risk_pct))
+
+
+def _share_status(
+    spec: robot_setup.Spec,
+    setup: robot_setup.Setup,
+    account: Any | None,
+    m: mandates.Mandate | None,
+    ctl: controls.Controls | None,
+    st: trend_cd.Standing | None,
+    held: int,
+    silent: bool,
+    refused: str | None,
+) -> tuple[str, str]:
+    """Robot C's or D's one status and what it means: what stops it for longest first."""
+    if account is None:
+        return WAITING, f"{spec.name}'s own Exness demo sets itself up: {setup.text}"
+    if m is None or st is None:
+        return READY, (
+            f"{spec.name}'s own Exness demo is open; "
+            + ("START it below with your code" if refused is None else "START is refused now")
+        )
+    if ctl is None:
+        return ATTENTION, "its controls are missing: it opens nothing"
+    holds = f"{held} trade open at Exness, its stop-loss and target held by Exness"
+    no_exit = (
+        f"; {spec.terminal}'s bridge is not reporting: its 24-hour exit waits for it"
+        if held and silent
+        else ""
+    )
+    if ctl.status in controls.SHUT or st.breach is not None:
+        why = ctl.status_reason if ctl.status in controls.SHUT else st.breach
+        return (
+            ATTENTION if no_exit else STOPPED,
+            f"stopped for good: {why}" + (f" ({holds})" if held else "") + no_exit,
+        )
+    if st.locked is not None:  # before a pause: RESUME would not open it
+        return (
+            ATTENTION if no_exit else STOPPED,
+            st.locked.removeprefix("WAIT — ") + (f" ({holds})" if held else "") + no_exit,
+        )
+    if ctl.status != controls.RUNNING:
+        since = f" since {ctl.status_at:%d %b %H:%M} UTC" if ctl.status_at is not None else ""
+        return (
+            ATTENTION if no_exit else PAUSED,
+            f"paused{since}: {ctl.status_reason}; it opens no new trade until you resume it"
+            + (f" ({holds})" if held else "")
+            + (no_exit or ("; its 24-hour exit still runs" if held else "")),
+        )
+    if silent:
+        return ATTENTION, (
+            f"{spec.terminal}'s bridge is not reporting: no new trade; Exness holds the stop of an "
+            "open one"
+        )
+    if st.stopped_today is not None:
+        return WAITING, st.stopped_today.removeprefix("WAIT — ") + (f" ({holds})" if held else "")
+    if held:
+        return RUNNING, holds
+    if st.equity is None:
+        return ATTENTION, "its demo's equity is not known now: it opens nothing until it is"
+    if st.day_full is not None:
+        return WAITING, st.day_full
+    return WAITING, (
+        "waiting for the 15-minute momentum to turn with the 4-hour trend, BUY or SELL (Robot A's "
+        "rule); it decides once every 15 minutes, after Robot A"
+    )
+
+
+async def share_trader(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -> ShareTrader:
+    """Robot C's or Robot D's card."""
+    p = trend_cd.profile_of(spec.rule)
+    acct_id = await robot_setup.own_account(conn, spec)
+    account = None if acct_id is None else await get_account(conn, account_id=acct_id)
+    found = await robot_setup.running(conn, now, spec)
+    m = found[0] if found else None
+    x = ShareTrader(spec, (WAITING, ""), account, m, await robot_setup.status(conn, now, spec))
+    assert x.setup is not None
+    if account is not None:
+        x.money = await venue_balance.broker_balance(conn, account, now)
+    if account is not None and m is not None:
+        x.rules = await controls.get(conn, m.id)
+        x.standing = await trend_cd.standing(conn, p, account, m, now)
+        _, x.apart = await venue_balance.amounts(conn, account)
+        inst = await md.instrument_by_key(conn, home_of(account).gold)
+        x.held = len(await hfm_demo._held_entries(conn, account, inst.id, {str(m.id)}))
+        x.learning = await learning.card(conn, m)
+        x.decisions = list(
+            await conn.execute(
+                select(gold_hfm_decisions)
+                .where(gold_hfm_decisions.c.mandate_id == m.id)
+                .order_by(desc(gold_hfm_decisions.c.bar))
+                .limit(20)
+            )
+        )
+    if x.can_start:
+        x.refused = await trend_cd_start.refusal(conn, now, spec)
+    seen = await conn.scalar(
+        select(bridge_state.c.received_at).where(bridge_state.c.bridge == spec.bridge)
+    )
+    silent = seen is None or now - seen > BRIDGE_FRESH
+    x.status = _share_status(
+        spec, x.setup, account, m, x.rules, x.standing, x.held, silent, x.refused
+    )
+    return x
+
+
+async def share_traders(conn: AsyncConnection, now: datetime) -> list[ShareTrader]:
+    """Robots C and D, each read inside its own savepoint: a fault in one never takes down the
+    page that holds the other robots' PAUSE and OFF."""
+    out = []
+    for spec in robot_setup.robots():
+        if spec.profile is None:
+            continue
+        try:
+            async with conn.begin_nested():
+                out.append(await share_trader(conn, now, spec))
+        except Exception as exc:
+            log.warning("gold_share_card_failed", robot=spec.name, error=type(exc).__name__)
+            out.append(
+                ShareTrader(
+                    spec,
+                    (ATTENTION, "its figures could not be read now, so they are UNKNOWN"),
+                    readable=False,
+                )
+            )
+    return out
+
+
+@dataclass
 class Board:
     reading: analysis.Reading
     price: sim.Price | None
@@ -642,6 +834,7 @@ class Board:
     daily: DailyTrader | None = None  # the daily robot on the second HFM demo (S75)
     test: TestTrader | None = None  # the TEST robot on the second HFM demo (S98)
     robot_b: RobotBSetup | None = None  # S125: Robot B's own Exness demo, setting itself up
+    share: list[ShareTrader] = field(default_factory=list)  # Robots C and D (S151e)
     test_sim: trend_sim.Panel | None = None  # Robot A, the TEST robot, simulated (S102)
     # R08: an account takes no new trade after this many losses in a row; None when the risk
     # policy is unreadable (every risk check then fails closed, and the page still shows)
@@ -738,6 +931,7 @@ async def build(conn: AsyncConnection, now: datetime, amount: Decimal | None = N
     board.daily = await daily_trader(conn, now)
     board.test = await test_trader(conn, now)
     board.robot_b = await robot_b_setup(conn, now)
+    board.share = await share_traders(conn, now)
     board.test_sim = await trend_sim.panel(conn, now)
     try:
         board.loss_lock = (await active_policy(conn))[1].max_loss_streak

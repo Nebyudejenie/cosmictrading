@@ -171,7 +171,13 @@ async def _speed(conn: AsyncConnection, now: datetime, bridge: str = sim.BRIDGE)
         await conn.execute(
             select(order_events.c.detail, order_events.c.occurred_at)
             .join(orders, orders.c.id == order_events.c.order_id)
-            .where(orders.c.purpose == "ENTRY", order_events.c.detail.has_key("speed_total_ms"))
+            .join(accounts, accounts.c.id == orders.c.account_id)
+            .where(
+                orders.c.purpose == "ENTRY",
+                order_events.c.detail.has_key("speed_total_ms"),
+                # this cockpit is not Robots C's and D's (S151e): their orders have their cards
+                accounts.c.broker_adapter.notin_(list(mandates.ROBOT_CD_BY_ADAPTER)),
+            )
             .order_by(desc(order_events.c.occurred_at))
             .limit(1)
         )
@@ -325,6 +331,9 @@ class Panel:
     news_now: str | None = None
     news_next: str | None = None
     news_rule: str = news.RULE
+    # S151e: the robots with a run that this cockpit does not show (their name, their card's
+    # anchor): Robots A, C and D. Its tiles are Robot B's; it only points to their cards
+    others: list[tuple[str, str]] = field(default_factory=list)
 
 
 async def _open_trades(
@@ -372,6 +381,14 @@ async def _open_trades(
             )
         )
     return out
+
+
+async def _others(conn: AsyncConnection, now: datetime) -> list[tuple[str, str]]:
+    return [
+        (spec.name, robot_setup.card_of(spec.alias) if spec.profile is not None else "test-h")
+        for spec in robot_setup.robots()
+        if spec.rule not in mandates.GOLD_HFM_RULES and await robot_setup.running(conn, now, spec)
+    ]
 
 
 async def build(conn: AsyncConnection, now: datetime) -> Panel:
@@ -494,4 +511,5 @@ async def build(conn: AsyncConnection, now: datetime) -> Panel:
         by_account=report.by_account,
         news_now=in_window.words if in_window is not None else news.wait_reason(now),
         news_next=upcoming.words if upcoming is not None else None,
+        others=await _others(conn, now),
     )

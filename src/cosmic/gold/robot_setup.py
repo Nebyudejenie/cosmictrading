@@ -2,8 +2,8 @@
 robots: the owner's directive of 2026-11-28, "permanently migrate both Robot A and Robot B to
 Exness"). Robot B's own demo is an Exness demo on terminal 1 and Robot A's on terminal 2, each
 through that terminal's bridge, bound in its own config to that demo; Robot C's on terminal 4 and
-Robot D's on terminal 5 since S151d (ADR-061), which open but do not start: their START comes with
-their own cards (S151e). While the market data is
+Robot D's on terminal 5 since S151d (ADR-061), which open but do not start here: their START is on
+their own cards (``trend_cd_start``, S151e). While the market data is
 HFM's (``hfm_candles.FEED``), Robot A's own demo is its HFM demo on terminal 2, as before S125.
 
 Every minute (``gold.robot_setup``), for each robot whose own demo account is not open yet:
@@ -120,10 +120,9 @@ HOLDERS = {
     ADAPTER_EXNESS_5: "Robot D's",
     ADAPTER_EXNESS: "your own demo on terminal 3",
 }
-# Robots C and D until S151e: no START in any way (``arm``, ``_start``, ``Spec.start``).
-NO_START = (
-    "{name}'s START comes with its own card, in its own release: it trades nothing until then"
-)
+# Robots C and D: no START when ready, nor any START from here (``arm``, ``_start``,
+# ``Spec.start``): only their card's, with the owner's code (``trend_cd_start``, S151e).
+NO_START = "{name}'s START comes with its own card: it starts only with START there, with your code"
 _running = asyncio.Lock()  # one setup step at a time in the worker (a check takes seconds)
 
 Start = Callable[..., Awaitable[uuid.UUID]]
@@ -261,7 +260,7 @@ ROBOT_D = _own_demo(trend_cd.ROBOT_D, BRIDGE_EXNESS_5)
 
 def robots() -> tuple[Spec, ...]:
     """The robots that set their own demo up, at the market data's broker (``FEED``); Robot A
-    first. Robots C and D only open their accounts until S151e."""
+    first. Robots C and D only open their accounts here; their START is their card's."""
     if hfm_candles.FEED.broker == "HFM":
         return (ROBOT_A_HFM,)
     return (ROBOT_A, ROBOT_B, ROBOT_C, ROBOT_D)
@@ -270,9 +269,13 @@ def robots() -> tuple[Spec, ...]:
 def card_of(alias: str) -> str:
     """The anchor of a robot's own card on My Gold Auto-Trader, by its account (S141a, Qodo's
     review of PR #9): Robot B's own Exness card when the robot trades its account and the card is
-    shown (the market data is Exness's); HFM's section otherwise."""
+    shown (the market data is Exness's), Robots C's and D's own (S151e); HFM's section
+    otherwise."""
     if any(s.key == ROBOT_B.key and s.alias == alias for s in robots()):
         return "robot-b-h"
+    for s in robots():
+        if s.profile is not None and s.alias == alias:
+            return "robot-c-h" if s.key == ROBOT_C.key else "robot-d-h"
     return "hfm-h"
 
 
@@ -452,7 +455,7 @@ async def arm(
     """The owner's START when ready (their code is checked by the caller): the robot starts on
     its own demo the moment that demo is ready, with the terms kept here, once."""
     spec = spec or robot_a()
-    if spec.profile is not None:  # S151d: Robots C and D have no START yet
+    if spec.profile is not None:  # Robots C and D start only from their card
         raise ConflictError(NO_START.format(name=spec.name))
     if await running(conn, now, spec):
         raise ConflictError(f"{spec.name} is running already")
@@ -798,8 +801,8 @@ async def _tick(
             f"{upper} SETUP — {name}'s own demo account is open ({spec.alias}, {managed:,.2f} USD "
             + ("managed). " if spec.profile is None else "managed, its demo's whole balance). ")
             + (
-                f"{name} trades nothing until its START, with your code, which comes with its own "
-                "card."
+                f"{name} trades nothing until its START: press START {name} on its own card on "
+                "the gold page, with your code, when you want it to trade."
                 if spec.profile is not None
                 else f"{name} starts now: you approved it in advance."
                 if armed is not None

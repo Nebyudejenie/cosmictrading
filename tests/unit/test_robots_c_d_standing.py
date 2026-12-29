@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from cosmic.gold import trend_cd
+from cosmic.gold import board, robot_setup, trend_cd
 from cosmic.trading import context_builder
 
 NOW = datetime(2026, 12, 28, 12, 0, tzinfo=UTC)
@@ -83,6 +83,59 @@ async def test_its_day_ends_at_its_limit_to_the_cent(monkeypatch: pytest.MonkeyP
     assert near.stopped_today is None and near.room_today == D("0.01")
     at = await _standing(monkeypatch, equity="9400", today="-600")
     assert at.stopped_today is not None and at.stopped_today.startswith("WAIT — stopped for today")
+
+
+async def test_a_day_with_no_room_for_another_full_loss_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Three full losses end a day before its limit is reached: ``day_full`` says it exactly when
+    ``day_room`` would refuse a trade of its full size."""
+    d = await _standing(monkeypatch, ROBOT_D, equity="7290", today="-2710")
+    assert (d.room_today, d.risk_now, d.stopped_today) == (290, 729, None)
+    assert d.day_full == (
+        "290.00 of today's limit is left, less than one more full loss (up to 729.00): a "
+        "full-size trade waits until 00:00 UTC"
+    )
+    for p in (C, ROBOT_D):
+        for lost in range(0, 3100, 10):
+            s = await _standing(monkeypatch, p, equity=str(10_000 - lost), today=str(-lost))
+            assert s.risk_now is not None
+            refused = trend_cd.day_room(p, s.day_start, s.equity, s.risk_now)
+            said = s.stopped_today or s.day_full
+            assert (refused is None) == (said is None), (p.label, lost, refused, said)
+            assert s.stopped_today is None or s.day_full is None
+    unknown = await _standing(monkeypatch, today=None)
+    assert unknown.day_full is None
+
+
+async def test_its_card_says_first_what_stops_it_for_longest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec, setup = robot_setup.ROBOT_D, robot_setup.Setup("RUNNING", "")
+    run: Any = SimpleNamespace(id="x")
+
+    def ctl(status: str) -> Any:
+        return SimpleNamespace(status=status, status_reason="paused by the owner", status_at=None)
+
+    def shown(st: trend_cd.Standing, status: str = "RUNNING", held: int = 0) -> board.ShareTrader:
+        said = board._share_status(spec, setup, run, run, ctl(status), st, held, False, None)
+        return board.ShareTrader(spec, said, run, run, standing=st, rules=ctl(status), held=held)
+
+    full = await _standing(monkeypatch, ROBOT_D, equity="7290", today="-2710")
+    x = shown(full)
+    assert x.status[0] == board.WAITING and "a full-size trade waits until 00:00 UTC" in x.status[1]
+    assert shown(full, held=1).status[0] == board.RUNNING  # its open trade decides the day still
+    fine = await _standing(monkeypatch, ROBOT_D)
+    assert "waiting for the 15-minute momentum" in shown(fine).status[1]
+    over = await _standing(monkeypatch, ROBOT_D, equity="7000", today="-3000")
+    assert shown(over).status[0] == board.WAITING
+    assert "it starts again by itself at 00:00 UTC" in shown(over).status[1]
+    # paused, and its account locked meanwhile: RESUME would open nothing, so it is not offered
+    x = shown(fine, "PAUSED")
+    assert x.status[0] == board.PAUSED and x.can_resume
+    x = shown(await _standing(monkeypatch, ROBOT_D, streak=10), "PAUSED", held=1)
+    assert x.status[0] == board.STOPPED and "the account is locked" in x.status[1]
+    assert "1 trade open at Exness" in x.status[1] and not x.can_resume and x.can_stop
 
 
 async def test_its_best_is_never_below_the_money_it_started_with(

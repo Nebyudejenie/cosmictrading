@@ -297,14 +297,14 @@ async def test_their_demos_are_never_opened_by_hand(
     own setup opens each (S151d); the page shows no form, and its route refuses one."""
     from cosmic.web.routes.trading import SANDBOX_TEXT
 
-    assert "nothing uses it yet" in SANDBOX_TEXT[adapter]["note"]
+    assert "only after START on its own card" in SANDBOX_TEXT[adapter]["note"]
     clock = FrozenClock(datetime(2026, 12, 29, 10, 0, tzinfo=UTC))
     owner = await make_user(db, clock)
     async with client_for(create_app(settings, db=db, clock=clock)) as c:
         await full_login(c, owner, clock)
         page = (await c.get("/ops")).text
         assert f'name="adapter" value="{adapter}"' not in page
-        assert "Opened by the robot's own setup, in a later release; never by hand." in page
+        assert "Opened by the robot's own setup; never by hand." in page
         r = await c.post(
             "/ops/sandbox-account",
             data={
