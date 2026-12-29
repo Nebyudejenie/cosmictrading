@@ -43,6 +43,18 @@ def _open(name_zone_hours: tuple[str, ZoneInfo, time, time], t: datetime) -> boo
     return local.weekday() < 5 and opens <= local.time() < closes
 
 
+def open_sessions(t: datetime) -> list[tuple[str, datetime, datetime]]:
+    """The sessions open at ``t``, in their order, each with its hours that day (UTC)."""
+    out = []
+    for session in SESSIONS:
+        if _open(session, t):
+            name, zone, opens, closes = session
+            day = t.astimezone(zone).date()
+            began = datetime.combine(day, opens, zone).astimezone(UTC)
+            out.append((name, began, datetime.combine(day, closes, zone).astimezone(UTC)))
+    return out
+
+
 def weekend(t: datetime) -> bool:
     """Gold's weekly break, as HFM keeps it: from Friday 17:00 to Sunday 18:00 New York."""
     ny = t.astimezone(NEW_YORK)

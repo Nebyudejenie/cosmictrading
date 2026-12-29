@@ -26,7 +26,7 @@ Implementation: server-rendered HTML (Jinja2), one CSS file, no JavaScript frame
 
 - Private chats only; group/channel updates are ignored. The sender's immutable `from.id` must equal a linked user's `telegram_user_id`; otherwise the bot replies with nothing actionable. Since T1 that user must also be the owner (§3.2).
 - Linking: portal generates a one-time code (10 min) → `/link <code>` in a private chat. Since T1 only for the owner.
-- Commands: `/start` (the button menu), `/robots`, `/why`, `/status`, `/news`, `/approvals`, `/stop <reason>` (kill switch, with a confirm button), `/help`; `/gold` still answers.
+- Commands: `/start` (the button menu), the screens of §3.3 (`/status`, `/robots`, `/robot A`, `/trades`, `/today`, `/week`, `/health`, `/why A`, `/lasttrade A`, `/news`), `/approvals`, `/stop <reason>` (kill switch, with a confirm button), `/help`; `/gold` still answers.
 - Proposal message: plain summary — action, instrument, quantity, limit, account alias, key risk, expiry, status `PROPOSED` — with buttons `REVIEW DETAILS`, `EVIDENCE`, `COUNTERARGUMENTS`, `RISK`, `PORTFOLIO IMPACT`, `APPROVE EXACT TRADE`, `REJECT`, `REQUEST CHANGES`.
 - `APPROVE EXACT TRADE` → confirmation message restating exact quantity, instrument, side, account alias, order type, price constraint and permitted exits, plus `CONFIRM APPROVAL` (callback carries an opaque challenge reference) → if TOTP-in-chat is enabled (default), the bot asks for the 6-digit code → server-side approval. Any free text such as "ok" is ignored for approval purposes.
 - Status messages use explicit labels: `PROPOSED`, `APPROVED`, `SUBMITTED`, `ACKNOWLEDGED`, `PARTIALLY FILLED`, `FILLED`, `REJECTED`, `CANCELLED`, `UNKNOWN`, plus `SIMULATED` in paper mode.
@@ -37,8 +37,8 @@ Implementation: server-rendered HTML (Jinja2), one CSS file, no JavaScript frame
 
 - **Commands, and Telegram's command menu** (`set_my_commands`):
   - `/robots`: each robot's card, with Refresh and "Why no trade?" buttons. It shows status, balance at its broker, what a trade risks now, today, the open trade, the learning record and the last setup.
-  - `/why`: each robot's recent setups and what came of each (sent, refused by which check, waited and why), and what it waits for now.
-  - `/status`, `/approvals`, `/stop <reason>` and `/help` as before. `/gold` still answers; `/trader`, `/rehearsal` and `/golive` say which portal page has their board (T1).
+  - `/why` and `/status`: since T2 the bot's own screens (§3.3).
+  - `/approvals`, `/stop <reason>` and `/help` as before. `/gold` still answers; `/trader`, `/rehearsal` and `/golive` say which portal page has their board (T1).
   - Since T1 the bot serves the owner only, and the buttons open their screens in the same message (§3.2).
 - **The robots' own messages** (`notify/telegram/robots.robot_text`, for the robots' own demo accounts only) are short and plain:
   1. 🤖 sent: the robot, BUY or SELL, ounces, entry, stop, target, and what it can lose;
@@ -54,7 +54,7 @@ Implementation: server-rendered HTML (Jinja2), one CSS file, no JavaScript frame
 
 - **`/start` shows the menu** (so does `/help`, under its text):
   - groups See, Understand, Learn, Control and Alerts, each shown once it has a button;
-  - step 1: Robots now, Why no trade?, Status, News windows, Trades waiting for you, 🛑 Emergency stop.
+  - step 1: Robots now, Why no trade?, Status, News windows, Trades waiting for you, 🛑 Emergency stop; the others since then (§3.3).
 - **A pressed button opens its screen in the same message**, with 🔄 Refresh and ☰ Menu under it:
   - an unchanged screen sends nothing, and the button says "Up to date";
   - a message too old to edit gets a new one;
@@ -64,5 +64,30 @@ Implementation: server-rendered HTML (Jinja2), one CSS file, no JavaScript frame
 - **Owner only:** anyone else linked is told "This bot serves the owner only." for every command and button. Link codes are made only for the owner.
 - **Masking:** every message (answers, edited screens, alerts) shows a stored MT5 login, or any other bare number of 7+ digits, as "…" and its last four digits. Decimals, prices and the date in a trade code stay whole.
 - **The menu's 🛑 Emergency stop** asks once, with one CONFIRM button valid 3 minutes (the owner's choice: no code, so it is fast).
+
+### 3.3 What the owner can ask (T2 to T5, T7 and T9, the bot's plan; ADR-062, addenda)
+
+| Screen | Command | What it says |
+|---|---|---|
+| Status | `/status` | One screen: for each robot, running or why not, its balance at Exness, today, its open trade, its last decision and why; then the system's health, the gold price and the next news window |
+| Robots now | `/robots` | The robots' cards (§3.1), with a button for each robot's full card |
+| One robot's card | `/robot A` | Its rule in a sentence, what a trade risks now, its limits, its results today, this week and since its START, its worst fall |
+| Open trades | `/trades` | Each open trade of the robots: entry, price now, result in USD and R, how far its stop and target are, and whether Exness holds both |
+| Today, This week | `/today`, `/week` | Each robot's result and together, the best and the worst trade |
+| System health | `/health` | What is red first, with why; the green ones counted |
+| Why (no) trade | `/why`, `/why A` | Each robot's last decision in plain words; for one robot, its last six setups and what came of each |
+| Last trade | `/lasttrade`, `/lasttrade A` | Entry, exit, result, and why it ended |
+| Robot race | `/race` | The daily race's table now (T9), in the owner's time; before Robot C or D starts, Robots A and B, each from its own START |
+| Gold now | `/gold` | Exness's gold as the robots see it (T5): sell and buy price, the price gap and its usual, the day's high, low and range, the open sessions, the 4-hour and 1-hour trends and the 15-minute momentum of Robots A, C and D, Robot B's own two trends, and what each robot waits for |
+| Lesson of the day | `/lesson` | One of 30 fixed lessons a day (T7): risk, discipline, testing; an example on a 100 USD account and a question with three answers |
+| Explain a word | `/explain spread` | One of 30 trading words in simple English (T7), with an example on a 100 USD account |
+
+- **A robot's letter** is typed in any case (`/why b`, `/why robot b`) or pressed: A, B, C and D stand under each screen of one robot, the one shown marked, and Refresh keeps it.
+- **States in words, by the test the robot's own step uses:** running, paused by you, stopped for today, stands still, locked after losses in a row, stopped for good, switched off, not started, or running without its terminal's report.
+- **Never guessed:** a figure that is not known now says so. A balance is shown only from a report of the robot's own account, with the time of that report when it is older than a minute. The price is called DELAYED, with its time. A stop or target is "held" only by the broker's own record in a fresh report.
+- **The owner's own closes by hand** count in the money and apart from the robot's won, lost and R (S141c).
+- **The robots' day** runs from 03:00 to 03:00 of the owner's time (00:00 UTC, when their daily limits start again); the week from Monday 03:00.
+- **Facts, never advice:** no screen says where the price will go or what to do. `/gold` took the place of the old research board, which stays on the portal's Gold page. The lessons and words are fixed texts, written for this bot: no AI writes them, and an answer to a lesson is told and not stored.
+- **Not on Telegram:** order codes, rule versions, the watchdog's address and the backup bucket's name.
 
 The Telegram Mini App is deferred (ADR-021): the portal covers the same functions with less attack surface while the first release is built.

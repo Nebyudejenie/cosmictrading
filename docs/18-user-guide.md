@@ -36,7 +36,14 @@ The rest is under **More**; the Binance pages are marked paused.
    Robot B takes at most 5 trades a day. Only filled trades count: an entry Exness requotes, lets expire or refuses never uses one up (your choice of 7 Dec 2026).
 3. **Its size:** each robot sizes its own trades from its measured edge. While an edge is unproven that is a small probe: Robot B's smallest trade, and Robot A's 0.5 % of its money until 100 of its own demo trades show an edge.
 4. **PAUSE** (no code needed): no new trades; open ones keep the stop-loss and take-profit Exness holds.
-5. On Telegram, `/robots` and `/why` say how each robot is doing, and why it did or did not trade.
+5. On Telegram, press ☰ Menu (or type `/start`) and choose:
+   - **Status:** everything on one screen.
+   - **One robot's card**, **Open trades**, **Today**, **This week**, **Last trade**.
+   - **Why (no) trade:** what the robot last decided and why, in plain words.
+   - **Gold now:** the price, today's range and the trends the robots see. Facts, no advice.
+   - **Robot race:** the robots side by side.
+   - **System health** and **News windows**.
+   - **Lesson of the day** (one question; press your answer) and **Explain a word** (or type `/explain spread`).
 
 **Robots C and D (demo only).** They trade Robot A's rule on the same signals, just after Robot A, each on its own Exness demo with virtual money. Only their size and limits differ:
 
@@ -271,7 +278,7 @@ Use the **Audit** page: every proposal, decision, order step and mode change is 
 
 ## 11b. Gold
 
-- **Open Gold in the menu** (or send `/gold` on Telegram). It shows:
+- **Open Gold in the menu.** (On Telegram, `/gold` is another screen: Exness's gold as the robots see it.) It shows:
   - gold's price and how it moved;
   - whether it is trending, and how wild it is today;
   - which trading session is open now;

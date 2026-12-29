@@ -329,7 +329,7 @@ async def test_a_linked_user_who_is_not_the_owner_is_refused_everything(env: Env
     """T1 (the owner's rule of 2026-12-25): the bot serves the owner only. A viewer linked
     before that rule is refused every command and button, and acts on nothing."""
     from cosmic.identity.capabilities import Role
-    from cosmic.notify.telegram import menu
+    from cosmic.notify.telegram import menu, screens
     from cosmic.notify.telegram.handlers import OWNER_ONLY
     from tests.helpers import make_user
 
@@ -340,10 +340,10 @@ async def test_a_linked_user_who_is_not_the_owner_is_refused_everything(env: Env
         )
     h = TelegramHandlers(env.db, env.clock, env.settings, env.svc)
     p = await env.propose()
-    texts: tuple[str, ...] = ("/start", "/help", "/robots", "/why", "/status", "/news")
+    texts = ("/start", "/help", *(f"/{key}" for key in screens.SCREENS), "/robot a", "/why B")
     texts += ("/gold", "/approvals")
     texts += ("/stop someone is trading", "/trader", "123456", "hello")
-    presses = [menu.data(key) for key in ("robots", "why", "status", "news")]
+    presses = [menu.data(key) for key in screens.SCREENS] + [menu.data("why", "A")]
     presses += [menu.MENU, menu.APPROVALS, menu.STOP, "rb:r", "rb:w", "k", f"a:{p.intent_id}"]
     presses += [f"r:{p.intent_id}", f"v:{p.intent_id}:risk"]
     for text in texts:
@@ -402,23 +402,36 @@ async def test_robots_and_why_answer_with_their_buttons(env: Env) -> None:
     T1: a pressed button opens its screen in the same message; old buttons still work."""
     h, _ = await linked(env)
     helped = await h.handle(Update(TG_ID, TG_ID, "private", text="/help"))
-    assert helped[0].text.startswith("Your robots and your money, on demand:\n/robots")
+    assert helped[0].text.startswith("Your robots and your money, on demand:\n/status")
     robots = await h.handle(Update(TG_ID, TG_ID, "private", text="/robots"))
     assert "🤖 Robot A" in robots[0].text and "virtual money (demos)" in robots[0].text
     assert robots[0].buttons == [
+        [(f"Card {x}", f"m:robot:{x}") for x in "ABCD"],
         [("🔄 Refresh", "m:robots"), ("❓ Why no trade?", "m:why")],
         [("☰ Menu", "m:menu")],
     ]
     assert robots[0].edit is None  # typed: a new message
     why = await h.handle(Update(TG_ID, TG_ID, "private", callback_data="m:why", message_id=7))
-    assert why[0].text.startswith("🤖 Robot A: not running")
-    assert why[0].buttons == [[("🔄 Refresh", "m:why"), ("☰ Menu", "m:menu")]]
+    assert (
+        why[0].text.startswith("❓ Why (no) trade · ") and "⚪ Robot A: not started" in why[0].text
+    )
+    assert why[0].buttons == [
+        [(x, f"m:why:{x}") for x in "ABCD"],
+        [("🔄 Refresh", "m:why"), ("☰ Menu", "m:menu")],
+    ]
     assert why[0].edit == 7  # pressed: in place of the pressed message
-    for old in ("rb:r", "rb:w"):  # buttons on messages sent before T1
+    for old, begins in (("rb:r", "🤖 Robot A"), ("rb:w", "❓ Why")):  # on messages before T1
         (r,) = await h.handle(Update(TG_ID, TG_ID, "private", callback_data=old, message_id=8))
-        assert r.edit == 8 and r.text.startswith("🤖 Robot A")
+        assert r.edit == 8 and r.text.startswith(begins)
     again = await h.handle(Update(TG_ID, TG_ID, "private", callback_data="rb:r"))
     assert again[0].text.split("\n")[0] == robots[0].text.split("\n")[0]
-    for odd in ("rb:x", "m:nothing", "m:"):
+    # T2: one robot, typed in any case or pressed; its letter is marked and kept by Refresh
+    (typed,) = await h.handle(Update(TG_ID, TG_ID, "private", text="/why@CosmicBot robot b"))
+    (pressed,) = await h.handle(Update(TG_ID, TG_ID, "private", callback_data="m:why:B"))
+    assert typed.text == pressed.text and typed.text.startswith("❓ Robot B · ")
+    assert typed.buttons == pressed.buttons
+    letters, last = typed.buttons
+    assert ("· B ·", "m:why:B") in letters and ("🔄 Refresh", "m:why:B") in last
+    for odd in ("rb:x", "m:nothing", "m:", "m:news:A", "m:nothing:A"):
         (r,) = await h.handle(Update(TG_ID, TG_ID, "private", callback_data=odd))
         assert r.text == "Unknown action."

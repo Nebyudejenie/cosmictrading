@@ -33,7 +33,8 @@ from cosmic.identity.service import Principal, verify_totp_for_user
 from cosmic.notify.telegram import format as fmt
 from cosmic.notify.telegram import menu, screens
 from cosmic.notify.telegram.linking import link, principal_for_telegram
-from cosmic.reporting import decision, gold
+from cosmic.notify.telegram.screens.facts import letter_of
+from cosmic.reporting import decision
 from cosmic.trading import approvals, queries
 from cosmic.trading.proposals import get_intent, latest_packet
 from cosmic.trading.services import TradingServices
@@ -42,20 +43,31 @@ Button = tuple[str, str]
 log = get_logger(__name__)
 PENDING_TTL = timedelta(minutes=3)
 _CODE = re.compile(r"^\d{6}$")
-# S136: under /robots, to look again or ask why (T1: they open in the same message)
+# S136: under /robots, to look again or ask why (T1: they open in the same message); T3: each
+# robot's own card
 ROBOT_BUTTONS: list[list[Button]] = [
+    [(f"Card {label}", ref) for label, ref in menu.letters("robot")],
     [("🔄 Refresh", menu.data("robots")), ("❓ Why no trade?", menu.data("why"))],
     [("☰ Menu", menu.MENU)],
 ]
 HELP = (
     "Your robots and your money, on demand:\n"
+    "/status — everything on one screen: your robots, the system, the price, the next news\n"
     "/robots — your robots now: balance, what a trade risks, today, open trade, record\n"
-    "/why — why each robot did or did not trade\n"
-    "/status — is everything running\n"
+    "/robot A (or B, C, D) — one robot's card: its rule, risk, limits and results\n"
+    "/trades — the open trades: entry, stop, target and result now\n"
+    "/today and /week — what each robot made, and together\n"
+    "/race — the robots side by side: change, trades, wins, worst fall\n"
+    "/why A (or B, C, D) — why it did or did not trade; /why alone: all of them\n"
+    "/lasttrade — how the last trade went, and why it ended\n"
+    "/gold — gold as the robots see it: price, today's range, trends (facts, no advice)\n"
+    "/health — the system's parts, those that need a look first\n"
     "/news — the next news windows, in your time\n"
+    "/explain spread (or another word) — a trading word in simple English\n"
+    "/lesson — the lesson of the day, with a question\n"
     "/approvals — trades waiting for your decision\n"
     "/stop <reason> — emergency stop: no new trades (open trades keep their stops)\n"
-    "/start — the button menu, so you need not type. More: /gold.\n"
+    "/start — the button menu, so you need not type.\n"
     "Each robot trade is told as it happens: sent, filled or not (and why), and its result. "
 )
 OWNER_ONLY = "This bot serves the owner only."
@@ -190,10 +202,6 @@ class TelegramHandlers:
         screen = screens.SCREENS.get(cmd[1:]) if cmd.startswith("/") else None
         if screen is not None:
             return [await self._screen(u, p, screen, args, edit=False)]
-        if cmd == "/gold":
-            async with self.db.connect() as conn:
-                gold_board = await gold.build(conn, self.clock.now())
-            return [Reply(u.chat_id, "\n".join(gold.telegram_lines(gold_board)))]
         if cmd == "/approvals":
             return await self._approvals(u.chat_id)
         if cmd == "/stop":
@@ -223,12 +231,14 @@ class TelegramHandlers:
             args=args,
             cache=self._cache,
         )
-        below = ROBOT_BUTTONS if screen.key == "robots" else menu.under(screen.key)
+        letter = letter_of(args) if screen.by_robot else ""
+        below = ROBOT_BUTTONS if screen.key == "robots" else menu.under(screen.key, letter)
         return Reply(
             u.chat_id,
             shown.text,
             shown.buttons + below,
             edit=u.message_id if edit else None,
+            table=shown.table,
         )
 
     async def _approvals(self, chat_id: int) -> list[Reply]:
@@ -254,17 +264,19 @@ class TelegramHandlers:
         )
 
     async def _menu_press(self, u: Update, p: Principal, ref: str) -> list[Reply]:
-        """A menu button (``m:<key>``)."""
+        """A menu button: ``m:<key>``, ``m:<key>:A`` for one robot, or a word or an answer where
+        the screen takes one (``m:explain:spread``, ``m:lesson:12:2``)."""
         if ref == "menu":
             return [Reply(u.chat_id, menu.menu_text(), menu.menu_buttons(), edit=u.message_id)]
         if ref == "approvals":  # cards with their own buttons: new messages
             return await self._approvals(u.chat_id)
         if ref == "stop":  # a new message, so the menu stays
             return [self._stop(u, p, MENU_STOP_REASON)]
-        screen = screens.SCREENS.get(ref)
-        if screen is None:
+        key, _, args = ref.partition(":")
+        screen = screens.SCREENS.get(key)
+        if screen is None or (args and not (screen.by_robot or screen.takes_words)):
             return [Reply(u.chat_id, "Unknown action.")]
-        return [await self._screen(u, p, screen, "", edit=True)]
+        return [await self._screen(u, p, screen, args, edit=True)]
 
     async def _callback(self, u: Update, p: Principal, data: str) -> list[Reply]:
         kind, _, ref = data.partition(":")

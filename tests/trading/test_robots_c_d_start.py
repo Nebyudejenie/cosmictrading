@@ -48,6 +48,7 @@ from cosmic.trading.jobs import record_equity
 from cosmic.trading.policy import active_policy
 from cosmic.web.app import create_app
 from tests.helpers import client_for, csrf_from, full_login, principal_for
+from tests.telegram_screens import said
 from tests.trading.test_robots_c_d_step import (
     SPEC,
     TERMINAL,
@@ -268,10 +269,11 @@ async def _everywhere(p: Portal, key: str) -> dict[str, str]:
     assert (await p.c.get("/")).status_code == 200
     async with f.db.connect() as conn:
         out["robots"] = await telegram_robots.card(conn, now)
-        out["why"] = await telegram_robots.why(conn, now)
         out["morning"] = "\n".join((await morning.robot(conn, now, spec))[0])
         board = await autotrader.build(conn, now, spec.alias)
         out["lines"] = "\n".join(autotrader.telegram_lines(board, now))
+    for screen in ("status", "why", "robot"):
+        out[screen] = await said(f.db, f.h.env.clock, f.h.env.settings, screen, key)
     return out
 
 
@@ -312,12 +314,16 @@ async def test_every_page_and_message_shows_its_shares_never_its_stored_amounts(
         assert f"now at most {risk} USD" in shown["robots"]
         assert f"may still lose {day} today" in shown["robots"]
         assert f"Stops for good at {line} USD" in shown["robots"]
+        assert f"now at most {risk} USD" in shown["robot"]
+        assert f"(today {day} USD, {day} of it left)" in shown["robot"]
+        assert f"(at {line} USD; now 0 % below)" in shown["robot"]
         assert f"{pr.day_pct.normalize():f} % of its balance at 00:00 UTC a day" in shown["lines"]
         assert f"{pr.stop_pct.normalize():f} % below its best" in shown["lines"]
         # the day and total amounts stored at START are nobody's limits
         assert m.total_limit is not None
         for name in ("trader", "ops", "lines", "morning"):
             assert "stops for good after losing" not in shown[name].lower(), name
+        assert "its losses since START can pass" not in shown["robot"]
         for share in (pr.risk_pct, pr.day_pct, pr.stop_pct):
             assert f'<span class="v">{share.normalize():f} %</span>' in shown["trader"]
         assert f'href="/gold/sim#robot-{key.lower()}-h"' in shown["trader"]

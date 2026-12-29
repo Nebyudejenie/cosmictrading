@@ -85,6 +85,7 @@ from cosmic.trading.services import TradingServices
 from cosmic.web.app import create_app
 from tests.helpers import client_for, csrf_from, full_login, principal_for
 from tests.mt5_emulator import POSITION_TYPE_BUY, MT5Emulator
+from tests.telegram_screens import said
 from tests.trading.test_gold_m1 import _setup
 from tests.trading.test_gold_sim import World
 from tests.trading.test_gold_trend_test import RISING_HOURS, TURN_UP
@@ -451,7 +452,7 @@ async def test_robot_b_sets_up_its_own_exness_demo_and_takes_a_setup_there_by_it
         # S136: the owner's /robots and /why on Telegram, from the same records
         async with db.connect() as conn:
             robots_now = await telegram_robots.card(conn, h.env.clock.now())
-            why = await telegram_robots.why(conn, h.env.clock.now())
+        why = await said(db, h.env.clock, settings, "why")
         assert "🤖 Robot B · Exness demo · RUNNING" in robots_now
         # S137: its own size, never more than 10 % of its balance (or of its equity while its
         # open BUY is below its entry)
@@ -465,8 +466,8 @@ async def test_robot_b_sets_up_its_own_exness_demo_and_takes_a_setup_there_by_it
         assert "Record: 0 trade(s)" in robots_now and "LEARNING · DEMO" in robots_now
         assert "Last setup" in robots_now and "BUY, sent to the broker" in robots_now
         assert "🤖 Robot A · Exness demo" in robots_now  # not started: its setup stage
-        assert "🤖 Robot B · Exness demo" in why and "BUY: sent to the broker" in why
-        assert "🤖 Robot A: not running" in why
+        assert "🟢 Robot B: running" in why and "⚪ Robot A: not started: " in why
+        assert " BUY 1 oz: filled at " in why and ", open now" in why
 
 
 async def test_the_owner_moves_robot_b_to_10_percent_of_its_balance_with_their_code(

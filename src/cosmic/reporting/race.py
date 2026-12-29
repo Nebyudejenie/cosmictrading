@@ -26,7 +26,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Any
 
@@ -54,6 +54,7 @@ NOTE_WIDTH = 170  # each part of a robot's note, in characters
 ASIDE_FROM = Decimal("0.05")  # of its balance: money there that is not its own is said from here
 UNKNOWN = "?"
 NONE = "-"
+LATER = "CD"  # the race begins with the first START of one of these
 
 Move = tuple[datetime, Decimal]  # when the money it trades with was set anew, and by how much
 
@@ -101,21 +102,24 @@ class Racer:
         return self.made / self.began * 100
 
 
-async def starts(conn: AsyncConnection) -> dict[str, tuple[robot_setup.Spec, uuid.UUID, datetime]]:
-    """Each robot's own demo account and its first START there."""
+async def starts(
+    conn: AsyncConnection, *, newest: bool = False
+) -> dict[str, tuple[robot_setup.Spec, uuid.UUID, datetime]]:
+    """Each robot's own demo account and its first START there (its ``newest``, when asked)."""
+    pick = func.max if newest else func.min
     out = {}
     for spec in robot_setup.robots():
         home = await robot_setup.own_account(conn, spec)
         if home is None:
             continue
-        first = await conn.scalar(
-            select(func.min(trading_mandates.c.granted_at)).where(
+        at = await conn.scalar(
+            select(pick(trading_mandates.c.granted_at)).where(
                 trading_mandates.c.account_id == home,
                 trading_mandates.c.strategy_key == spec.rule,
             )
         )
-        if first is not None:
-            out[spec.name[-1]] = (spec, home, first)
+        if at is not None:
+            out[spec.name[-1]] = (spec, home, at)
     return out
 
 
@@ -348,7 +352,7 @@ async def _racing(
     """The robots that started, in their order, each with its start in the race; none before
     Robot C or D first started."""
     found = await starts(conn)
-    began = [at for key, (_, _, at) in found.items() if key in "CD"]
+    began = [at for key, (_, _, at) in found.items() if key in LATER]
     if not began:
         return []
     return [(spec, home, max(first, min(began))) for spec, home, first in found.values()]
@@ -356,6 +360,16 @@ async def _racing(
 
 async def racers(conn: AsyncConnection, now: datetime) -> list[Racer]:
     return [await racer(conn, now, spec, home, since) for spec, home, since in await _racing(conn)]
+
+
+async def side_by_side(conn: AsyncConnection, now: datetime) -> list[Racer]:
+    """The race when the owner asks for it (/race, T9): as the daily message has it; before
+    Robot C or D first started, the robots there are, each from its own newest START (the owner's
+    choice of 2026-12-25)."""
+    racing = await _racing(conn)
+    if not racing:
+        racing = list((await starts(conn, newest=True)).values())
+    return [await racer(conn, now, spec, home, since) for spec, home, since in racing]
 
 
 def _number(value: Decimal, sign: str = "") -> str:
@@ -381,15 +395,15 @@ def _names(robots: Sequence[str]) -> str:
     return " and ".join(x for x in (", ".join(robots[:-1]), robots[-1]) if x)
 
 
-def _leader(rows: list[Racer]) -> str:
+def _leader(rows: list[Racer], since: str) -> str:
     """Who is ahead, as the figures shown say it: level ones are all named."""
     shown = [(r.robot, _pct(r.change, "+")) for r in ranked(rows) if r.change is not None]
     first = [robot for robot, pct in shown if pct == shown[0][1]]
     if len(first) == len(shown):
         return "No robot is ahead yet."
     if len(first) == 1:
-        return f"First now: Robot {first[0]}, {shown[0][1]} since the start."
-    return f"Level in front: Robots {_names(sorted(first))}, {shown[0][1]} since the start."
+        return f"First now: Robot {first[0]}, {shown[0][1]} since {since}."
+    return f"Level in front: Robots {_names(sorted(first))}, {shown[0][1]} since {since}."
 
 
 def _trades(r: Racer) -> str:
@@ -407,18 +421,24 @@ def _day_number(began: datetime, now: datetime) -> int:
     return max((now.date() - began.date()).days, 0) + 1
 
 
-def _day(at: datetime) -> str:
-    return f"{at:%a} {at.day} {at:%b %H:%M} UTC"
+def _day(at: datetime, clock: str) -> str:
+    return f"{at:%a} {at.day} {at:%b %H:%M} {clock}"
 
 
-def message(rows: list[Racer], now: datetime) -> dict[str, Any]:
+def message(
+    rows: list[Racer], now: datetime, zone: tzinfo = UTC, clock: str = "UTC"
+) -> dict[str, Any]:
     """The message: its text, and which of its lines are the table (``table``: first and last,
     shown in one width by Telegram and the portal). At most 29 characters a table line, so a
-    phone never wraps it."""
-    began = min(r.since for r in rows)
+    phone never wraps it. In UTC as the report it follows, unless ``zone`` and its name
+    (``clock``) say otherwise (/race, T9)."""
+    now = now.astimezone(zone)
+    since = [(r.robot, r.since.astimezone(zone)) for r in rows]
+    began = min(at for _, at in since)
+    racing = any(r.robot in LATER for r in rows)
     head = [
-        f"🏁 Robot race · day {_day_number(began, now)} · {now:%Y-%m-%d %H:%M} UTC",
-        _leader(rows),
+        f"🏁 Robot race · day {_day_number(began, now)} · {now:%Y-%m-%d %H:%M} {clock}",
+        _leader(rows, "the start" if racing else "its own START"),
         "",
     ]
     order = ranked(rows)
@@ -432,8 +452,10 @@ def message(rows: list[Racer], now: datetime) -> dict[str, Any]:
         worst = NONE if r.worst is None else _number(r.worst, "+")
         table.append(f"{r.robot}{best:>10}{worst:>10}{_pct(r.fall):>8}")
     tail = [""]
-    late = [f"Robot {r.robot} since {_day(r.since)}" for r in rows if r.since > began]
-    tail.append(f"Counted since {_day(began)}" + (f"; {'; '.join(late)}" if late else "") + ".")
+    late = [f"Robot {robot} since {_day(at, clock)}" for robot, at in since if at > began]
+    tail.append(
+        f"Counted since {_day(began, clock)}" + (f"; {'; '.join(late)}" if late else "") + "."
+    )
     now_open = [f"{r.robot} {_number(r.open_now, '+')}" for r in rows if r.open_now is not None]
     if now_open:
         tail.append(f"Open now, not counted yet: {' · '.join(now_open)} USD.")
@@ -446,9 +468,20 @@ def message(rows: list[Racer], now: datetime) -> dict[str, Any]:
     tail += [
         "Change: what the closed trades made of the money it started with. Fall: the deepest fall "
         "below its best so far. Amounts in USD.",
-        f"A, C and D follow the same signals: A risks the least on a trade, {risks} of the "
-        "balance. B has its own rule.",
-        "Demo accounts, virtual money: the race shows what more risk does, not that a rule earns.",
+        *(
+            (
+                f"A, C and D follow the same signals: A risks the least on a trade, {risks} of "
+                "the balance. B has its own rule.",
+                "Demo accounts, virtual money: the race shows what more risk does, not that a "
+                "rule earns.",
+            )
+            if racing
+            else (
+                "Robots C and D join when you press their START: every robot is then counted from "
+                "the first of the two.",
+                "Demo accounts, virtual money: it shows what each has done, not that a rule earns.",
+            )
+        ),
     ]
     lines = head + table + tail
     return {"text": "\n".join(lines), "table": [len(head), len(head) + len(table) - 1]}

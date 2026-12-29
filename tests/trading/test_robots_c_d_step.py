@@ -36,6 +36,7 @@ from cosmic.trading.brokers.mt5_bridge import (
 from cosmic.worker.registry import Registry
 from tests.helpers import principal_for
 from tests.mt5_emulator import MT5Emulator
+from tests.telegram_screens import said
 from tests.trading.robots_a_b_story import learning_run
 from tests.trading.test_gold_m1 import _setup
 from tests.trading.test_gold_trend_test import FALLING_HOURS, RISING_HOURS, TURN_DOWN, TURN_UP
@@ -283,7 +284,9 @@ async def test_a_then_c_then_d_take_the_same_signal_each_at_its_own_size(
     assert len(await f.orders()) == 3
 
 
-async def test_c_and_d_hold_one_trade_and_close_it_after_24_hours(four: Any) -> None:
+async def test_c_and_d_hold_one_trade_and_close_it_after_24_hours(
+    four: Any, settings: Settings
+) -> None:
     f = await four("CD")
     await f.quarter()
     await f.tick("C", "D")
@@ -302,6 +305,9 @@ async def test_c_and_d_hold_one_trade_and_close_it_after_24_hours(four: Any) -> 
     for key in "CD":
         assert (await f.decided(key)).action == "EXIT"
         assert not f.emus[TERMINAL[key]].positions
+        # and the bot says that it was its rule that closed it
+        told = await said(f.db, f.h.env.clock, settings, "lasttrade", key)
+        assert "Why it ended: it was still open after 24 hours, so the robot closed it" in told
 
 
 async def test_a_paused_stopped_off_or_failing_leaves_c_and_d_trading(

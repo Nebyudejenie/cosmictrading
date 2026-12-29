@@ -45,3 +45,28 @@
 - A bare 7-digit or longer number in a message (an order ID, a ticket) now shows only its last four digits. The full number stays in the portal.
 - Nothing trades differently: no limit, check, mode or order route changes, and no real account is touched. The emergency stop does what it did.
 - Steps 2 to 5 (more screens, control with `/pause`, `/resume` and `/stop`, alerts) follow the approved plan, each in its own slice with the owner's deploy.
+
+## Addendum T2 (2026-12-29): the screens to see and understand (steps 2 to 4 of the plan)
+
+- **Context:** the owner's list of 2026-12-25: `/status`, `/trades`, `/robot A`, `/today`, `/week`, `/health`, `/why A`, `/lasttrade`. All read only, so they go out in one release.
+- **Decision:**
+  1. Each screen is one file and one line in the registry, with step 1's guards. A screen of one robot takes its letter; the letters are buttons under it.
+  2. **One reading of a robot** (`screens/facts`): its state comes from the functions its own step judges by (its day's stop, its account's lock, the check that its terminal reports its own account), so no screen can say another state than the robot's.
+  3. **Reasons in plain words** (`screens/words`): each reason a robot can write has its sentence. One that is not known there is shown as recorded, without its tag and version: never hidden, never guessed. A test reads the robots' code and fails if a reason would show a tag, a version or a UTC time.
+  4. **Why a trade ended** is read from the orders that closed it, never worked out from its result. A trade the owner ended by hand, in whole or in part, shows no R and is no win or loss of the robot's.
+  5. **What a robot still holds** is read in one statement (`facts.holding`), tested equal to the morning report's own count, which asks again for every trade ever made.
+  6. A robot that cannot be read says UNKNOWN and hides no other (a savepoint each).
+  7. `/health` leaves out what belongs behind the portal's sign-in: the watchdog's address and the backup bucket's name and key, even in part.
+- **Consequences:** nothing trades differently; no migration; no new right. The old `/why` text goes out of `notify/telegram/robots.py`.
+
+## Addendum T5, T7 and T9 (2026-12-29): gold, words, lessons and the race (step 3 of the owner's plan)
+
+- **Context:** the rest of "understand and learn" in the plan approved on 2026-12-25: `/gold`, `/explain <word>`, `/lesson` and `/race`. Read only, one release. The daily lesson message comes with `/alerts` (step 5), where it can be switched off.
+- **Decision:**
+  1. **`/gold` is Exness's gold as the robots see it.** Each trend comes from the function its robot decides by: `trend_test.reading_now` for Robots A, C and D, and Robot B's last stored prediction. Looking never makes a prediction: that is the robot's to do, and the record is append-only. The old board (another market's daily candles) stays in the portal.
+  2. **The day's range** is counted from 00:00 UTC, as Exness's own daily candle and the robots' day: from 1-hour candles, because a finished one is the broker's own and has every price, while the forming daily candle is built from the reports.
+  3. **`/race` shows the daily message's own table.** Before Robot C or D first starts it shows the robots there are, each from the START of its newest run.
+  4. **Words and lessons are fixed texts in the code**, 30 of each, in simple English with a 100 USD account: no AI, no database, nothing stored about an answer. Each example's arithmetic is kept as data, and a test works it out again. The lesson of a day follows from the owner's date.
+  5. **Facts, never advice:** a test refuses phrases of advice or promise in every word and lesson.
+  6. A screen may now show lines in one width (a table) and may take a word after its name; both are part of the registry, for later screens too.
+- **Consequences:** nothing trades differently; no migration; no new right. `/gold` no longer runs the research replay on a press, which was the bot's heaviest answer.

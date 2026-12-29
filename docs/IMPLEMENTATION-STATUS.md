@@ -4406,3 +4406,27 @@ ADR-061, addendum S151f. One message a day with Robots A, B, C and D side by sid
 - **A second review, of those fixes and of the lock's words** (two views, each finding checked by another agent): no P0 or P1. Fixed: while a trade was closed in part, or one of Robot B's two, the money the race counts from was wrong (P2); the lock was told as final while a second trade of Robot B's could still end it (P2). P3s: no word of money put in while a trade is open, and "0.00 USD" on an emptied demo; Robot B's RESUME and the home page promising trades to a locked account; the morning report saying a locked robot "starts again by itself"; the lock's time and its one message after the owner changes the limit; a locked robot that is switched off shown as READY.
 - **Tests:** `tests/unit/test_robot_race.py` (the text, its width, escaping, figures not known), `tests/unit/test_robot_race_chart.py` (a sound PNG, its lines where the numbers say, the names apart, nothing cut off), `tests/trading/test_robot_race.py` (real robots and books: once a day, after the report, from the first START; the picture on Mondays alone; the deepest fall; money put in; a trade closed in part), `tests/trading/test_trade_books.py` (one of Robot B's two closed), `tests/trading/test_loss_lock.py` and `tests/unit/test_loss_lock.py` (the lock's words everywhere, its time, told once), `tests/integration/test_telegram_retries.py` (both through the real outbox, tried again as every message).
 - **Looked at:** three pictures drawn from invented numbers. **Not seen yet:** a real one, as neither C nor D has started.
+
+## T2 — The Telegram bot, steps 2 to 4: the screens to see and understand (2026-12-29)
+
+The "See" and "Understand" screens of the owner's bot plan (approved 2026-12-25), read only, so in one release. Built in waiting time. ADR-062, addendum T2; the screens are listed in `docs/11` §3.3.
+
+- **New screens** (`notify/telegram/screens`): `/status` (one screen for everything), `/robot A` (one robot's full card), `/trades`, `/today`, `/week`, `/health`, `/lasttrade`; `/why` rewritten, for one robot with its last six setups. The letters A, B, C and D are buttons under a screen of one robot.
+- **One reading of a robot** (`screens/facts`): its state, by the functions its own step judges by; each robot in its own savepoint. **What it still holds** in one statement (`facts.holding`), compared in a test with the morning report's own count.
+- **Plain words** (`screens/words`): every reason a robot can write has its sentence; an unknown one is shown as recorded, without its tag and version.
+- **Never guessed:** a balance only from a report of the robot's own account, with its time once it is over a minute old; "Exness holds its stop and its target" only from the broker's own record in a fresh report; the price is DELAYED.
+- **The owner's own closes by hand** count in the money, never as the robot's win, loss or R.
+- **Tests:** `tests/unit/test_telegram_see.py`, `test_telegram_words.py`, `test_telegram_results.py`, `test_telegram_menu.py`; `tests/trading/test_telegram_see.py` (four robots on every screen against their emulated terminals; how trades ended; the day's and the week's borders; a silent terminal; one robot that cannot be read; the statements each screen may ask for).
+- **Seen with production's data, read only (2026-12-29, 12:21 to 12:38 UTC):** each within Telegram's size; two wordings were corrected after it. **Not seen yet:** the screens on the owner's own Telegram.
+
+## T5, T7, T9 — The Telegram bot, step 3: gold, words, lessons and the race (2026-12-29)
+
+The rest of "understand and learn" in the owner's bot plan (approved 2026-12-25), read only, in one release. Built in waiting time. ADR-062, addendum T5, T7 and T9; the screens are listed in `docs/11` §3.3.
+
+- **`/gold`** (`screens/gold`): Exness's gold as the robots see it, in place of the old research board: sell and buy price (DELAYED), the price gap and its usual over 24 hours, the day's high, low and range from 00:00 UTC, the open sessions in the owner's time, each trend from the function its robot decides by, and what each robot waits for. It never makes a prediction.
+- **`/race`** (`screens/race`): the daily race message's own table, on demand; before Robot C or D first starts, Robots A and B, each from the START of its newest run (`race.side_by_side`).
+- **`/explain`** (`glossary`, `screens/learn`): 30 trading words in simple English, each with an example on a 100 USD account; other spellings are understood, and a word not known offers the nearest.
+- **`/lesson`** (`lessons`): 30 lessons (12 risk, 9 discipline, 9 testing), one a day by the owner's date, each with a question, three buttons and an answer to each. Nothing is stored.
+- **Shared parts:** a screen may show lines in one width (`Shown.table`), in the pressed message too, and may take a word after its name (`takes_words`).
+- **Tests:** `tests/unit/test_telegram_learn.py` (every example's arithmetic worked out again, no phrase of advice or promise, one right answer each, sizes, buttons), `tests/unit/test_telegram_menu.py`, `tests/trading/test_telegram_gold_and_race.py` (`/gold` against the emulated terminal's price, the stored candles and the robots' own functions, and with gold closed; `/race` before C and D start), `tests/trading/test_telegram_bot_t1.py` (a table in one width), `tests/trading/test_telegram_see.py` (the statements each may ask for).
+- **Seen with production's data, read only,** as T2's. **Not seen yet:** the screens on the owner's own Telegram.

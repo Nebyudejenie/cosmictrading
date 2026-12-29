@@ -11,7 +11,7 @@ from cosmic.notify.telegram import menu, screens
 from cosmic.notify.telegram.handlers import HELP, MOVED, command
 from cosmic.notify.telegram.mask import mask
 from cosmic.notify.telegram.runner import COMMANDS
-from cosmic.notify.telegram.screens import news
+from cosmic.notify.telegram.screens import facts, news
 from cosmic.notify.telegram.screens.common import (
     DATA_LIMIT,
     GROUPS,
@@ -37,27 +37,77 @@ def test_the_menu_s_buttons_are_telegram_s_size_and_each_opens_something() -> No
         kind, _, ref = d.partition(":")
         assert kind == menu.PREFIX and kind not in OTHER_PREFIXES
         assert ref in screens.SCREENS or d in (menu.APPROVALS, menu.STOP)
-    for key in screens.SCREENS:  # every screen's own buttons too
-        assert menu.fits(menu.under(key))
+    for key, screen in screens.SCREENS.items():  # every screen's own buttons too
+        assert menu.fits(menu.under(key)) and len(menu.under(key)) == 1 + screen.by_robot
     assert menu.fits([[("x", "y" * DATA_LIMIT)]]) and not menu.fits([[("x", "y" * 65)]])
     assert not menu.fits([[("x", "")]])
 
 
 def test_the_menu_shows_only_what_is_live_and_its_groups_in_order() -> None:
     assert all(s.group in GROUPS for s in screens.SCREENS.values())
-    assert set(screens.SCREENS) == {"robots", "why", "status", "news"}
+    assert list(screens.SCREENS) == [
+        *("status", "robots", "robot", "trades", "today", "week", "race", "health"),
+        *("why", "lasttrade", "gold", "news", "lesson", "explain"),
+    ]
     text = menu.menu_text()
     assert text.startswith("Your robots and your money.") and "your time (UTC+3)" in text
-    assert text.endswith("See · Understand · Control")  # Learn and Alerts come with their steps
+    assert text.endswith("See · Understand · Learn · Control")  # Alerts come with their step
     labels = [label for row in menu.menu_buttons() for label, _ in row]
-    assert labels[:5] == [
+    assert labels == [
+        "📋 Status",
         "🤖 Robots now",
-        "❓ Why (no) trade",
-        "🩺 Is everything running",
+        "🪪 One robot's card",
+        "📈 Open trades",
+        "📆 Today",
+        "🗓 This week",
+        "🏎 Robot race",
+        "🩺 System health",
         "🗳 Trades waiting for you",
+        "❓ Why (no) trade",
+        "🏁 Last trade",
+        "🥇 Gold now",
         "📅 News windows",
+        "🎓 Lesson of the day",
+        "📖 Explain a word",
+        "🛑 Emergency stop",
     ]
-    assert labels[-1] == "🛑 Emergency stop"
+
+
+def test_a_screen_of_one_robot_has_the_four_letters_and_marks_the_one_shown() -> None:
+    last = ("☰ Menu", "m:menu")
+    assert menu.under("why") == [
+        [("A", "m:why:A"), ("B", "m:why:B"), ("C", "m:why:C"), ("D", "m:why:D")],
+        [("🔄 Refresh", "m:why"), last],
+    ]
+    assert menu.under("robot", "B") == [
+        [("A", "m:robot:A"), ("· B ·", "m:robot:B"), ("C", "m:robot:C"), ("D", "m:robot:D")],
+        [("🔄 Refresh", "m:robot:B"), last],  # the same robot again, not all of them
+    ]
+    assert menu.under("today") == [[("🔄 Refresh", "m:today"), last]]
+    assert [k for k, s in screens.SCREENS.items() if s.by_robot] == ["robot", "why", "lasttrade"]
+
+
+@pytest.mark.exness_market  # four robots, as shipped
+@pytest.mark.parametrize(
+    ("said", "letter"),
+    [
+        ("a", "A"),
+        (" D ", "D"),
+        ("robot c", "C"),
+        ("Robot B", "B"),
+        ("", ""),
+        ("e", ""),
+        ("ab", ""),
+        ("robot", ""),
+        ("1; DROP TABLE", ""),
+    ],
+)
+def test_a_robot_is_named_by_its_letter_and_anything_else_is_no_robot(
+    said: str, letter: str
+) -> None:
+    assert facts.letter_of(said) == letter
+    spec = facts.spec_of(said)
+    assert (spec.name if spec else "") == (f"Robot {letter}" if letter else "")
 
 
 @pytest.mark.parametrize(
@@ -77,11 +127,12 @@ def test_a_command_and_what_follows_it(typed: str, found: tuple[str, str]) -> No
 
 def test_the_command_list_and_the_help() -> None:
     names = [c for c, _ in COMMANDS]
-    assert names[:3] == ["robots", "why", "start"] and "news" in names
+    assert names[:3] == ["status", "robots", "start"]
+    assert set(screens.SCREENS) <= set(names)  # every screen can be typed too
     assert not set(names) & {m[1:] for m in MOVED}  # the old boards left Telegram
     assert all(c.islower() and c.isalpha() and 3 <= len(d) <= 256 for c, d in COMMANDS)
-    assert HELP.startswith("Your robots and your money, on demand:\n/robots — your robots now")
-    for said in ("/why", "/news", "/start", "/stop <reason>"):
+    assert HELP.startswith("Your robots and your money, on demand:\n/status — everything on one")
+    for said in (*(f"/{key}" for key in screens.SCREENS), "/start", "/stop <reason>"):
         assert said in HELP
     for gone in MOVED:
         assert gone not in HELP

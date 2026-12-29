@@ -33,6 +33,8 @@ from cosmic.market import jobs as market_jobs
 from cosmic.notify.alerts import Alert
 from cosmic.notify.telegram.handlers import Update
 from cosmic.notify.telegram.runner import notification_text
+from cosmic.notify.telegram.screens import SCREENS
+from cosmic.notify.telegram.screens.facts import LETTERS
 from cosmic.ops.incidents import Category, is_open, raise_incident
 from cosmic.reporting import daily, morning, periodic
 from cosmic.trading import connections
@@ -69,10 +71,8 @@ MOST_PAGES = 400  # a bound on the crawl, reported when reached (never silently)
 COMMANDS = (
     "/start",
     "/help",
-    "/robots",
-    "/why",
-    "/status",
-    "/news",
+    *(f"/{key}" for key in SCREENS),
+    *(f"/{key} {x}" for key, s in SCREENS.items() if s.by_robot for x in LETTERS),
     "/approvals",
     "/gold",
 )

@@ -26,6 +26,7 @@ from cosmic.notify.telegram.handlers import (
     TelegramHandlers,
     Update,
 )
+from cosmic.notify.telegram.screens import facts
 from cosmic.notify.telegram.screens.common import NOT_DONE, TEXT_LIMIT, Ask, Screen, Shown
 from cosmic.trading import authority
 from cosmic.trading.modes import Mode
@@ -48,19 +49,33 @@ class Bot:
         self.edit_fails = edit_fails
         self.sent: list[tuple[int, str]] = []
         self.edited: list[tuple[int, int, str]] = []
+        self.modes: list[str | None] = []  # how each was written: HTML only for a table
 
     async def send_message(
-        self, chat_id: int, text: str, reply_markup: Any = None, request_timeout: Any = None
+        self,
+        chat_id: int,
+        text: str,
+        reply_markup: Any = None,
+        request_timeout: Any = None,
+        parse_mode: str | None = None,
     ) -> None:
         self.sent.append((chat_id, text))
+        self.modes.append(parse_mode)
 
     async def edit_message_text(
-        self, text: str, *, chat_id: int, message_id: int, reply_markup: Any = None
+        self,
+        text: str,
+        *,
+        chat_id: int,
+        message_id: int,
+        reply_markup: Any = None,
+        parse_mode: str | None = None,
     ) -> None:
         if self.edit_fails is not None:
             method = EditMessageText(text=text, chat_id=chat_id, message_id=message_id)
             raise TelegramBadRequest(method=method, message=f"Bad Request: {self.edit_fails}")
         self.edited.append((chat_id, message_id, text))
+        self.modes.append(parse_mode)
 
 
 async def _store_login(env: Env, login: int, nickname: str) -> None:
@@ -103,6 +118,14 @@ async def test_a_pressed_screen_opens_in_place_and_an_unchanged_one_sends_nothin
     old = Bot("message can't be edited")  # too old, or deleted: a new message says it
     assert await runner.show(old, masker, pressed) is None  # type: ignore[arg-type]
     assert old.sent == [(TG_ID, "Robots now")]
+    # T9: a table stands in one width in the pressed message, in a new one and in its place
+    race = replace(pressed, text="Race\nA <1>\nB & 2\nend", table=(1, 2))
+    one_width = "Race\n<pre>A &lt;1&gt;\nB &amp; 2</pre>\nend"
+    for shown in (Bot(), Bot("message can't be edited")):
+        assert await runner.show(shown, masker, race) is None  # type: ignore[arg-type]
+        assert [t for *_, t in (*shown.edited, *shown.sent)] == [one_width]
+        assert shown.modes == ["HTML"]
+    assert bot.modes == old.modes == [None]
     typed = Bot()  # a reply to a typed command is always a new message
     assert await runner.show(typed, masker, replace(pressed, edit=None)) is None  # type: ignore[arg-type]
     assert typed.sent == [(TG_ID, "Robots now")] and typed.edited == []
@@ -199,14 +222,21 @@ async def test_every_screen_answers_the_owner_without_a_secret_or_an_account_num
     await _store_login(env, LOGIN, "Robot B's demo")
     h, _ = await linked(env)
     masker = runner.Masker(env.db)
-    for key, screen in screens.SCREENS.items():
-        (typed,) = await h.handle(Update(TG_ID, TG_ID, "private", text=f"/{key}"))
+    every = [
+        (key, screen, letter)
+        for key, screen in screens.SCREENS.items()
+        for letter in ("", *(facts.LETTERS if screen.by_robot else ""))  # T2: each robot's own
+    ]
+    assert len(every) == len(screens.SCREENS) + 12
+    for key, screen, letter in every:
+        h._presses.reset()  # the limit a minute is another test's
+        (typed,) = await h.handle(Update(TG_ID, TG_ID, "private", text=f"/{key} {letter.lower()}"))
         (pressed,) = await h.handle(
-            Update(TG_ID, TG_ID, "private", callback_data=menu.data(key), message_id=5)
+            Update(TG_ID, TG_ID, "private", callback_data=menu.data(key, letter), message_id=5)
         )
         for r in (typed, pressed):
-            assert r.text and r.text != NOT_DONE, key
-            assert len(r.text) <= TEXT_LIMIT and menu.fits(r.buttons), key
+            assert r.text and r.text != NOT_DONE, (key, letter)
+            assert len(r.text) <= TEXT_LIMIT and menu.fits(r.buttons), (key, letter)
             assert not contains_secret(r.text) and str(env.account_id) not in r.text, key
             assert str(LOGIN) not in await masker(r.text), key
         assert pressed.edit == 5 and typed.edit is None, key

@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -43,6 +44,7 @@ class Ask:
 class Shown:
     text: str
     buttons: list[list[Button]] = field(default_factory=list)
+    table: tuple[int, int] | None = None  # T9: its lines first..last are a table (one width)
 
 
 @dataclass(frozen=True)
@@ -56,11 +58,40 @@ class Screen:
     reads_db: bool = True
     cache_seconds: int = 0  # a heavy screen answers from its last reading for this long
     in_menu: bool = True
+    by_robot: bool = False  # it takes a robot's letter ("/why a"); its buttons are under it
+    takes_words: bool = False  # T7: something else may follow it: a word, a lesson's answer
+    refresh: bool = True  # False: a fixed text, the same however often it is read
 
 
 def your_time(at: datetime) -> str:
     """A moment as the owner reads it: "Sat 26 Dec 16:30 your time"."""
     return f"{at.astimezone(OWNER_ZONE):%a %d %b %H:%M} your time"
+
+
+def clock(at: datetime, now: datetime) -> str:
+    """The same, short, beside others on one screen: "16:30" today, else "Sat 26 Dec 16:30"."""
+    there = at.astimezone(OWNER_ZONE)
+    today = there.date() == now.astimezone(OWNER_ZONE).date()
+    return f"{there:%H:%M}" if today else f"{there:%a %d %b %H:%M}"
+
+
+def lasted(start: datetime, end: datetime) -> str:
+    """How long it took: "42 s", "12 min", "3 h 05 min", "2 days 4 h"."""
+    seconds = max(int((end - start).total_seconds()), 0)
+    if seconds < 60:
+        return f"{seconds} s"
+    minutes, hours, days = seconds // 60, seconds // 3600, seconds // 86_400
+    if hours == 0:
+        return f"{minutes} min"
+    if days == 0:
+        return f"{hours} h {minutes % 60:02d} min"
+    return f"{days} day{'s' if days != 1 else ''} {hours % 24} h"
+
+
+def signed(value: Decimal) -> str:
+    """A result in USD with its sign, to the cent: "+95.40", "-1,002.10"; "0.00" has none."""
+    cents = value.quantize(Decimal("0.01"))
+    return f"{cents:+,.2f}" if cents else "0.00"
 
 
 def fit(text: str) -> str:

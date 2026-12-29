@@ -138,9 +138,9 @@ def test_numbers_as_people_write_them() -> None:
 
 
 def test_the_command_menu_and_the_help_lead_with_the_robots() -> None:
-    assert [c for c, _ in COMMANDS][:2] == ["robots", "why"]
+    assert [c for c, _ in COMMANDS][:2] == ["status", "robots"]
     assert all(c.islower() and c.isalpha() and 3 <= len(d) <= 256 for c, d in COMMANDS)
-    assert HELP.startswith("Your robots and your money, on demand:\n/robots")
+    assert HELP.startswith("Your robots and your money, on demand:\n/status")
     assert "/why" in HELP and "/stop <reason>" in HELP
 
 
@@ -223,13 +223,10 @@ def _four_robots(
             id=account_id, kind="SANDBOX", broker_adapter=by_id[account_id].adapter
         )
 
-    async def last(_c: object, _m: object, setups: bool, n: int = 1) -> list[object]:
-        d = SimpleNamespace(at=NOW, decision="SELL", action="REFUSED", reasons=[f"refused: {LONG}"])
-        return [d] * n
-
     async def standing(_c: object, p: trend_cd.RobotProfile, *_: object) -> trend_cd.Standing:
         return _standing(p, **known)
 
+    setup = SimpleNamespace(at=NOW, decision="SELL", action="REFUSED", reasons=[f"refused: {LONG}"])
     card = learning.Card(learning.TREND, 123, 45, 78, D("-12345.67"), r_net=D("-12.34"))
     results = SimpleNamespace(today=D("-123.46"), floating=D("-45.67"))
     controls_now = SimpleNamespace(status="PAUSED", status_reason=LONG)
@@ -250,7 +247,7 @@ def _four_robots(
         (robots.loss_lock, "of", answer(lock)),
         (robots, "_balance", answer((D("9900.12"), D("9876.54"), False))),
         (robots.venue_balance, "amounts", answer((D("5900.12"), D("4000")))),
-        (robots, "_last", last),
+        (robots, "_last_setup", answer(setup)),
         (robots, "_last_size", answer(None)),
         (robots.cent_book, "books", answer([])),
         (
@@ -265,10 +262,8 @@ def _four_robots(
 async def test_four_robots_fit_one_message(monkeypatch: pytest.MonkeyPatch) -> None:
     _four_robots(monkeypatch)
     said = await robots.card(_Conn(), NOW)  # type: ignore[arg-type]
-    asked = await robots.why(_Conn(), NOW)  # type: ignore[arg-type]
-    assert len(said) <= 4096 and len(asked) <= 4096, (len(said), len(asked))
-    for text in (said, asked):
-        assert [f"🤖 Robot {x} · Exness demo" in text for x in "ABCD"] == [True] * 4
+    assert len(said) <= 4096, len(said)
+    assert [f"🤖 Robot {x} · Exness demo" in said for x in "ABCD"] == [True] * 4
     assert said.endswith("virtual money (demos).")
     assert "Robots A's and B's demo trades" in said
     d = said.split("🤖 Robot D")[1]
@@ -277,8 +272,6 @@ async def test_four_robots_fit_one_message(monkeypatch: pytest.MonkeyPatch) -> N
     assert "Stops for good at 2,050.10 USD (80 % below its best)" in d
     assert "4,000.00 USD of it was put in since START: it is not traded until OFF" in d
     assert "3,000.00" not in d and "1,000.00" not in d  # the amounts START stored
-    assert asked.split("🤖 Robot D")[1].count("• ") == 2  # Robots A's and B's: 6
-    assert asked.split("🤖 Robot B")[1].split("🤖")[0].count("• ") == 6
 
 
 async def test_robots_a_and_b_locked_never_only_running_nor_may_still_lose(

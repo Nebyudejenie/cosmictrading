@@ -346,7 +346,7 @@ class Panel:
     others: list[tuple[str, str]] = field(default_factory=list)
 
 
-async def _open_trades(
+async def open_trades(
     conn: AsyncConnection, held: list[tuple[uuid.UUID, Decimal]], bid: Decimal, ask: Decimal
 ) -> list[OpenTrade]:
     out = []
@@ -455,7 +455,7 @@ async def build(conn: AsyncConnection, now: datetime) -> Panel:
                 equity=Decimal(str(acct["equity"])) if acct.get("equity") is not None else None,
                 rules=ctl,
                 outcome=res,
-                open=await _open_trades(conn, held, bid, ask),
+                open=await open_trades(conn, held, bid, ask),
                 trades_today=int(trades_today or 0),
                 ticket=await predictions.waiting(conn, m.id, now, expire=False),
                 learning=await learning.card(conn, m) if learning.on(account) else None,

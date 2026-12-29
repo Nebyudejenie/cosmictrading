@@ -13,6 +13,7 @@ handlers or runner.
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 
 from sqlalchemy import text
 
@@ -20,7 +21,21 @@ from cosmic.core.clock import Clock
 from cosmic.core.config import Settings
 from cosmic.core.logs import get_logger
 from cosmic.db.engine import Database
-from cosmic.notify.telegram.screens import news, robots
+from cosmic.notify.telegram.screens import (
+    facts,
+    gold,
+    health,
+    lasttrade,
+    learn,
+    news,
+    periods,
+    race,
+    robot_card,
+    robots,
+    status,
+    trades,
+    why,
+)
 from cosmic.notify.telegram.screens.common import (
     GROUPS,
     NOT_DONE,
@@ -33,8 +48,25 @@ from cosmic.notify.telegram.screens.common import (
 log = get_logger(__name__)
 STATEMENT_TIMEOUT = "3s"
 
+# In the menu's order, group by group.
 SCREENS: dict[str, Screen] = {
-    s.key: s for s in (robots.ROBOTS, robots.WHY, robots.STATUS, news.NEWS)
+    s.key: s
+    for s in (
+        status.STATUS,
+        robots.ROBOTS,
+        robot_card.ROBOT,
+        trades.TRADES,
+        periods.TODAY,
+        periods.WEEK,
+        race.RACE,
+        health.HEALTH,
+        why.WHY,
+        lasttrade.LASTTRADE,
+        gold.GOLD,
+        news.NEWS,
+        learn.LESSON,
+        learn.EXPLAIN,
+    )
 }
 assert all(s.group in GROUPS for s in SCREENS.values())
 
@@ -65,6 +97,8 @@ async def show(
     cache: Cache | None = None,
 ) -> Shown:
     """The screen now, read-only and within Telegram's limits; never raises."""
+    if screen.by_robot:  # "a", "A" and "robot a" are one reading; anything else is no robot
+        args = facts.letter_of(args)
     key = (screen.key, args)
     if cache is not None and screen.cache_seconds:
         kept = cache.get(key, screen.cache_seconds)
@@ -82,7 +116,7 @@ async def show(
     except Exception as exc:  # a screen's trouble is told in fixed words, never as its error
         log.warning("telegram_screen_failed", screen=screen.key, error=type(exc).__name__)
         return Shown(NOT_DONE)
-    shown = Shown(fit(shown.text), shown.buttons)
+    shown = replace(shown, text=fit(shown.text))
     if cache is not None and screen.cache_seconds:
         cache.put(key, shown)
     return shown

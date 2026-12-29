@@ -4,13 +4,15 @@ so I never need to type commands").
 The menu lists the registered screens by group (See, Understand, Learn, Control, Alerts; a group
 with nothing live yet is not shown), plus what is not a screen: the trades waiting for a decision
 and the emergency stop. A press opens its screen in the same message (the runner edits it), with
-Refresh and Menu under it, so the chat is not flooded. Every button's data starts with ``m:``,
-which no other button of the bot uses (rb, v, a, p, r, rc, c, k), and fits Telegram's 64 bytes."""
+Refresh and Menu under it, so the chat is not flooded; under a screen of one robot (T2) stand the
+four robots' letters, ``m:why:A``. Every button's data starts with ``m:``, which no other button of
+the bot uses (rb, v, a, p, r, rc, c, k), and fits Telegram's 64 bytes."""
 
 from __future__ import annotations
 
 from cosmic.notify.telegram.screens import SCREENS
 from cosmic.notify.telegram.screens.common import DATA_LIMIT, GROUPS, Button
+from cosmic.notify.telegram.screens.facts import LETTERS
 
 PREFIX = "m"
 MENU = f"{PREFIX}:menu"
@@ -27,8 +29,13 @@ TITLE = (
 )
 
 
-def data(key: str) -> str:
-    return f"{PREFIX}:{key}"
+def data(key: str, args: str = "") -> str:
+    return f"{PREFIX}:{key}" + (f":{args}" if args else "")
+
+
+def letters(key: str, chosen: str = "") -> list[Button]:
+    """A button for each robot, opening this screen for it; the one shown now is marked."""
+    return [(f"· {x} ·" if x == chosen else x, data(key, x)) for x in LETTERS]
 
 
 def menu_buttons() -> list[list[Button]]:
@@ -48,9 +55,13 @@ def menu_text() -> str:
     return TITLE + "\n" + " · ".join(groups)
 
 
-def under(key: str) -> list[list[Button]]:
-    """The buttons under an opened screen: look again, or back to the menu."""
-    return [[("🔄 Refresh", data(key)), ("☰ Menu", MENU)]]
+def under(key: str, args: str = "") -> list[list[Button]]:
+    """The buttons under an opened screen: the robots' letters where it shows one robot, look
+    again (not under a fixed text), or back to the menu."""
+    screen = SCREENS[key]
+    again = [("🔄 Refresh", data(key, args))] if screen.refresh else []
+    last = [*again, ("☰ Menu", MENU)]
+    return [letters(key, args), last] if screen.by_robot else [last]
 
 
 def fits(buttons: list[list[Button]]) -> bool:

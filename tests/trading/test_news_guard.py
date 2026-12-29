@@ -21,12 +21,13 @@ from cosmic.db.schema_execution import orders, trade_intents
 from cosmic.db.schema_gold import gold_hfm_decisions
 from cosmic.db.schema_trading import bridge_commands
 from cosmic.gold import controls, hfm_demo, predictions, robot_setup, trend_test
-from cosmic.notify.telegram import robots as telegram_robots
+from cosmic.notify.telegram.screens.common import OWNER_ZONE
 from cosmic.reporting import morning
 from cosmic.trading import news
 from cosmic.trading.brokers.mt5_bridge import BRIDGE_EXNESS_1, BRIDGE_EXNESS_2
 from cosmic.web.app import create_app
 from tests.helpers import client_for, full_login
+from tests.telegram_screens import line, said
 from tests.trading.test_approved_exit import open_protected, propose_exit
 from tests.trading.test_gold_m1 import _setup
 from tests.trading.test_gold_trend_test import RISING_HOURS
@@ -104,10 +105,12 @@ async def test_robot_a_holds_a_signal_in_a_news_window_says_it_and_trades_after_
             monkeypatch.setattr(news, "RELEASES", (release,))
         assert f"<strong>News guard:</strong> {release.words}." in home
         assert f"News guard: {news.RULE}. Next: {ahead.words}." in quiet
-        # Its decision card says it, for the signal it held back...
-        async with db.connect() as conn:
-            card = await telegram_robots.why(conn, h.env.clock.now())
-        assert f"BUY, news window: {release.words}" in _robot_part(card, "Robot A")
+        # Its /why says it in plain words, for the signal it held back...
+        held_back = f"news window ({release.what}): no new trade until {_until(release)}"
+        why = await said(db, h.env.clock, settings, "why", "A")
+        assert " BUY: not traded: " + held_back in line(why, "Its last decision")
+        assert " BUY: not traded: " + held_back in line(why, "• ")  # and among its last setups
+        assert f"no new trade until {_until(release)} (news)" in why.split("\n")[1]
         # ...and for every decision in the window, a signal or not: here none.
         await _later(h, emus, int(timedelta(minutes=15).total_seconds()))
         await w.candles("1h", RISING_HOURS, 3.0)
@@ -115,9 +118,9 @@ async def test_robot_a_holds_a_signal_in_a_news_window_says_it_and_trades_after_
         await _later(h, emus, 1)
         assert await trend_test.decide(db, h.env.clock.now()) == [f"{m.id}:WAIT"]
         async with db.connect() as conn:
-            card = await telegram_robots.why(conn, h.env.clock.now())
             lines = await morning.news_lines(conn, h.env.clock.now())
-        assert f"waiting: news window: {release.words}" in _robot_part(card, "Robot A")
+        why = await said(db, h.env.clock, settings, "why", "A")
+        assert " waits: " + held_back in line(why, "Its last decision")
         assert any(line.endswith("(Robot A 1 signal)") for line in lines)  # signals only
         # After the window, the next signal is taken.
         await _later(h, emus, int(timedelta(minutes=30).total_seconds()))
@@ -132,10 +135,9 @@ async def _worker_kept_up(h: Any, m: Any) -> None:
     assert (await h.env.svc.reconciler.reconcile(m.account_id, trigger="test")).passed
 
 
-def _robot_part(card: str, name: str) -> str:
-    """One robot's part of the /why card."""
-    (part,) = [p for p in card.split("\n\n") if p.startswith(f"🤖 {name}")]
-    return part
+def _until(release: news.Release) -> str:
+    """When its window ends, on the owner's clock."""
+    return f"{release.end.astimezone(OWNER_ZONE):%H:%M}"
 
 
 async def test_a_robot_paused_in_a_news_window_says_both_and_the_window_held_nothing(
@@ -178,9 +180,9 @@ async def test_robot_b_holds_a_setup_in_a_news_window_and_takes_the_next_after_i
         assert await hfm_demo.decide(db, h.env.clock.now()) == [f"{m.id}:WAIT"]
         assert await _last_reason(db, m.id) == f"WAIT — news window: {release.words}"
         assert await _intents(db, m.id) == 0 and not emus[BRIDGE_EXNESS_1].positions
-        async with db.connect() as conn:
-            card = await telegram_robots.why(conn, h.env.clock.now())
-        assert f"news window: {release.words}" in _robot_part(card, "Robot B")
+        held_back = f"news window ({release.what}): no new trade until {_until(release)}"
+        why = await said(db, h.env.clock, settings, "why", "B")
+        assert held_back in line(why, "Its last decision")
         # A minute with no setup in the window: its card says the window too.
         await _later(h, emus, 60)
         await w.candles("15m", [3990 + 1.0 * i for i in range(120)], half=1.0)
@@ -188,9 +190,8 @@ async def test_robot_b_holds_a_setup_in_a_news_window_and_takes_the_next_after_i
         await w.candles("1m", [4000.0] * 120, 0.3)
         await _later(h, emus, 1)
         assert await hfm_demo.decide(db, h.env.clock.now()) == [f"{m.id}:WAIT"]
-        async with db.connect() as conn:
-            card = await telegram_robots.why(conn, h.env.clock.now())
-        assert f"waiting: news window: {release.words}" in _robot_part(card, "Robot B")
+        why = await said(db, h.env.clock, settings, "why", "B")
+        assert " waits: " + held_back in line(why, "Its last decision")
         # No estimate in the window: the record says the window too (Qodo's review of PR #13).
         ensure = predictions.ensure
 

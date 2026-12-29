@@ -98,11 +98,21 @@ def _markup(reply: Reply) -> InlineKeyboardMarkup | None:
 
 # Telegram's command menu (S136): what the owner sees when they type "/" or open the menu.
 COMMANDS = (
+    ("status", "Everything on one screen"),
     ("robots", "Your robots now: balance, risk, today, open trade"),
-    ("why", "Why each robot did or did not trade"),
     ("start", "The button menu"),
-    ("status", "Is everything running"),
+    ("robot", "One robot's card: add A, B, C or D"),
+    ("trades", "The open trades: entry, stop, target, result now"),
+    ("today", "What each robot made today"),
+    ("week", "What each robot made this week"),
+    ("race", "The robots side by side"),
+    ("why", "Why a robot did or did not trade"),
+    ("lasttrade", "How the last trade went"),
+    ("health", "The system's parts, the red ones first"),
+    ("gold", "Gold as the robots see it: price, range, trends"),
     ("news", "The next news windows, in your time"),
+    ("lesson", "The lesson of the day, with a question"),
+    ("explain", "A trading word in simple English: add the word"),
     ("approvals", "Trades waiting for your decision"),
     ("stop", "Emergency stop: no new trades (add a reason)"),
     ("help", "What this bot can do"),
@@ -142,6 +152,11 @@ def in_one_width(text: str, table: tuple[int, int]) -> str:
     return "\n".join([*head, "<pre>" + "\n".join(rows) + "</pre>", *tail])
 
 
+def written(text: str, r: Reply) -> tuple[str, dict[str, Any]]:
+    """The reply's masked text as Telegram gets it, a table's lines in one width."""
+    return (text, {}) if r.table is None else (in_one_width(text, r.table), {"parse_mode": "HTML"})
+
+
 async def send(bot: Bot, masker: Masker, r: Reply, **kw: Any) -> None:
     """One reply as a new message, masked."""
     text = await masker(r.text)
@@ -149,9 +164,8 @@ async def send(bot: Bot, masker: Masker, r: Reply, **kw: Any) -> None:
         photo = BufferedInputFile(r.photo, "robot-race.png")
         await bot.send_photo(r.chat_id, photo, caption=text, reply_markup=_markup(r), **kw)
         return
-    if r.table is not None:
-        text, kw = in_one_width(text, r.table), {**kw, "parse_mode": "HTML"}
-    await bot.send_message(r.chat_id, text, reply_markup=_markup(r), **kw)
+    text, how = written(text, r)
+    await bot.send_message(r.chat_id, text, reply_markup=_markup(r), **how, **kw)
 
 
 async def drawn(kind: str, payload: dict[str, Any]) -> bytes | None:
@@ -181,8 +195,9 @@ async def show(bot: Bot, masker: Masker, r: Reply) -> str | None:
     screen has not changed (nothing is sent: Refresh pressed twice never floods the chat)."""
     if r.edit is not None:
         try:
+            text, how = written(await masker(r.text), r)
             await bot.edit_message_text(
-                await masker(r.text), chat_id=r.chat_id, message_id=r.edit, reply_markup=_markup(r)
+                text, chat_id=r.chat_id, message_id=r.edit, reply_markup=_markup(r), **how
             )
             return None
         except TelegramBadRequest as exc:
