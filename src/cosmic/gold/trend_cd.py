@@ -1,5 +1,4 @@
-"""Robots C and D (S151c, ADR-061): Robot A's rule at a share of the balance, as code that
-no step trades with yet.
+"""Robots C and D (S151c, ADR-061): Robot A's rule at a share of the balance.
 
 The owner's request and answers of 2026-12-22: two robots on Robot A's rule and signals (its
 4-hour trend and 15-minute trigger, the same entries at the same time, so A, C and D compare
@@ -10,9 +9,9 @@ balance a trade, never more than 200 USD; Robot D on terminal 5 risks 10 %, neve
 demo limits (80 %, 500,000 USD of gold an order, margin up to 100 x), never real money. The
 governor is off for both, and they stand apart from Robot A's pause and stops.
 
-S151c is the library; S151d's setup (``robot_setup``) reads the profiles, and ``terms_for`` to
-judge the money a demo opens with. No START route and no step of the worker reaches this module
-yet (S151e). What it holds, each piece pure and tested where it can be:
+S151d's setup (``robot_setup``) reads the profiles, and ``terms_for`` to judge the money a demo
+opens with; their step (``trend_cd_step``, S151e) sizes and stops by it. No route calls ``start``
+yet, so neither can run. What it holds, each piece pure and tested where it can be:
 - each robot's profile (``PROFILES``): its settings from ``mandates.ROBOTS_CD``, its demo's
   name from the policy (``ROBOT_C_DEMO``, ``ROBOT_D_DEMO``) and its demo's own limits;
 - the terms its START grants (``terms_for``): its demo's whole balance as its money (as Robot
@@ -27,14 +26,17 @@ yet (S151e). What it holds, each piece pure and tested where it can be:
 - its daily stop (``day_limit``, ``day_room``): its share of its balance at 00:00 UTC, by the
   formula R08 uses (``AccountState.day_start_balance``, ``policy.share_of_day``), a ceiling one
   more full loss never passes (as Robots A's and B's daily limits, ``controls.day_room``);
-- its stop for good (``breaker``): its drop below its best since START, as Robot A's.
+- its stop for good (``breaker``): its drop below its best since START, as Robot A's;
+- all of these now, in one reading (``standing``), and its START (``start``).
 
-Prices (for S151e): C and D decide at the same Exness price as Robot A, and their own
+Prices: C and D decide at the same Exness price as Robot A, and their own
 terminals' prices are never written into the shared Exness quotes that every robot's checks read
 (S151a's isolation)."""
 
 from __future__ import annotations
 
+import contextlib
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
@@ -43,9 +45,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.core.config import Settings
 from cosmic.core.errors import ConflictError
+from cosmic.gold import controls, sim
 from cosmic.gold.trend_test import BelowBest
 from cosmic.identity.service import Principal
-from cosmic.trading import mandates
+from cosmic.trading import context_builder, mandates
 from cosmic.trading.accounts import Account
 from cosmic.trading.policy import (
     DEMO_NOTIONAL,
@@ -53,6 +56,7 @@ from cosmic.trading.policy import (
     ROBOT_C_DEMO,
     ROBOT_D_DEMO,
     AccountLimits,
+    RiskPolicyParams,
     active_policy,
     change_policy,
     share_of_day,
@@ -362,3 +366,131 @@ def breaker(p: RobotProfile, b: BelowBest) -> str | None:
         f"({b.best:,.2f}): {p.label} stops for good {p.stop_pct} % below its best; an open trade "
         "keeps the stop-loss and target its broker holds; it does not start again by itself"
     )
+
+
+@dataclass(frozen=True)
+class Standing:
+    """Its demo's money now against its own limits (S151e): the one reading its step, and what
+    shows it, judge by, so they never disagree. None: a figure is not known now."""
+
+    p: RobotProfile
+    equity: Decimal | None
+    balance: Decimal | None  # what its next trade's share is taken of (``balance_base``'s rule)
+    day_start: Decimal | None  # its balance at 00:00 UTC, as R08 has it
+    below: BelowBest | None
+    streak: int  # its account's losing trades in a row
+    lock: int | None  # as many lock the account (R08); None without a sound risk policy
+
+    @property
+    def risk_now(self) -> Decimal | None:
+        """The most a trade risks now: its share of its balance, never above its cap."""
+        if self.balance is None:
+            return None
+        return max(min(self.p.loss_cap, _share(self.balance, self.p.risk_pct)), ZERO)
+
+    @property
+    def day_limit(self) -> Decimal | None:
+        return day_limit(self.p, self.day_start)
+
+    @property
+    def lost_today(self) -> Decimal | None:
+        if self.day_start is None or self.equity is None:
+            return None
+        return max(self.day_start - self.equity, ZERO)
+
+    @property
+    def room_today(self) -> Decimal | None:
+        limit, lost = self.day_limit, self.lost_today
+        return None if limit is None or lost is None else max(limit - lost, ZERO)
+
+    @property
+    def stopped_today(self) -> str | None:
+        """Its daily limit reached: why it opens nothing more today (None while unknown)."""
+        limit, lost = self.day_limit, self.lost_today
+        if limit is None or lost is None or lost < limit:
+            return None
+        return day_room(self.p, self.day_start, self.equity, ZERO)
+
+    @property
+    def stop_line(self) -> Decimal | None:
+        """The equity at which it stops for good, in cents rounded up."""
+        if self.below is None:
+            return None
+        return (self.below.best * (100 - self.p.stop_pct) / 100).quantize(CENT, ROUND_UP)
+
+    @property
+    def breach(self) -> str | None:
+        return None if self.below is None else breaker(self.p, self.below)
+
+    @property
+    def locked(self) -> str | None:
+        """Its account's lock after losing trades in a row (R08; the owner keeps it on for both,
+        2026-12-28), in words; R08 itself is the lock."""
+        if self.lock is None or self.streak < self.lock:
+            return None
+        return (
+            f"WAIT — the account is locked: {self.streak} losing trades in a row (your limit is "
+            f"{self.lock}); it opens nothing more on this demo"
+        )
+
+
+async def standing(
+    conn: AsyncConnection,
+    p: RobotProfile,
+    account: Account,
+    m: mandates.Mandate,
+    now: datetime,
+    *,
+    policy: RiskPolicyParams | None = None,
+) -> Standing:
+    """Its standing now. ``policy``: the risk policy its caller already read; without it the
+    active one, and without a sound one its lock stays unknown (a page still shows)."""
+    if policy is None:
+        with contextlib.suppress(ConflictError):
+            _, policy = await active_policy(conn)
+    state = await context_builder.account_state(conn, account, now, policy=policy)
+    hwm, streak = await context_builder.loss_history(conn, account.id, since=m.granted_at)
+    balance = below = None
+    if state.equity is not None:
+        # as ``trend_test.below_best``: never below the money it started with
+        best = max(hwm if hwm is not None else state.equity, state.equity, m.capital or ZERO)
+        below = BelowBest(state.equity, best)
+        if state.unrealized_pnl is not None:
+            balance = min(state.equity, state.equity - state.unrealized_pnl)
+    return Standing(
+        p=p,
+        equity=state.equity,
+        balance=balance,
+        day_start=state.day_start_balance,
+        below=below,
+        streak=streak,
+        lock=None if policy is None else policy.max_loss_streak,
+    )
+
+
+async def start(
+    conn: AsyncConnection,
+    *,
+    p: RobotProfile,
+    account: Account,
+    principal: Principal,
+    money: Decimal,
+    now: datetime,
+    settings: Settings,
+) -> uuid.UUID:
+    """Its START, in the caller's one transaction, with the owner's code: its demo's own limits,
+    its mandate on ``money`` (its demo's whole balance) and its rules, all counted from the same
+    moment. No route calls it yet (its card comes with the next part of S151e)."""
+    await own_limits(conn, p=p, principal=principal, account=account, now=now, settings=settings)
+    granted = await mandates.grant(
+        conn, principal=principal, terms=terms_for(p, money), now=now, settings=settings
+    )
+    await controls.create(
+        conn,
+        controls.Controls(
+            granted, pause_after_losses=sim.PAUSE_AFTER_LOSSES, take_profit_r=Decimal(2)
+        ),
+        now=now,
+        actor=principal.actor,
+    )
+    return granted

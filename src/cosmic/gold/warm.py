@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
@@ -35,7 +35,17 @@ from cosmic.core.logs import get_logger
 from cosmic.core.money import ZERO
 from cosmic.db.engine import LANE_CONNECTIONS
 from cosmic.db.schema_execution import approvals, orders, trade_intents
-from cosmic.gold import controls, edge, hfm_demo, predictions, second_opinion, sim, trend_test
+from cosmic.gold import (
+    controls,
+    edge,
+    hfm_demo,
+    predictions,
+    second_opinion,
+    sim,
+    trend_cd,
+    trend_cd_step,
+    trend_test,
+)
 from cosmic.gold.home import of as home_of
 from cosmic.market import data as md
 from cosmic.market import hfm_candles
@@ -53,9 +63,18 @@ from cosmic.worker.context import WorkerContext
 log = get_logger(__name__)
 
 AT_MOST = timedelta(seconds=10)
-# The rules whose reads the warm-up knows: Robots A and B. Robots C's and D's come with their own
-# step (S151e); an unknown rule is never warmed with another robot's reads.
+# The rules whose reads the warm-up knows; an unknown one is never warmed with another's reads.
+# Robots A and B first, both rounds on both connections, exactly as without the others. Only then
+# Robots C and D (S151e): the first of them that runs, once, as both ask the same statements. No
+# read of theirs starts later than ``CD_LEFT`` before ``AT_MOST``; PostgreSQL ends any statement of
+# theirs after ``CD_READ_MS``, and ``AT_MOST`` does not cut them off, as a cut-off closes the
+# connection it falls on, one Robots A and B were just warmed on. Only a database that hangs is left
+# after ``CD_HANGS``, so the worker always starts.
 WARMED = frozenset({mandates.GOLD_TREND_BUY, mandates.GOLD_M1})
+WARMED_CD = (mandates.GOLD_TREND_C, mandates.GOLD_TREND_D)
+CD_LEFT = 2.0  # seconds
+CD_READ_MS = 400
+CD_HANGS = 10.0  # seconds after the last moment a read of theirs may start
 ROUNDS = 2  # the second finds every statement prepared, and its time shows it (the log)
 REFUSED = "25006"  # PostgreSQL's code for a write or a row lock in a READ ONLY transaction
 NO_ORDER = "ct-NO-ORDER-YET-E"  # a client order ID no order has: before a robot's first order
@@ -71,6 +90,8 @@ class Warmed:
     absent: int = 0  # no row, asked about an id that is no row's: no order yet
     failed: dict[str, str] = field(default_factory=dict)  # a read that raised, and what it raised
     ended: str | None = None  # why it ended early, or None
+    until: float | None = None  # ``time.monotonic()``: no read starts after it (Robots C and D)
+    skipped: int = 0  # reads not started for it: slower, never wrong
 
     def raised(
         self, what: str, exc: Exception, *, lock: bool = False, absent: bool = False
@@ -89,6 +110,9 @@ class Warmed:
             return
         self.failed.setdefault(what, f"{type(exc).__name__}: {exc}"[:200])
 
+    def late(self) -> bool:
+        return self.until is not None and time.monotonic() > self.until
+
     async def ask(
         self,
         what: str,
@@ -100,6 +124,9 @@ class Warmed:
     ) -> None:
         """One read: on ``conn`` in its own savepoint, so the next goes on after one that raised;
         without it, the read opens its own transaction."""
+        if self.late():
+            self.skipped += 1
+            return
         self.asked += 1
         try:
             if conn is None:
@@ -122,6 +149,11 @@ async def warm_up(ctx: WorkerContext) -> Warmed:
                     at = time.monotonic()
                     await _each_connection(ctx, w, LANE_CONNECTIONS)
                     w.rounds_ms.append(round((time.monotonic() - at) * 1000))
+        w.until = started + AT_MOST.total_seconds() - CD_LEFT
+        hangs = max(w.until - time.monotonic(), 0) + CD_HANGS
+        async with asyncio.timeout(hangs):
+            with ctx.db.own_lane(), ctx.db.read_only(at_most_ms=CD_READ_MS):
+                await _each_connection(ctx, w, LANE_CONNECTIONS, WARMED_CD)
     except Exception as exc:  # a database outage, a slow start: the robots start all the same
         w.ended = f"{type(exc).__name__}: {exc}"[:200]
     said: dict[str, Any] = {
@@ -130,6 +162,7 @@ async def warm_up(ctx: WorkerContext) -> Warmed:
         "asked": w.asked,
         "refused": w.refused,
         "absent": w.absent,
+        "skipped": w.skipped,
     }
     if w.ended is None and not w.failed:
         log.info("robots_warmed_up", **said)
@@ -138,21 +171,27 @@ async def warm_up(ctx: WorkerContext) -> Warmed:
     return w
 
 
-async def _each_connection(ctx: WorkerContext, w: Warmed, left: int) -> None:
+async def _each_connection(
+    ctx: WorkerContext, w: Warmed, left: int, rules: Collection[str] = WARMED
+) -> None:
     """The reads on the connection the lane gives now, the same one for each transaction because
     it gives the one used last; then, while that one is held, on the next."""
-    await _robots(ctx, w)
+    if w.late():
+        w.skipped += 1
+        return
+    await _robots(ctx, w, rules)
     if left > 1:
         async with ctx.db.connect():
-            await _each_connection(ctx, w, left - 1)
+            await _each_connection(ctx, w, left - 1, rules)
 
 
-async def _robots(ctx: WorkerContext, w: Warmed) -> None:
+async def _robots(ctx: WorkerContext, w: Warmed, rules: Collection[str] = WARMED) -> None:
     async with ctx.db.connect() as conn:
         running = await mandates.active_mandates(conn, ctx.clock.now())
-    for m in running:
-        if m.strategy_key not in WARMED:
-            continue
+    asked = [m for m in running if m.strategy_key in rules]
+    if rules is WARMED_CD:  # the first of them: the other asks the same statements
+        asked = sorted(asked, key=lambda m: WARMED_CD.index(m.strategy_key))[:1]
+    for m in asked:
         sent: tuple[Account, uuid.UUID, str] | None = None
         async with ctx.db.connect() as conn:
             try:
@@ -173,7 +212,8 @@ async def _order_reads(
     what the reads before the hand-off need: the account, its gold and the order's client ID."""
     now = ctx.clock.now()
     account = await get_account(conn, account_id=m.account_id)
-    home = home_of(account)
+    cd = trend_cd.PROFILES.get(m.strategy_key)
+    home = home_of(account) if cd is None else trend_cd_step.home_of(account)
     inst = await md.instrument_by_key(conn, home.gold)
     version, policy = await active_policy(conn)
     authority = await get_state(conn)
@@ -202,6 +242,15 @@ async def _order_reads(
         await ask("best", lambda: trend_test.below_best(conn, account, m, now))
         await ask("fast path", lambda: trend_test.lane_problem(conn, account, now))
         await ask("edge", lambda: edge.robot_a(conn, now))
+    elif cd is not None:  # Robot C or D (S151e)
+        its = cd
+        await ask("candle", lambda: hfm_candles.newest_complete(conn, "15m"))
+        await ask("candles", lambda: trend_test.reading_now(conn, now, sell=True))
+        await ask("standing", lambda: trend_cd.standing(conn, its, account, m, now, policy=policy))
+        await ask("market price", lambda: sim.price_now(conn, now))
+        await ask(
+            "fast path", lambda: trend_test.lane_problem(conn, account, now, terminal=its.terminal)
+        )
     else:  # Robot B (``WARMED`` lets no other rule here)
         ones = predictions.CANDLES["1m"]
         await ask("runs", lambda: hfm_demo.gold_mandates(conn, now))

@@ -28,8 +28,10 @@ from cosmic.db.schema_gold import gold_hfm_decisions
 from cosmic.db.schema_trading import bridge_commands, equity_snapshots
 from cosmic.gold import controls, edge, robot_setup, trend_test
 from cosmic.gold import jobs as gold_jobs
+from cosmic.market import usual_gap
 from cosmic.trading import mandates, news, venue_balance
 from cosmic.trading.accounts import get_account
+from cosmic.trading.policy import active_policy
 from cosmic.worker.registry import Registry
 from tests.helpers import principal_for
 from tests.mt5_emulator import MT5Emulator
@@ -53,7 +55,7 @@ RANDOM = re.compile(
     r"|\b(?=[0-9]*[a-f])[0-9a-f]{16,64}\b"  # a hash, never an amount: those have digits only
     r"|(?<=T-\d{8}-)[A-Z0-9]{4}\b"  # a trade's code
 )
-OWN_TIMES = {"ttl_ms", "nonce", "code", "trade_code", "client_order_id", "magic", "comment"}
+OWN_TIMES = {"ttl_ms", "nonce", "trade_code", "client_order_id", "magic", "comment"}
 
 
 def plain(value: Any) -> Any:
@@ -67,6 +69,17 @@ def plain(value: Any) -> Any:
     return RANDOM.sub("<id>", str(value))
 
 
+def since(value: Any, version: int) -> Any:
+    """``value`` with each risk policy version counted from ``version``, the story's first: every
+    START writes one, Robots C's and D's too."""
+    if isinstance(value, dict):
+        return {
+            k: v - version if k == "policy_version" and isinstance(v, int) else since(v, version)
+            for k, v in value.items()
+        }
+    return [since(v, version) for v in value] if isinstance(value, list) else value
+
+
 @dataclass
 class Told:
     """The story so far, and what each step of the robots did."""
@@ -78,6 +91,7 @@ class Told:
     run: Callable[[], Awaitable[None]]
     sql: dict[str, list[str]]
     order: list[str]
+    version: int  # the risk policy's, as the story begins
     seen: set[Any] = field(default_factory=set)
     chapters: dict[str, Any] = field(default_factory=dict)
 
@@ -138,6 +152,7 @@ class Told:
         self.sql.clear()
         self.order.clear()
         edge.forget()
+        usual_gap.forget()  # kept 30 minutes for every robot: whoever asked last measured it
         for _ in range(50):
             await self.run()
             if set(decides) <= self.sql.keys():
@@ -148,7 +163,7 @@ class Told:
         got = await self.news_of()
         got["order"] = list(self.order)
         got["statements"] = {k: list(v) for k, v in sorted(self.sql.items())}
-        self.chapters[name] = got
+        self.chapters[name] = since(got, self.version)
 
 
 async def learning_run(h: Hfm, settings: Settings, run: mandates.Mandate) -> mandates.Mandate:
@@ -180,10 +195,11 @@ async def story(
     monkeypatch: pytest.MonkeyPatch,
     *,
     more: dict[str, MT5Emulator] | None = None,
-    beside: Callable[[Hfm, dict[str, Any]], Awaitable[None]] | None = None,
+    beside: Callable[[Hfm, dict[str, Any]], Awaitable[list[mandates.Mandate]]] | None = None,
 ) -> tuple[dict[str, Any], Hfm]:
     """The chapters, each with what Robots A and B did in it. ``more`` and ``beside``: other
-    terminals, and what is started on them before the first chapter (Robots C and D)."""
+    terminals, and what is started on them before the first chapter (Robots C and D), whose accounts
+    are then checked with A's and B's."""
     h, emus, adapters, w = await _exness_world(settings, db, more=more)
     t1 = emus[BRIDGE_EXNESS_1]
     t2 = emus[BRIDGE_EXNESS_2] = _exness(22_220_002, D(10_000))
@@ -235,9 +251,12 @@ async def story(
         a = await _start(h, robot_setup.ROBOT_A, adapters[BRIDGE_EXNESS_2], settings)
         a = await learning_run(h, settings, a)
         b = await _start(h, robot_setup.ROBOT_B, adapters[BRIDGE_EXNESS_1], settings)
+        others: list[mandates.Mandate] = []
         if beside is not None:
-            await beside(h, {"emus": emus, "adapters": adapters, "silent": silent})
-        told = Told(h, emus, a, b, run, sql, order)
+            others = await beside(h, {"emus": emus, "adapters": adapters, "silent": silent})
+        async with db.connect() as conn:
+            version, _ = await active_policy(conn)
+        told = Told(h, emus, a, b, run, sql, order, version)
 
         async def quarter(hours: Any = RISING_HOURS, turn: Any = TURN_UP) -> None:
             """The next 15-minute candle, with this signal; every account checked."""
@@ -247,7 +266,7 @@ async def story(
             await w.candles("1h", hours, 3.0)
             await w.candles("15m", turn, 3.0)
             await paxg(db, clock, "4100.10", "4100.40")
-            for m in (a, b):
+            for m in (a, b, *others):
                 await h.env.svc.reconciler.reconcile(m.account_id, trigger="test")
 
         async def booked() -> None:

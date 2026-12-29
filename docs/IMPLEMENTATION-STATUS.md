@@ -4373,3 +4373,14 @@ ADR-061, addendum S151d. C and D can reach READY; they have no START before thei
 - **An independent plan check** before the code: no real-account path and no way for C or D to trade by themselves; its three findings are built in (the bound bridge, the health page and the watchdog with a report of two messages).
 - **Three independent reviewers of the code,** findings verified by another: no P0, P1 or P2; one P3 fixed (the status line once the check has passed).
 - **Tests:** `tests/trading/test_robots_c_d_setup.py` (database and the real bridge program: opening with 10,000.00 and 12,345.67, every refusal, money, no START), `tests/unit/test_s151d_robot_setup_a_b_unchanged.py` with its golden file (captured on af80e27), `tests/integration/test_telegram_retries.py` and `test_reliability.py` (the two messages), `tests/trading/test_daily_report.py`, `test_morning_report.py`, `test_robot_b_cap.py` (never on a real account, now for C and D too), `test_terminals_4_and_5.py`, `test_robots_on_exness.py`, `tests/e2e/test_bridge_sync.py`.
+
+## S151e1 — Robots C and D, part 5a: their step; still no START (2026-12-28)
+
+ADR-061, addendum S151e1. C and D can decide, size and send; no route starts them, so nothing trades.
+- **Their own step** (`gold/trend_cd_step`): Robot A's signal, price, stop and target on their own demos, each at its own share of its balance, one trade at a time, out after 24 hours; their own day, stop for good, lock and the news guard.
+- **Their turn** (`gold/jobs.cd_now`): after Robot A's in every round, C then D, each sending only its own order within its own second; a new 1-minute candle goes to Robot B first; an A whose step ends without a decision holds them back at most 3 seconds.
+- **One reading of their money against their limits** (`trend_cd.standing`) for the step and, next, their cards; `trend_cd.start`, called by nothing yet.
+- **The warm-up:** Robots A and B exactly as before, then C or D, started only in the time left; a slow read of theirs is ended by PostgreSQL, not by closing a connection.
+- **Tests:** `tests/trading/test_robots_c_d_step.py` (the real loop and bridge program, terminals 1, 2, 4 and 5), `test_robots_c_d_speed.py` (statements prepared after a restart with four robots), `test_s151e_robots_a_b_unchanged.py` with its golden file (captured on 2f7114e's own code), `tests/unit/test_robots_c_d_standing.py`, `test_robots_c_d_turn.py`.
+- **Three independent reviewers** (money; the loop and the warm-up; the tests), findings verified by others: no P0, P1 or P2; five P3s fixed (the warm-up's 10 seconds could still cut off a read of C's or D's; four tests missing; two sentences here and in ADR-061 that said too much).
+- **Not measured:** real step times with four robots, terminals 4's and 5's price against terminal 2's, the web process with five trading bridges.

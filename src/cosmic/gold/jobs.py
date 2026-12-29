@@ -19,6 +19,7 @@ from cosmic.gold import (
     predictions,
     robot_setup,
     sim,
+    trend_cd_step,
     trend_sim,
     trend_test,
     warm,
@@ -50,6 +51,13 @@ CHECKS = 5  # one a second while the scheduler's next run (5 s) comes
 LOOK_EVERY = 0.1
 HAND_OVER = 3.0
 NEWEST_RUN = "gold_tick_started"  # in the worker's services: when the newest run started
+# Robots C and D after Robot A (S151e, ADR-061; the owner: "A first, C and D 1-4 s later"). In the
+# worker's services: when each run's step of A, C or D now under way began, and when a candle Robot
+# A has not decided on was first seen. They pass while A may still go first, at most A_FIRST s:
+# an A whose step ends without a decision never holds them back.
+ROBOT_STEPS = "gold_robot_steps"
+CD_SEEN = "gold_cd_seen"
+A_FIRST = 3.0
 # HFM's own candles asked of MT5 each hour: (timeframe, how many)
 HISTORY = (("1d", 1000), ("1h", 2000), ("15m", 1000), ("5m", 1000), ("1m", 1500))
 # The test lab's history (S73): HFM's older candles, read from MT5 a page at a time (bridge
@@ -137,6 +145,92 @@ async def _test_now(ctx: WorkerContext, now: datetime) -> list[str]:
             order_ms=round((time.monotonic() - done) * 1000) if sent else None,
         )
     return decided
+
+
+async def _a_first(ctx: WorkerContext, run: float, now: datetime) -> list[str]:
+    """Robot A's step as ever, marked under way so that C and D of another run wait for it."""
+    steps = ctx.services.setdefault(ROBOT_STEPS, {})
+    steps[run] = time.monotonic()
+    try:
+        return await test_now(ctx, now)
+    finally:
+        steps.pop(run, None)
+
+
+async def cd_now(ctx: WorkerContext, run: float, seen: datetime | None) -> datetime | None:
+    """Robots C and D on a new 15-minute candle, after Robot A: C decides and its order is sent,
+    then D, each within a second of its own decision, on the robots' own connections, each apart
+    from the other and from Robots A and B. Before each, a 1-minute candle that completed
+    meanwhile is Robot B's first (``seen``: the newest one it was asked about), so B never waits
+    behind them. Returns the newest 1-minute candle B was asked about; never raises."""
+    try:
+        with ctx.db.own_lane():
+            waiting = await trend_cd_step.due(ctx.db, ctx.clock.now())
+    except Exception as exc:
+        log.error("gold_cd_failed", error=type(exc).__name__, detail=str(exc)[:200])
+        return seen
+    steps = ctx.services.setdefault(ROBOT_STEPS, {})
+    for d in waiting:
+        try:
+            if any(k != run and time.monotonic() - at < A_FIRST for k, at in steps.items()):
+                return seen  # another run's A, C or D is at it: the next look
+            if d.after_a:
+                bar, first = ctx.services.get(CD_SEEN, (None, 0.0))
+                if bar != d.bar:
+                    first = time.monotonic()
+                    ctx.services[CD_SEEN] = (d.bar, first)
+                if time.monotonic() - first < A_FIRST:
+                    return seen
+            newest = await _newest(ctx)
+            if newest != seen:
+                seen = newest
+                await hfm_now(ctx, ctx.clock.now(), selftest=False)
+        except Exception as exc:
+            log.error("gold_cd_failed", error=type(exc).__name__, detail=str(exc)[:200])
+            return seen
+        steps[run] = time.monotonic()
+        try:
+            with ctx.db.own_lane():
+                await _cd_step(ctx, d)
+        finally:
+            steps.pop(run, None)
+    return seen
+
+
+async def _cd_step(ctx: WorkerContext, d: trend_cd_step.Due) -> None:
+    """One robot's decision, and its own order alone (never ``execute_approved``, which sends
+    every robot's). Nothing here cancels a send: its outcome would be unknown."""
+    started = time.monotonic()
+    try:
+        decided = await trend_cd_step.decide(ctx.db, d, ctx.clock.now())
+    except Exception as exc:  # the next look tries again; the other robot goes on
+        log.error(
+            "gold_cd_failed", robot=d.p.label, error=type(exc).__name__, detail=str(exc)[:200]
+        )
+        return
+    if decided is None:
+        return
+    done = time.monotonic()
+    trading = ctx.services.get("trading")
+    sent = False
+    if trading is not None and decided.sends:
+        try:
+            await trading.execution.execute_intent(decided.intent_id)
+            sent = True
+        except Exception as exc:  # the trading cycle takes it, or its second has passed
+            log.error(
+                "gold_cd_send_failed",
+                robot=d.p.label,
+                error=type(exc).__name__,
+                detail=str(exc)[:200],
+            )
+    log.info(
+        "gold_cd_step",
+        robot=d.p.label,
+        action=decided.action,
+        decide_ms=round((done - started) * 1000),
+        order_ms=round((time.monotonic() - done) * 1000) if sent else None,
+    )
 
 
 async def setup_now(ctx: WorkerContext) -> list[str | None]:
@@ -357,7 +451,8 @@ def register(registry: Registry, ctx: WorkerContext) -> None:
                     log.info("gold_daily", decided=days)
             # Robot A's second starts when it starts deciding (S132), not when this round
             # began: the steps above (Robot B's decision among them) ran before it.
-            await test_now(ctx, ctx.clock.now())
+            await _a_first(ctx, started, ctx.clock.now())
+            seen = await cd_now(ctx, started, seen)  # Robots C and D, after it (S151e)
             try:  # Robot A, the TEST robot, in the simulation (S102), apart from the others
                 tested = await trend_sim.decide(ctx.db, now)
             except Exception as exc:

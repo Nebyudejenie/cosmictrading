@@ -18,7 +18,9 @@ LANE_CONNECTIONS = 2  # a step uses one at a time; two, as a run of the robots' 
 # to the next one in the middle of a step
 _IN_LANE: ContextVar[bool] = ContextVar("cosmic_db_own_lane", default=False)
 _READ_ONLY: ContextVar[bool] = ContextVar("cosmic_db_read_only", default=False)
+_AT_MOST_MS: ContextVar[int | None] = ContextVar("cosmic_db_at_most_ms", default=None)
 READ_ONLY = text("SET TRANSACTION READ ONLY")
+AT_MOST = text("SELECT set_config('statement_timeout', :ms, true)")  # for its transaction only
 
 
 class Database:
@@ -75,15 +77,26 @@ class Database:
             _IN_LANE.reset(token)
 
     @contextmanager
-    def read_only(self) -> Iterator[None]:
+    def read_only(self, *, at_most_ms: int | None = None) -> Iterator[None]:
         """Every transaction opened inside, whatever opens it, is READ ONLY: PostgreSQL itself
         refuses any write in it, and any row lock. Each ends with its transaction: nothing is
-        left on the connection."""
-        token = _READ_ONLY.set(True)
+        left on the connection. ``at_most_ms``: PostgreSQL also ends any statement in it that runs
+        longer (an error, which leaves the connection open; a cancellation here would close it)."""
+        token, limit = _READ_ONLY.set(True), _AT_MOST_MS.set(at_most_ms)
         try:
             yield
         finally:
+            _AT_MOST_MS.reset(limit)
             _READ_ONLY.reset(token)
+
+    @staticmethod
+    async def _as_asked(conn: AsyncConnection) -> None:
+        """What ``read_only`` asks of a transaction, at its start."""
+        if not _READ_ONLY.get():
+            return
+        await conn.execute(READ_ONLY)
+        if (limit := _AT_MOST_MS.get()) is not None:
+            await conn.execute(AT_MOST, {"ms": str(int(limit))})
 
     @property
     def _engine(self) -> AsyncEngine:
@@ -93,15 +106,13 @@ class Database:
     async def transaction(self) -> AsyncIterator[AsyncConnection]:
         """READ COMMITTED transaction; commits on success, rolls back on error."""
         async with self._engine.begin() as conn:
-            if _READ_ONLY.get():
-                await conn.execute(READ_ONLY)
+            await self._as_asked(conn)
             yield conn
 
     @asynccontextmanager
     async def connect(self) -> AsyncIterator[AsyncConnection]:
         async with self._engine.connect() as conn:
-            if _READ_ONLY.get():
-                await conn.execute(READ_ONLY)
+            await self._as_asked(conn)
             yield conn
 
     async def ping(self) -> bool:

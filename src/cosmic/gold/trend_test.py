@@ -489,16 +489,19 @@ def ounce_step(
     return step if step > 0 else None
 
 
-async def lane_problem(conn: AsyncConnection, account: Account, now: datetime) -> str | None:
+async def lane_problem(
+    conn: AsyncConnection, account: Account, now: datetime, *, terminal: str = "terminal 2"
+) -> str | None:
     """Why an order could not leave for this account's terminal within a second now: its
     bridge before version 8, or its fast lane silent or slow (the 1-minute robot's rule, S87,
-    for the terminal this robot trades on)."""
+    for the terminal this robot trades on). ``terminal``: its name in the words (Robots C and D
+    ask about their own, S151e)."""
     bridge = BY_ADAPTER.get(account.broker_adapter or "")
     if bridge is None:
         return "this account has no the broker terminal"
     version = bridge_version(await hfm_selftest._report(conn, account.id))
     if version < FAST_VERSION:
-        return f"the bridge of terminal 2 is version {version}; the fast path needs {FAST_VERSION}"
+        return f"the bridge of {terminal} is version {version}; the fast path needs {FAST_VERSION}"
     row = (
         await conn.execute(
             select(bridge_fast.c.received_at, bridge_fast.c.info).where(
@@ -507,13 +510,13 @@ async def lane_problem(conn: AsyncConnection, account: Account, now: datetime) -
         )
     ).first()
     if row is None:
-        return "the fast path of terminal 2 has not connected yet"
+        return f"the fast path of {terminal} has not connected yet"
     age = now - row.received_at
     if age > hfm_demo.FAST_UP:
-        return f"the fast path of terminal 2 was last heard {age.total_seconds():.1f} s ago"
+        return f"the fast path of {terminal} was last heard {age.total_seconds():.1f} s ago"
     rtt = (row.info or {}).get("rtt_ms")
     if isinstance(rtt, int) and rtt > hfm_demo.FAST_RTT_MS:
-        return f"the way to terminal 2 is slow (a round trip of {rtt} ms)"
+        return f"the way to {terminal} is slow (a round trip of {rtt} ms)"
     return None
 
 
@@ -895,6 +898,7 @@ def _entry(
     weighed: str = "",
     *,
     home: Home = HFM_HOME,
+    label: str = LABEL,
 ) -> Candidate:
     """A buy (or a sell, a short) at the limit or better, now or never; its stop-loss and
     take-profit with it, held by the demo's broker."""
@@ -915,14 +919,14 @@ def _entry(
             "time_in_force": "IOC",
             "horizon": "hours (at most 24)",
             "thesis": (
-                f"{LABEL}, {home.word} (virtual money): a forward test of the gold lab's best "
+                f"{label}, {home.word} (virtual money): a forward test of the gold lab's best "
                 f"candidate. {reading.why}. Stop-loss {lv.stop} (2 × the 15-minute ATR "
                 f"{'below the ask' if buy else 'above the bid'}) and take-profit {lv.take_profit} "
                 f"(twice as far), both held by {b}; closed after 24 hours at the latest. "
                 f"{weighed}. Not a proven edge: {EVIDENCE}."
             )[:4000],
             "plain_summary": (
-                f"{home.word} ({LABEL}): {'buy' if buy else 'sell'} {qty.normalize():f} ounce of "
+                f"{home.word} ({label}): {'buy' if buy else 'sell'} {qty.normalize():f} ounce of "
                 f"gold in {TRENDS} {trend}. Stop {lv.stop}, target {lv.take_profit}, "
                 f"at most {risk:,.2f} to lose. A forward test, not a proven edge."
             )[:600],
@@ -966,6 +970,7 @@ def _exit(
     *,
     long: bool = True,
     home: Home = HFM_HOME,
+    label: str = LABEL,
 ) -> Candidate:
     """The time exit: for a buy a sell at the bid − 0.1 % at least, for a sell (a short) a buy
     at the ask + 0.1 % at most; now or never; the stop stays on until the broker has closed
@@ -990,9 +995,9 @@ def _exit(
             "max_slippage_bps": Decimal(15),
             "time_in_force": "IOC",
             "horizon": "now",
-            "thesis": f"{LABEL}, {home.word}: the {what} has been open {why}, the longest the "
+            "thesis": f"{label}, {home.word}: the {what} has been open {why}, the longest the "
             f"rule holds it, so it is closed. Its stop stays on until {b} has closed it.",
-            "plain_summary": f"{home.word} ({LABEL}): {'sell' if long else 'buy back'} "
+            "plain_summary": f"{home.word} ({label}): {'sell' if long else 'buy back'} "
             f"{qty.normalize():f} ounce of gold after {why}.",
             "evidence": [
                 {

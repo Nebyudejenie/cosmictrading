@@ -191,115 +191,115 @@
      "approval_ttl_seconds": 900,
      "checks": [
       {
-       "code": "<own>",
+       "code": "R01",
        "message": "test-network (virtual funds) trading is permitted",
        "name": "Mode permits operation",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R02",
        "message": "sandbox account exness-demo-2 is active",
        "name": "Account",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R03",
        "message": "account reconciled; no unknown orders",
        "name": "Account integrity",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R04",
        "message": "instrument, venue, currency and order type allowed",
        "name": "Instrument permissions",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R05",
        "message": "order notional 12302.10 vs limit 100000",
        "name": "Order notional",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R06",
        "message": "post-trade position 12302.10 (1.2\u00d7 equity, on margin, at most 50\u00d7)",
        "name": "Position and concentration",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R07",
        "message": "gross exposure after trade 12302.10; free margin 10000.00",
        "name": "Exposure and buying power",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R08",
        "message": "daily loss 0.00, drawdown 0.00%, loss streak 0",
        "name": "Loss limits",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R09",
        "message": "DELAYED quote, -1s old",
        "name": "Price validity and freshness",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R10",
        "message": "spread 0.7 bps; price inside band",
        "name": "Market conditions",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R11",
        "message": "est. cost 15.4 bps (fee 0 ASSUMPTION + slippage + half spread)",
        "name": "Costs and slippage",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R12",
        "message": "no duplicate or conflicting orders",
        "name": "Duplicates and conflicts",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R13",
        "message": "no blackout or news window active",
        "name": "Event blackout",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R14",
        "message": "not yet required (approval is requested next)",
        "name": "Authorization",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R15",
        "message": "no blocking incident",
        "name": "Security and accounting incidents",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R16",
        "message": "quantity and price on grid and above minimums",
        "name": "Precision and minimums",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R18",
        "message": "1 of at most 3 positions after this trade",
        "name": "Concurrent positions",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R19",
        "message": "loss if every stop is hit: 40.14 (0.40% of equity; at most 75%)",
        "name": "Total open risk",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R20",
        "message": "not real money: no live activation needed",
        "name": "Real-money activation",
        "status": "PASS"
@@ -393,7 +393,7 @@
       "key_risk": "In the lab the target came first only about 31 to 37 times in 100.",
       "why": "Exness demo 2 (Robot A): buy 3 ounce of gold in the 4-hour uptrend. Stop 4087.32, target 4126.56, at most 40.14 to lose. A forward test, not a proven edge."
      },
-     "policy_version": 6,
+     "policy_version": 0,
      "prohibited_actions": [
       "add to the position or open another position",
       "reverse the position or change its direction",
@@ -508,7 +508,7 @@
      "trade_code": "<own>"
     },
     "packet_hash": "<id>",
-    "policy_version": 6,
+    "policy_version": 0,
     "risk_check_run_id": "<id>",
     "version": 1
    }
@@ -612,6 +612,7 @@
     "2b238ecd1529 SELECT instruments.canonical_key FROM instruments WHERE inst",
     "c9589596ca79 SELECT instruments.id FROM instruments JOIN venues ON venues",
     "c4c8e69b7eb3 SELECT quotes.id, quotes.instrument_id, quotes.source_id, qu",
+    "8a53cf8caec1 with own as ( select date_trunc('minute', source_ts) m, avg(",
     "86347249957d SELECT venues.id FROM venues WHERE venues.key = $1::VARCHAR",
     "39f21e6a87d3 SELECT anon_1.status, anon_1.ingested_at, sources.freshness_",
     "ce7003639bce SELECT (SELECT count(*) AS count_1 FROM ledger_entries WHERE",
@@ -962,115 +963,115 @@
      "approval_ttl_seconds": 900,
      "checks": [
       {
-       "code": "<own>",
+       "code": "R01",
        "message": "test-network (virtual funds) trading is permitted",
        "name": "Mode permits operation",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R02",
        "message": "sandbox account exness-demo-2 is active",
        "name": "Account",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R03",
        "message": "account reconciled; no unknown orders",
        "name": "Account integrity",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R04",
        "message": "instrument, venue, currency and order type allowed",
        "name": "Instrument permissions",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R05",
        "message": "order notional 12299.40 vs limit 100000",
        "name": "Order notional",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R06",
        "message": "post-trade position 12299.40 (1.2\u00d7 equity, on margin, at most 50\u00d7)",
        "name": "Position and concentration",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R07",
        "message": "gross exposure after trade 12299.40; free margin 9998.92",
        "name": "Exposure and buying power",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R08",
        "message": "daily loss 1.08, drawdown 0.00%, loss streak 1",
        "name": "Loss limits",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R09",
        "message": "DELAYED quote, -1s old",
        "name": "Price validity and freshness",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R10",
        "message": "spread 0.7 bps; price inside band",
        "name": "Market conditions",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R11",
        "message": "est. cost 15.4 bps (fee 0 ASSUMPTION + slippage + half spread)",
        "name": "Costs and slippage",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R12",
        "message": "no duplicate or conflicting orders",
        "name": "Duplicates and conflicts",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R13",
        "message": "no blackout or news window active",
        "name": "Event blackout",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R14",
        "message": "not yet required (approval is requested next)",
        "name": "Authorization",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R15",
        "message": "no blocking incident",
        "name": "Security and accounting incidents",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R16",
        "message": "quantity and price on grid and above minimums",
        "name": "Precision and minimums",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R18",
        "message": "1 of at most 3 positions after this trade",
        "name": "Concurrent positions",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R19",
        "message": "loss if every stop is hit: 40.14 (0.40% of equity; at most 75%)",
        "name": "Total open risk",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R20",
        "message": "not real money: no live activation needed",
        "name": "Real-money activation",
        "status": "PASS"
@@ -1164,7 +1165,7 @@
       "key_risk": "In the lab the target came first only about 31 to 37 times in 100.",
       "why": "Exness demo 2 (Robot A): sell 3 ounce of gold in the 4-hour downtrend. Stop 4113.18, target 4073.94, at most 40.14 to lose. A forward test, not a proven edge."
      },
-     "policy_version": 6,
+     "policy_version": 0,
      "prohibited_actions": [
       "add to the position or open another position",
       "reverse the position or change its direction",
@@ -1279,7 +1280,7 @@
      "trade_code": "<own>"
     },
     "packet_hash": "<id>",
-    "policy_version": 6,
+    "policy_version": 0,
     "risk_check_run_id": "<id>",
     "version": 1
    }
@@ -1383,6 +1384,7 @@
     "2b238ecd1529 SELECT instruments.canonical_key FROM instruments WHERE inst",
     "c9589596ca79 SELECT instruments.id FROM instruments JOIN venues ON venues",
     "c4c8e69b7eb3 SELECT quotes.id, quotes.instrument_id, quotes.source_id, qu",
+    "8a53cf8caec1 with own as ( select date_trunc('minute', source_ts) m, avg(",
     "86347249957d SELECT venues.id FROM venues WHERE venues.key = $1::VARCHAR",
     "39f21e6a87d3 SELECT anon_1.status, anon_1.ingested_at, sources.freshness_",
     "ce7003639bce SELECT (SELECT count(*) AS count_1 FROM ledger_entries WHERE",
@@ -1949,25 +1951,25 @@
      "approval_ttl_seconds": 900,
      "checks": [
       {
-       "code": "<own>",
+       "code": "R01",
        "message": "reducing exposure is allowed in every mode",
        "name": "Mode permits operation",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R02",
        "message": "sandbox account exness-demo-2 is active",
        "name": "Account",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R16",
        "message": "quantity and price on grid and above minimums",
        "name": "Precision and minimums",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R17",
        "message": "within held quantity 3.000000000000000000; replaces 1 protective order(s) of the entries it closes",
        "name": "Reduce-only bound",
        "status": "PASS"
@@ -2054,7 +2056,7 @@
       "key_risk": "The trade might still have reached its target later.",
       "why": "Exness demo 2 (Robot A): sell 3 ounce of gold after 24 hours."
      },
-     "policy_version": 6,
+     "policy_version": 0,
      "prohibited_actions": [
       "add to the position or open another position",
       "reverse the position or change its direction",
@@ -2161,7 +2163,7 @@
      "trade_code": "<own>"
     },
     "packet_hash": "<id>",
-    "policy_version": 6,
+    "policy_version": 0,
     "risk_check_run_id": "<id>",
     "version": 1
    }
@@ -3029,115 +3031,115 @@
      "approval_ttl_seconds": 900,
      "checks": [
       {
-       "code": "<own>",
+       "code": "R01",
        "message": "test-network (virtual funds) trading is permitted",
        "name": "Mode permits operation",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R02",
        "message": "sandbox account exness-demo-1 is active",
        "name": "Account",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R03",
        "message": "account reconciled; no unknown orders",
        "name": "Account integrity",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R04",
        "message": "instrument, venue, currency and order type allowed",
        "name": "Instrument permissions",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R05",
        "message": "order notional 4100.40 vs limit 25000",
        "name": "Order notional",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R06",
        "message": "post-trade position 4100.40 (41.0\u00d7 equity, on margin, at most 500\u00d7)",
        "name": "Position and concentration",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R07",
        "message": "gross exposure after trade 4100.40; free margin 100.00",
        "name": "Exposure and buying power",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R08",
        "message": "daily loss 0.00, drawdown 0.00%, loss streak 0",
        "name": "Loss limits",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R09",
        "message": "DELAYED quote, -1s old",
        "name": "Price validity and freshness",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R10",
        "message": "spread 0.7 bps; price inside band",
        "name": "Market conditions",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R11",
        "message": "est. cost 1.4 bps (fee 0 ASSUMPTION + slippage + half spread)",
        "name": "Costs and slippage",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R12",
        "message": "no duplicate or conflicting orders",
        "name": "Duplicates and conflicts",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R13",
        "message": "no blackout or news window active",
        "name": "Event blackout",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R14",
        "message": "not yet required (approval is requested next)",
        "name": "Authorization",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R15",
        "message": "no blocking incident",
        "name": "Security and accounting incidents",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R16",
        "message": "quantity and price on grid and above minimums",
        "name": "Precision and minimums",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R18",
        "message": "1 of at most 3 positions after this trade",
        "name": "Concurrent positions",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R19",
        "message": "loss if every stop is hit: 2.00 (2.00% of equity; at most 20%)",
        "name": "Total open risk",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R20",
        "message": "not real money: no live activation needed",
        "name": "Real-money activation",
        "status": "PASS"
@@ -3231,7 +3233,7 @@
       "key_risk": "At 26.8% the take-profit comes first less often than the 33.3% a 1:2 trade needs: on average such a trade loses.",
       "why": "Exness demo 1: buy 1 ounce of gold. LEARNING trade on the demo, every setup by itself (probability 26.8% that the take-profit comes first, 73.2% the stop-loss): stop-loss 4098.40, take-profit 4104.30; at most 2.00 to lose (spread and slippage included), 4.00 to win; the average result of such a trade is -0.39."
      },
-     "policy_version": 6,
+     "policy_version": 0,
      "prohibited_actions": [
       "add to the position or open another position",
       "reverse the position or change its direction",
@@ -3342,7 +3344,7 @@
      "trade_code": "<own>"
     },
     "packet_hash": "<id>",
-    "policy_version": 6,
+    "policy_version": 0,
     "risk_check_run_id": "<id>",
     "version": 1
    }
@@ -3745,115 +3747,115 @@
      "approval_ttl_seconds": 900,
      "checks": [
       {
-       "code": "<own>",
+       "code": "R01",
        "message": "test-network (virtual funds) trading is permitted",
        "name": "Mode permits operation",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R02",
        "message": "sandbox account exness-demo-1 is active",
        "name": "Account",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R03",
        "message": "account reconciled; no unknown orders",
        "name": "Account integrity",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R04",
        "message": "instrument, venue, currency and order type allowed",
        "name": "Instrument permissions",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R05",
        "message": "order notional 4100.00 vs limit 25000",
        "name": "Order notional",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R06",
        "message": "post-trade position 4100.00 (37.4\u00d7 equity, on margin, at most 500\u00d7)",
        "name": "Position and concentration",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R07",
        "message": "gross exposure after trade 4100.00; free margin 109.64",
        "name": "Exposure and buying power",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R08",
        "message": "daily loss 0.00, drawdown 0.00%, loss streak 0",
        "name": "Loss limits",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R09",
        "message": "DELAYED quote, -1s old",
        "name": "Price validity and freshness",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R10",
        "message": "spread 0.7 bps; price inside band",
        "name": "Market conditions",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R11",
        "message": "est. cost 1.4 bps (fee 0 ASSUMPTION + slippage + half spread)",
        "name": "Costs and slippage",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R12",
        "message": "no duplicate or conflicting orders",
        "name": "Duplicates and conflicts",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R13",
        "message": "no blackout or news window active",
        "name": "Event blackout",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R14",
        "message": "not yet required (approval is requested next)",
        "name": "Authorization",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R15",
        "message": "no blocking incident",
        "name": "Security and accounting incidents",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R16",
        "message": "quantity and price on grid and above minimums",
        "name": "Precision and minimums",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R18",
        "message": "1 of at most 3 positions after this trade",
        "name": "Concurrent positions",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R19",
        "message": "loss if every stop is hit: 2.00 (1.82% of equity; at most 20%)",
        "name": "Total open risk",
        "status": "PASS"
       },
       {
-       "code": "<own>",
+       "code": "R20",
        "message": "not real money: no live activation needed",
        "name": "Real-money activation",
        "status": "PASS"
@@ -3947,7 +3949,7 @@
       "key_risk": "At 26.8% the take-profit comes first less often than the 33.3% a 1:2 trade needs: on average such a trade loses.",
       "why": "Exness demo 1: sell (open a short of) 1 ounce of gold. LEARNING trade on the demo, every setup by itself (probability 26.8% that the take-profit comes first, 73.2% the stop-loss): stop-loss 4102.00, take-profit 4096.10; at most 2.00 to lose (spread and slippage included), 4.00 to win; the average result of such a trade is -0.39."
      },
-     "policy_version": 6,
+     "policy_version": 0,
      "prohibited_actions": [
       "add to the position or open another position",
       "reverse the position or change its direction",
@@ -4058,7 +4060,7 @@
      "trade_code": "<own>"
     },
     "packet_hash": "<id>",
-    "policy_version": 6,
+    "policy_version": 0,
     "risk_check_run_id": "<id>",
     "version": 1
    }
@@ -4161,6 +4163,7 @@
     "2b238ecd1529 SELECT instruments.canonical_key FROM instruments WHERE inst",
     "c9589596ca79 SELECT instruments.id FROM instruments JOIN venues ON venues",
     "c4c8e69b7eb3 SELECT quotes.id, quotes.instrument_id, quotes.source_id, qu",
+    "8a53cf8caec1 with own as ( select date_trunc('minute', source_ts) m, avg(",
     "86347249957d SELECT venues.id FROM venues WHERE venues.key = $1::VARCHAR",
     "39f21e6a87d3 SELECT anon_1.status, anon_1.ingested_at, sources.freshness_",
     "ce7003639bce SELECT (SELECT count(*) AS count_1 FROM ledger_entries WHERE",
