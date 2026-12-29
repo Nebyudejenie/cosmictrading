@@ -4430,3 +4430,15 @@ The rest of "understand and learn" in the owner's bot plan (approved 2026-12-25)
 - **Shared parts:** a screen may show lines in one width (`Shown.table`), in the pressed message too, and may take a word after its name (`takes_words`).
 - **Tests:** `tests/unit/test_telegram_learn.py` (every example's arithmetic worked out again, no phrase of advice or promise, one right answer each, sizes, buttons), `tests/unit/test_telegram_menu.py`, `tests/trading/test_telegram_gold_and_race.py` (`/gold` against the emulated terminal's price, the stored candles and the robots' own functions, and with gold closed; `/race` before C and D start), `tests/trading/test_telegram_bot_t1.py` (a table in one width), `tests/trading/test_telegram_see.py` (the statements each may ask for).
 - **Seen with production's data, read only,** as T2's. **Not seen yet:** the screens on the owner's own Telegram.
+
+## T6 — The Telegram bot, step 4: pause and resume a robot (2026-12-29)
+
+Control, as the owner answered the plan on 2026-12-25: `/pause` and `/stop` by one CONFIRM button, `/resume` with their code. Built in waiting time. ADR-062, addendum T6; `docs/11` §3.4.
+
+- **`gold/owner_controls`:** PAUSE and RESUME for any of the four robots, by the robot's name only, under the locks its own decision takes. PAUSE withdraws an entry not sent yet. RESUME lifts only a pause the owner made (`controls.BY_THE_OWNER`) and changes the status only.
+- **`/resume` also needs** a fresh report of the robot's own demo and Exness's own record of the stop and target of every open trade; checked when asked and again after the code.
+- **The code** (`notify/telegram/codes`): its message is deleted before anything reads it; one use; every try audited; ten wrong ones close the step for five minutes, whatever restarts. Approvals on Telegram (switched off) use the same check.
+- **The emergency stop's CONFIRM** no longer ends when another question is asked after it, and a press that fails says so; until now it ended in silence.
+- **The user guide** still told of Robot B's 5 trades a day and a stop after three losses in a row, both gone since S141b (2026-12-15): corrected.
+- **Tests:** `tests/trading/test_telegram_control.py` (robots on emulated terminals: one paused while the others trade; every refusal; a wrong, used, late and eleventh code; a busy robot; no limit lifted), `tests/unit/test_telegram_control.py` (what is deleted and when; which functions that write the bot calls, read from the code).
+- **Not seen yet:** the buttons and a deleted message on the owner's own Telegram.

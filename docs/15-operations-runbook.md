@@ -57,7 +57,9 @@ Both are CRITICAL for `trading.*` jobs and WARNING otherwise, and both close aft
 
 ## 3. Kill switch
 
-Portal → Operations → **Emergency stop** (or Telegram `/stop <reason>`). Effect: no new exposure, approvals revoked, unfilled entry orders cancelled (default policy), protective orders and positions kept, reconciliation queued. Stopping new entries does **not** close positions.
+Portal → Operations → **Emergency stop** (or Telegram: ☰ Menu → 🛑, or `/stop <reason>`; then CONFIRM). Effect: no new exposure, approvals revoked, unfilled entry orders cancelled (default policy), protective orders and positions kept, reconciliation queued. Stopping new entries does **not** close positions.
+
+**One robot only** (T6): Telegram `/pause A` (B, C, D), then CONFIRM, or PAUSE on its card in the portal. An entry not sent yet is withdrawn; an open trade keeps the stop and target Exness holds; the other robots go on. `/resume A` with the owner's code ends a pause the owner made, nothing else. The audit log has each as `robot.paused` and `robot.running` with the channel, and each code tried as `telegram.code_ok` or `telegram.code_failed` (never the code).
 
 Resume: complete the recovery checklist (reconciliation passed after the stop, no unknown orders, incidents acknowledged, positions reviewed, reason), confirm with MFA, choose a mode no more permissive than before the stop.
 

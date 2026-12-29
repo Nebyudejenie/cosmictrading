@@ -15,13 +15,14 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.core.errors import ConflictError
 from cosmic.core.money import ZERO
-from cosmic.gold import edge, hfm_demo, probability, trend_buy, trend_test
+from cosmic.gold import controls, edge, hfm_demo, probability, trend_buy, trend_test
 from cosmic.market import data as md
 from cosmic.notify.telegram.robots import known, num, usd
 from cosmic.notify.telegram.screens import facts, results
 from cosmic.notify.telegram.screens.common import (
     OWNER_ZONE,
     Ask,
+    Button,
     Screen,
     Shown,
     signed,
@@ -287,9 +288,19 @@ async def build(ask: Ask) -> Shown:
             [
                 ("❓ Why (no) trade", f"m:why:{n.letter}"),
                 ("🏁 Last trade", f"m:lasttrade:{n.letter}"),
-            ]
+            ],
+            *_control(n),
         ],
     )
+
+
+def _control(n: facts.Now) -> list[list[Button]]:
+    """T6: PAUSE while it runs, RESUME while it is paused; neither before its START."""
+    if n.ctl is None or n.ctl.status not in (controls.RUNNING, controls.PAUSED):
+        return []
+    if n.ctl.status == controls.PAUSED:
+        return [[("▶ Resume it", f"m:resume:{n.letter}")]]
+    return [[("⏸ Pause it", f"m:pause:{n.letter}")]]
 
 
 ROBOT = Screen("robot", "🪪 One robot's card", "See", build, cache_seconds=15, by_robot=True)

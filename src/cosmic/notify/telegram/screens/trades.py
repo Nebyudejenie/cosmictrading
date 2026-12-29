@@ -99,12 +99,13 @@ def lines_of(
     return lines
 
 
-async def _held_at(conn: AsyncConnection, n: facts.Now, h: morning.Held) -> str:
-    """Whether Exness itself holds this trade's stop and target now."""
+async def held_at_broker(conn: AsyncConnection, n: facts.Now, h: morning.Held) -> tuple[str, bool]:
+    """Whether the broker itself holds this trade's stop and target now, in words, and whether that
+    is a warning: only its own record in a fresh report confirms it."""
     assert n.term is not None and n.home is not None
     fresh = n.term.at is not None and n.at - n.term.at <= sim.FRESH
     linked = n.term.snap is not None and (n.term.snap.get("terminal") or {}).get("connected")
-    words, bad = await morning.protection(
+    return await morning.protection(
         conn,
         h,
         n.spec.broker,
@@ -112,6 +113,10 @@ async def _held_at(conn: AsyncConnection, n: facts.Now, h: morning.Held) -> str:
         n.home.symbol,
         facts.terminal_trouble(n) or f"{n.spec.terminal} has no fresh report of it now",
     )
+
+
+async def held_line(conn: AsyncConnection, n: facts.Now, h: morning.Held) -> str:
+    words, bad = await held_at_broker(conn, n, h)
     if bad:
         return f"⚠️ {words[0].upper()}{words[1:]}"
     return f"✅ {n.spec.broker} holds its stop and its target"
@@ -126,7 +131,7 @@ async def robot_lines(conn: AsyncConnection, n: facts.Now) -> list[str]:
     out: list[str] = []
     for h, t in zip(n.held, trades, strict=True):
         first, *rest = lines_of(t, shapes.get(h.intent_id), n.price, n.at)
-        out += ["", f"{n.name} · {first}", *rest, await _held_at(conn, n, h)]
+        out += ["", f"{n.name} · {first}", *rest, await held_line(conn, n, h)]
     if n.price is None:
         out.append(_no_price(n.at))
     else:

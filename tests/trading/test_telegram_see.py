@@ -52,6 +52,8 @@ BUDGET = {
     "news": 0,
     "lesson": 0,
     "explain": 0,
+    "pause": 130,
+    "resume": 130,
 }
 
 

@@ -211,7 +211,8 @@ def unread(spec: robot_setup.Spec) -> str:
     return f"❔ {spec.name}: could not be read now, so it is UNKNOWN; try again soon"
 
 
-def _locked(n: Now) -> str | None:
+def locked(n: Now) -> str | None:
+    """Its account's lock after losing trades in a row, in words; None without one."""
     if n.lock is not None:
         return n.lock.state
     if n.standing is not None and n.standing.locked is not None:
@@ -247,15 +248,15 @@ def terminal_trouble(n: Now) -> str | None:
 def state(n: Now) -> tuple[str, str]:
     """What it is doing: a mark, and a few words. The first that holds, in the order that matters
     to the owner: what only they or a new START can end, then what ends by itself."""
-    st, locked = n.standing, _locked(n)
+    st, lock = n.standing, locked(n)
     if n.run is None:
         left = "; a trade is still open, its stop and target held by the broker" if n.held else ""
         if n.account is None:
             why = n.setup.text if n.setup is not None else "its demo is not open yet"
             why = words.in_owner_time(_ASIDE.sub("", why), n.at)
             return OFF, f"not started: {short(why, STATE_WIDTH)}"
-        if locked is not None:
-            return OFF, f"switched off, and {locked}: a new START would open nothing{left}"
+        if lock is not None:
+            return OFF, f"switched off, and {lock}: a new START would open nothing{left}"
         if len(n.runs) > 0:
             return OFF, f"switched off: it waits for a new START{left}"
         return OFF, f"ready: it waits for your START{left}"
@@ -269,10 +270,10 @@ def state(n: Now) -> tuple[str, str]:
         return STOPPED, words.plain(st.breach, n.at)
     if n.ctl is not None and n.ctl.status == controls.PAUSED:
         why = words.plain(f"paused: {n.ctl.status_reason}", n.at)
-        return PAUSED, short(why, STATE_WIDTH) + (f" (and {locked})" if locked else "")
-    if locked is not None:
+        return PAUSED, short(why, STATE_WIDTH) + (f" (and {lock})" if lock else "")
+    if lock is not None:
         unless = " unless its open trade wins" if n.lock is not None and n.lock.holding else ""
-        return STOPPED, f"{locked}: it opens nothing more{unless}"
+        return STOPPED, f"{lock}: it opens nothing more{unless}"
     today = _stopped_today(n)
     if today is not None:
         return WAITS, words.plain(today, n.at)

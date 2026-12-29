@@ -51,6 +51,9 @@ from cosmic.trading.authority import get_state
 RUNNING, PAUSED = "RUNNING", "PAUSED"
 TARGET_REACHED, LOSS_LIMIT = "TARGET_REACHED", "LOSS_LIMIT"
 SHUT = (TARGET_REACHED, LOSS_LIMIT)  # stop entries and close this robot's trades
+# The reason of a pause the owner made (the portal's PAUSE, Telegram's /pause). No robot writes it:
+# /resume lifts a pause with this reason only (T6, ``owner_controls``).
+BY_THE_OWNER = "paused by the owner"
 REALIZED, WITH_FLOATING = "REALIZED", "REALIZED_AND_FLOATING"
 ACTOR = Actor.system("gold_robot")
 WAITING = ("PROPOSED", "APPROVED", "REQUIRES_REAPPROVAL")

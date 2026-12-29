@@ -658,7 +658,7 @@ async def gold_robot_pause(request: Request) -> Response:
             conn,
             m.id,
             controls.PAUSED,
-            "paused by the owner",
+            controls.BY_THE_OWNER,
             now=now,
             actor=principal.actor,
             only_from=controls.RUNNING,

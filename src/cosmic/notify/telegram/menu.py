@@ -6,7 +6,7 @@ with nothing live yet is not shown), plus what is not a screen: the trades waiti
 and the emergency stop. A press opens its screen in the same message (the runner edits it), with
 Refresh and Menu under it, so the chat is not flooded; under a screen of one robot (T2) stand the
 four robots' letters, ``m:why:A``. Every button's data starts with ``m:``, which no other button of
-the bot uses (rb, v, a, p, r, rc, c, k), and fits Telegram's 64 bytes."""
+the bot uses (rb, v, a, p, r, rc, c, k, ct), and fits Telegram's 64 bytes."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ PREFIX = "m"
 MENU = f"{PREFIX}:menu"
 APPROVALS = f"{PREFIX}:approvals"
 STOP = f"{PREFIX}:stop"
+BACK: Button = ("☰ Menu", MENU)
 # Not screens: the trades waiting (cards with their own buttons) and the emergency stop.
 EXTRA: dict[str, list[Button]] = {
     "See": [("🗳 Trades waiting for you", APPROVALS)],
@@ -60,7 +61,7 @@ def under(key: str, args: str = "") -> list[list[Button]]:
     again (not under a fixed text), or back to the menu."""
     screen = SCREENS[key]
     again = [("🔄 Refresh", data(key, args))] if screen.refresh else []
-    last = [*again, ("☰ Menu", MENU)]
+    last = [*again, BACK]
     return [letters(key, args), last] if screen.by_robot else [last]
 
 

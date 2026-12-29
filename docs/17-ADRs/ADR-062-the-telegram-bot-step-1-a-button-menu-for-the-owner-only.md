@@ -70,3 +70,19 @@
   5. **Facts, never advice:** a test refuses phrases of advice or promise in every word and lesson.
   6. A screen may now show lines in one width (a table) and may take a word after its name; both are part of the registry, for later screens too.
 - **Consequences:** nothing trades differently; no migration; no new right. `/gold` no longer runs the research replay on a press, which was the bot's heaviest answer.
+
+## Addendum T6 (2026-12-29): control: /pause and /resume (step 4 of the owner's plan)
+
+- **Context:** the owner's request of 2026-12-25 ("control with my code only") and their answer to the plan the same day: `/pause` and `/stop` need only the CONFIRM button, because they only reduce risk and an emergency must be fast; `/resume` needs their 6-digit code, and the bot deletes that message at once. It lifts only a pause they made, and only when Exness holds every open trade's stop and the robot's terminal reports its own account. Two independent reviewers for this step.
+- **Decision:**
+  1. **`/pause A` asks once; its CONFIRM acts.** The button carries only the robot's letter and the moment it was asked, and is good for 3 minutes; an older one asks again. A pause withdraws an entry not sent yet, as Robot C's and D's PAUSE in the portal does. An open trade keeps the stop and target Exness holds.
+  2. **`/resume A` first checks, then asks for the code.** Refused, with the reason and without asking for a code: a robot that paused itself, reached a goal or stopped for good (that is decided in the portal); a terminal without a fresh report of the robot's own demo; an open trade whose stop or target Exness's own record does not confirm. After the code all of it is checked again: minutes may have passed.
+  3. **It changes the robot's status and nothing else,** as the portal's RESUME. Its daily loss limit, its account's lock after losses in a row, the news guard, the emergency stop and every risk check judge the next entry as before; the answer says which of them still holds it.
+  4. **Which pause is the owner's** is told by its reason, one constant (`controls.BY_THE_OWNER`) that only the owner's own acts write; a test fails if a robot's code used it.
+  5. **The code** (`notify/telegram/codes`): the runner deletes a message that is a code before anything reads it, asked for or not. It is checked every time and works once, here or in the portal. Every try is audited, never the code itself. Ten wrong ones within five minutes close this step for five minutes, counted in the audit log, so a restart of the bot forgives none.
+  6. **No account can be named.** A letter is one of four fixed robots, each on its own demo; what is typed is never an account, a run or a number.
+  7. **An act holds nothing up:** it takes the locks a robot's decision takes, in the same order, waits at most 3 seconds for them, and reads the robot's new state only after it has committed.
+  8. **The emergency stop is kept apart from every other question,** so nothing asked after it undoes its CONFIRM. Any press that fails says so ("nothing is confirmed"), where until now it ended in silence.
+  9. **Nothing else in the bot can change anything:** a test reads the code and lists every function the bot calls that writes, and fails on one more.
+- **What this replaces:** the owner's rule of 2026-11-04 (never an authenticator code in Telegram), for `/resume` only. A trade is still approved in the portal only.
+- **Consequences:** no migration; no limit, check, mode or order route changes. The owner can stop a robot from a phone in two presses. Whoever holds the owner's unlocked phone could pause a robot or press the emergency stop, which only take risk away; to resume one they would need the authenticator app too.

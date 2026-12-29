@@ -45,6 +45,7 @@ class Shown:
     text: str
     buttons: list[list[Button]] = field(default_factory=list)
     table: tuple[int, int] | None = None  # T9: its lines first..last are a table (one width)
+    asks_code: str = ""  # T6: what the owner's next 6-digit code is for ("resume:A")
 
 
 @dataclass(frozen=True)

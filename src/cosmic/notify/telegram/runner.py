@@ -33,7 +33,7 @@ from cosmic.db.engine import Database
 from cosmic.db.schema import notifications, users
 from cosmic.db.schema_trading import broker_connections
 from cosmic.notify.alerts import FIELDS, LABELS, alert_from_payload, alert_headline
-from cosmic.notify.telegram import race_chart
+from cosmic.notify.telegram import codes, race_chart
 from cosmic.notify.telegram.handlers import Reply, TelegramHandlers, Update
 from cosmic.notify.telegram.mask import mask
 from cosmic.notify.telegram.menu import fits
@@ -59,6 +59,7 @@ TRIES = len(RETRY_GAPS) + 1
 # batch stops after BATCH_SECONDS: the bot's heartbeat, written between batches, never falls
 # silent for a slow Telegram (the review of S141e2; the "bot silent" alarm is 5 minutes).
 SEND_TIMEOUT = 15
+DELETE_TIMEOUT = 5  # T6: the message with a code; the owner waits for the answer behind it
 BATCH_SECONDS = 60.0
 
 
@@ -113,6 +114,8 @@ COMMANDS = (
     ("news", "The next news windows, in your time"),
     ("lesson", "The lesson of the day, with a question"),
     ("explain", "A trading word in simple English: add the word"),
+    ("pause", "Pause a robot, no new trades: add A, B, C or D"),
+    ("resume", "End a pause you made, with your code: add A to D"),
     ("approvals", "Trades waiting for your decision"),
     ("stop", "Emergency stop: no new trades (add a reason)"),
     ("help", "What this bot can do"),
@@ -187,6 +190,30 @@ def table_of(payload: dict[str, Any]) -> tuple[int, int] | None:
         return None
     first, last = lines
     return (first, last) if 0 <= first <= last else None
+
+
+CODE_LEFT = (
+    "I could not delete your message with the code: please delete it yourself. A code works once, "
+    "and for about a minute only."
+)
+
+
+async def answer(
+    bot: Bot, masker: Masker, handlers: TelegramHandlers, u: Update, message_id: int
+) -> None:
+    """One message from the owner. One that holds a code is deleted from the chat first, asked for
+    or not (T6, their answer of 2026-12-25: "the bot deletes that message at once")."""
+    left = False
+    if codes.to_delete(u.text or ""):
+        try:
+            await bot.delete_message(u.chat_id, message_id, request_timeout=DELETE_TIMEOUT)
+        except Exception as exc:
+            left = True
+            log.warning("telegram_code_not_deleted", error=type(exc).__name__)
+    for r in await handlers.handle(u):
+        await send(bot, masker, r)
+    if left:
+        await send(bot, masker, Reply(u.chat_id, CODE_LEFT))
 
 
 async def show(bot: Bot, masker: Masker, r: Reply) -> str | None:
@@ -442,8 +469,7 @@ async def run_bot(settings: Settings) -> int:
         upd = Update(
             message.from_user.id, message.chat.id, message.chat.type, text=message.text or ""
         )
-        for r in await handlers.handle(upd):
-            await send(bot, masker, r)
+        await answer(bot, masker, handlers, upd, message.message_id)
 
     @dp.callback_query()
     async def on_callback(query: CallbackQuery) -> None:

@@ -22,6 +22,7 @@ from cosmic.core.config import Settings
 from cosmic.core.logs import get_logger
 from cosmic.db.engine import Database
 from cosmic.notify.telegram.screens import (
+    control,
     facts,
     gold,
     health,
@@ -66,6 +67,8 @@ SCREENS: dict[str, Screen] = {
         news.NEWS,
         learn.LESSON,
         learn.EXPLAIN,
+        control.PAUSE,
+        control.RESUME,
     )
 }
 assert all(s.group in GROUPS for s in SCREENS.values())

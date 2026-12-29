@@ -32,10 +32,9 @@ The rest is under **More**; the Binance pages are marked paused.
 
 **Robots A and B, on My Gold Auto-Trader:**
 1. **START** (with your code): the robot sets itself up on its own Exness demo (its safety check, then its account) and starts by itself.
-2. **Learning mode on the demo:** it takes every signal by itself, within its loss limits; three losses in a row stop it for the rest of the day.
-   Robot B takes at most 5 trades a day. Only filled trades count: an entry Exness requotes, lets expire or refuses never uses one up (your choice of 7 Dec 2026).
+2. **Learning mode on the demo:** it takes every signal by itself, all day (your choice of 14 Dec 2026: no daily number of trades). It stops for the rest of the day after losing 100 USD (Robot A) or 30 USD (Robot B), and starts again at 03:00 your time. Ten losing trades in a row lock its account: then it opens nothing more until a trade of its own wins.
 3. **Its size:** each robot sizes its own trades from its measured edge. While an edge is unproven that is a small probe: Robot B's smallest trade, and Robot A's 0.5 % of its money until 100 of its own demo trades show an edge.
-4. **PAUSE** (no code needed): no new trades; open ones keep the stop-loss and take-profit Exness holds.
+4. **PAUSE** (no code needed): no new trades; open ones keep the stop-loss and take-profit Exness holds. **RESUME** (with your code) ends it.
 5. On Telegram, press ☰ Menu (or type `/start`) and choose:
    - **Status:** everything on one screen.
    - **One robot's card**, **Open trades**, **Today**, **This week**, **Last trade**.
@@ -44,6 +43,9 @@ The rest is under **More**; the Binance pages are marked paused.
    - **Robot race:** the robots side by side.
    - **System health** and **News windows**.
    - **Lesson of the day** (one question; press your answer) and **Explain a word** (or type `/explain spread`).
+   - **Pause a robot:** its letter, then CONFIRM. No code, so it is fast. (Or type `/pause A`.)
+   - **Resume a robot:** its letter, then your 6-digit code as a message of its own; the bot deletes that message at once. It ends only a pause you made, and only while Exness holds every open trade's stop and the robot's terminal reports its own demo. Anything else (a robot that stopped or paused itself) you decide in the portal. (Or type `/resume A`.)
+   - **Emergency stop:** one CONFIRM button.
 
 **Robots C and D (demo only).** They trade Robot A's rule on the same signals, just after Robot A, each on its own Exness demo with virtual money. Only their size and limits differ:
 
@@ -91,7 +93,7 @@ When a trade would need more than your risk allows, it says "WAIT — Your selec
 
 **The AI's second opinion.** When a free AI is switched on, it reads gold's candles and may stop a trade (WAIT), never start one. Until then the page says "AI: off" and the rules decide alone.
 
-**Approvals:** trades are approved in the portal only, with your authenticator code there. Telegram alerts you, lets you reject a trade, and stops everything, but it never asks for your code.
+**Approvals:** trades are approved in the portal only, with your authenticator code there. Telegram alerts you, lets you reject a trade, pauses a robot and stops everything without a code. It asks for your code in one place only: when you resume a robot you paused.
 
 **Gold analysis** also says whether now suits a trade (open, too quiet, too wild, too costly, or closed), which sessions are open, and when London and New York are next open together (gold's busiest hours, a habit and not a promise). News is not checked.
 
@@ -213,7 +215,7 @@ Its rules, as you set them on 10 Nov 2026:
 
 ## 6. Emergency stop
 
-**Operations → Emergency stop** (or Telegram `/stop <reason>` once the bot is configured). It immediately blocks all new exposure, revokes unconsumed approvals, cancels unfilled entry orders and starts a reconciliation. It does **not** close positions or cancel protective stops.
+**Operations → Emergency stop** (or on Telegram: ☰ Menu → 🛑 Emergency stop, or `/stop <reason>`; then CONFIRM). It immediately blocks all new exposure, revokes unconsumed approvals, cancels unfilled entry orders and starts a reconciliation. It does **not** close positions or cancel protective stops.
 
 To resume: the recovery checklist must be complete (every account reconciled after the stop, no unknown orders, critical incidents acknowledged), you confirm that you reviewed positions and protective orders, give a reason and a fresh code, and choose a mode no more permissive than before the stop.
 

@@ -42,7 +42,6 @@ from cosmic.worker import queue
 LOCK_WAIT = text("SELECT set_config('lock_timeout', '3000ms', true)")  # START's transaction only
 LOCK_REFUSED = "55P03"  # PostgreSQL's lock_not_available
 OFF_WHY = "switched off by the owner"
-PAUSE_WHY = "paused by the owner"
 AT_A_CLOSE = (
     "the robots decide at this moment (a candle closes at each full minute): nothing was started; "
     "press START again in about ten seconds"
@@ -320,12 +319,12 @@ async def pause(conn: AsyncConnection, *, spec: Spec, principal: Principal, now:
     m, ctl = await _locked_run(conn, now, spec)
     if ctl.status != controls.RUNNING:
         return
-    await controls.withdraw_entries(conn, m, PAUSE_WHY, now)
+    await controls.withdraw_entries(conn, m, controls.BY_THE_OWNER, now)
     changed = await controls.set_status(
         conn,
         m.id,
         controls.PAUSED,
-        PAUSE_WHY,
+        controls.BY_THE_OWNER,
         now=now,
         actor=principal.actor,
         only_from=controls.RUNNING,

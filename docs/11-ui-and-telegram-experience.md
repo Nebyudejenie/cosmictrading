@@ -26,7 +26,7 @@ Implementation: server-rendered HTML (Jinja2), one CSS file, no JavaScript frame
 
 - Private chats only; group/channel updates are ignored. The sender's immutable `from.id` must equal a linked user's `telegram_user_id`; otherwise the bot replies with nothing actionable. Since T1 that user must also be the owner (§3.2).
 - Linking: portal generates a one-time code (10 min) → `/link <code>` in a private chat. Since T1 only for the owner.
-- Commands: `/start` (the button menu), the screens of §3.3 (`/status`, `/robots`, `/robot A`, `/trades`, `/today`, `/week`, `/health`, `/why A`, `/lasttrade A`, `/news`), `/approvals`, `/stop <reason>` (kill switch, with a confirm button), `/help`; `/gold` still answers.
+- Commands: `/start` (the button menu), the screens of §3.3 (`/status`, `/robots`, `/robot A`, `/trades`, `/today`, `/week`, `/health`, `/why A`, `/lasttrade A`, `/news`), `/pause A` and `/resume A` (§3.4), `/approvals`, `/stop <reason>` (kill switch, with a confirm button), `/help`; `/gold` still answers.
 - Proposal message: plain summary — action, instrument, quantity, limit, account alias, key risk, expiry, status `PROPOSED` — with buttons `REVIEW DETAILS`, `EVIDENCE`, `COUNTERARGUMENTS`, `RISK`, `PORTFOLIO IMPACT`, `APPROVE EXACT TRADE`, `REJECT`, `REQUEST CHANGES`.
 - `APPROVE EXACT TRADE` → confirmation message restating exact quantity, instrument, side, account alias, order type, price constraint and permitted exits, plus `CONFIRM APPROVAL` (callback carries an opaque challenge reference) → if TOTP-in-chat is enabled (default), the bot asks for the 6-digit code → server-side approval. Any free text such as "ok" is ignored for approval purposes.
 - Status messages use explicit labels: `PROPOSED`, `APPROVED`, `SUBMITTED`, `ACKNOWLEDGED`, `PARTIALLY FILLED`, `FILLED`, `REJECTED`, `CANCELLED`, `UNKNOWN`, plus `SIMULATED` in paper mode.
@@ -89,5 +89,20 @@ Implementation: server-rendered HTML (Jinja2), one CSS file, no JavaScript frame
 - **The robots' day** runs from 03:00 to 03:00 of the owner's time (00:00 UTC, when their daily limits start again); the week from Monday 03:00.
 - **Facts, never advice:** no screen says where the price will go or what to do. `/gold` took the place of the old research board, which stays on the portal's Gold page. The lessons and words are fixed texts, written for this bot: no AI writes them, and an answer to a lesson is told and not stored.
 - **Not on Telegram:** order codes, rule versions, the watchdog's address and the backup bucket's name.
+
+### 3.4 Control (T6; ADR-062, addendum)
+
+| Act | How | What it needs |
+|---|---|---|
+| Pause a robot | `/pause A`, the menu's ⏸, or ⏸ on its card; then **CONFIRM: pause Robot A** | the button, within 3 minutes; no code |
+| Resume a robot | `/resume A`, the menu's ▶, or ▶ on its card; then the 6-digit code as a message of its own | the code, within 3 minutes; the bot deletes that message first |
+| Emergency stop | the menu's 🛑, or `/stop <reason>`; then **CONFIRM EMERGENCY STOP** | the button, within 3 minutes; no code (§3.2) |
+
+- **`/pause` and `/resume` alone** show the four robots' states, with a letter each to press.
+- **The question says** what the robot does now, whether Exness holds the stop and target of an open trade, and what will stay as it is.
+- **`/resume` refuses, with the reason and without asking for a code:** a robot that paused or stopped itself (the portal decides that), a terminal that does not report the robot's own demo now, an open trade whose stop or target is not confirmed at Exness. All of it is checked again after the code.
+- **After a resume** the answer says what still holds the robot: its daily limit, its account's lock, a news window or the emergency stop. None of them is lifted here.
+- **A wrong code** changes nothing and the question stands; ten within five minutes close the step for five minutes.
+- **A press that fails says so:** "nothing is confirmed", and where to look.
 
 The Telegram Mini App is deferred (ADR-021): the portal covers the same functions with less attack surface while the first release is built.

@@ -24,7 +24,7 @@ from cosmic.notify.telegram.screens.common import (
 from cosmic.trading import news as calendar
 
 # The prefixes of the bot's other buttons (S136 and before): a menu button never takes one.
-OTHER_PREFIXES = ("rb", "v", "a", "p", "r", "rc", "c", "k")
+OTHER_PREFIXES = ("rb", "v", "a", "p", "r", "rc", "c", "k", "ct")
 
 
 def test_the_menu_s_buttons_are_telegram_s_size_and_each_opens_something() -> None:
@@ -47,7 +47,7 @@ def test_the_menu_shows_only_what_is_live_and_its_groups_in_order() -> None:
     assert all(s.group in GROUPS for s in screens.SCREENS.values())
     assert list(screens.SCREENS) == [
         *("status", "robots", "robot", "trades", "today", "week", "race", "health"),
-        *("why", "lasttrade", "gold", "news", "lesson", "explain"),
+        *("why", "lasttrade", "gold", "news", "lesson", "explain", "pause", "resume"),
     ]
     text = menu.menu_text()
     assert text.startswith("Your robots and your money.") and "your time (UTC+3)" in text
@@ -69,6 +69,8 @@ def test_the_menu_shows_only_what_is_live_and_its_groups_in_order() -> None:
         "📅 News windows",
         "🎓 Lesson of the day",
         "📖 Explain a word",
+        "⏸ Pause a robot",
+        "▶ Resume a robot",
         "🛑 Emergency stop",
     ]
 
@@ -84,7 +86,8 @@ def test_a_screen_of_one_robot_has_the_four_letters_and_marks_the_one_shown() ->
         [("🔄 Refresh", "m:robot:B"), last],  # the same robot again, not all of them
     ]
     assert menu.under("today") == [[("🔄 Refresh", "m:today"), last]]
-    assert [k for k, s in screens.SCREENS.items() if s.by_robot] == ["robot", "why", "lasttrade"]
+    of_one_robot = [k for k, s in screens.SCREENS.items() if s.by_robot]
+    assert of_one_robot == ["robot", "why", "lasttrade", "pause", "resume"]
 
 
 @pytest.mark.exness_market  # four robots, as shipped

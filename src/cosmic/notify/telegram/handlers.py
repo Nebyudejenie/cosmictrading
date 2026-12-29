@@ -4,16 +4,19 @@
   only the OWNER is served (T1, the owner's rule of 2026-12-25: "owner-only").
 * /start opens a button menu (``menu``); its screens come from one registry (``screens``), each
   read-only and within Telegram's limits; a press opens its screen in the same message.
-* Buttons carry opaque references (intent IDs, challenge IDs) — never credentials.
+* Buttons carry opaque references (intent IDs, challenge IDs, a robot's letter) — never
+  credentials.
+* Control (T6, the owner's answer of 2026-12-25): /pause and /stop act on their CONFIRM button; only
+  /resume takes an authenticator code, in a message the runner deletes at once (``codes``).
 * Approval happens in the portal (the owner, 2026-11-04: never an authenticator code typed into
-  Telegram): the button says where. Only with ``telegram_approvals`` on: APPROVE EXACT TRADE →
-  confirmation screen → CONFIRM → (TOTP code, default on). Free text such as "ok" or "looks
+  Telegram for a trade): the button says where. Only with ``telegram_approvals`` on: APPROVE EXACT
+  TRADE → confirmation screen → CONFIRM → (TOTP code, default on). Free text such as "ok" or "looks
   good" is never treated as approval. Rejecting and the emergency stop work here either way.
+* Whatever fails is said (``FAILED``): a press never ends in silence.
 """
 
 from __future__ import annotations
 
-import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -29,10 +32,12 @@ from cosmic.db.engine import Database
 from cosmic.db.schema_execution import approval_challenges, trade_intents
 from cosmic.identity.capabilities import Capability, Role
 from cosmic.identity.ratelimit import RateLimiter
-from cosmic.identity.service import Principal, verify_totp_for_user
+from cosmic.identity.service import Principal
+from cosmic.notify.telegram import codes, control, menu, screens
 from cosmic.notify.telegram import format as fmt
-from cosmic.notify.telegram import menu, screens
 from cosmic.notify.telegram.linking import link, principal_for_telegram
+from cosmic.notify.telegram.screens import control as questions
+from cosmic.notify.telegram.screens.common import Shown
 from cosmic.notify.telegram.screens.facts import letter_of
 from cosmic.reporting import decision
 from cosmic.trading import approvals, queries
@@ -42,7 +47,6 @@ from cosmic.trading.services import TradingServices
 Button = tuple[str, str]
 log = get_logger(__name__)
 PENDING_TTL = timedelta(minutes=3)
-_CODE = re.compile(r"^\d{6}$")
 # S136: under /robots, to look again or ask why (T1: they open in the same message); T3: each
 # robot's own card
 ROBOT_BUTTONS: list[list[Button]] = [
@@ -65,12 +69,19 @@ HELP = (
     "/news — the next news windows, in your time\n"
     "/explain spread (or another word) — a trading word in simple English\n"
     "/lesson — the lesson of the day, with a question\n"
+    "/pause A (or B, C, D) — that robot opens no new trade; one button, no code\n"
+    "/resume A — end a pause you made; with your 6-digit code, deleted at once\n"
     "/approvals — trades waiting for your decision\n"
     "/stop <reason> — emergency stop: no new trades (open trades keep their stops)\n"
     "/start — the button menu, so you need not type.\n"
     "Each robot trade is told as it happens: sent, filled or not (and why), and its result. "
 )
 OWNER_ONLY = "This bot serves the owner only."
+FAILED = (
+    "Something went wrong here, so nothing is confirmed. Look at the portal: it shows what is true "
+    "now. If this was the emergency stop, press it there."
+)
+NO_CODE_ASKED = "No code was asked for, so yours was not used. To end a pause: /resume."
 # T1 (the owner's choice of 2026-12-25): the old boards left Telegram; the portal keeps them.
 MOVED = {
     "/trader": "the Trader page",
@@ -103,8 +114,8 @@ class Reply:
 
 @dataclass
 class _Pending:
-    kind: str  # "approve" | "stop"
-    ref: str
+    kind: str  # "approve" | "stop" | "resume"
+    ref: str  # the challenge, the stop's reason, or the robot's letter
     packet_hash: str
     expires_at: datetime
     subject: str = ""  # the trade, its account and environment, for the final reply
@@ -131,15 +142,21 @@ class TelegramHandlers:
         self.clock = clock
         self.settings = settings
         self.trading = trading
-        self._pending: dict[int, _Pending] = {}
-        self._codes = RateLimiter(10, 300)  # authenticator codes tried, as the portal (audit)
+        self._pending: dict[int, _Pending] = {}  # what the owner's next code is for
+        self._stops: dict[int, _Pending] = {}  # apart: nothing asked meanwhile undoes a stop
         self._presses = RateLimiter(PRESSES, 60)
         self._cache = screens.Cache()
 
     async def handle(self, u: Update) -> list[Reply]:
         if u.chat_type != "private":
             return []  # never act on group/channel messages
-        text = (u.text or "").strip()
+        try:
+            return await self._handle(u, (u.text or "").strip())
+        except Exception as exc:  # never silent: a press that failed must not look done
+            log.error("telegram_update_failed", error=type(exc).__name__)
+            return [Reply(u.chat_id, FAILED)]
+
+    async def _handle(self, u: Update, text: str) -> list[Reply]:
         if text.startswith("/link"):
             return [await self._link(u, text)]
         async with self.db.connect() as conn:
@@ -200,6 +217,8 @@ class TelegramHandlers:
                 )
             ]
         screen = screens.SCREENS.get(cmd[1:]) if cmd.startswith("/") else None
+        if cmd == "/resume":  # a code typed behind it is deleted, not used: it is asked for alone
+            args = codes.without(args)
         if screen is not None:
             return [await self._screen(u, p, screen, args, edit=False)]
         if cmd == "/approvals":
@@ -208,9 +227,14 @@ class TelegramHandlers:
             if len(args) < 3:
                 return [Reply(u.chat_id, "Usage: /stop <reason> (or the menu's Emergency stop)")]
             return [self._stop(u, p, args)]
-        pending = self._pending.get(u.user_id)
-        if pending and pending.kind == "approve" and _CODE.match(text):
-            return [await self._finish_approval(u, p, pending, text)]
+        code = codes.typed(text)
+        if code:
+            pending = self._pending.get(u.user_id)
+            if pending is None:
+                return [Reply(u.chat_id, NO_CODE_ASKED)]
+            if pending.kind == "resume":
+                return [await self._finish_resume(u, p, pending, code)]
+            return [await self._finish_approval(u, p, pending, code)]
         return [
             Reply(u.chat_id, "I only act on buttons and commands. Free text is never an approval.")
         ]
@@ -232,6 +256,11 @@ class TelegramHandlers:
             cache=self._cache,
         )
         letter = letter_of(args) if screen.by_robot else ""
+        if screen.group == "Control":  # the newest question is what a code is for, or none is
+            self._pending.pop(u.user_id, None)
+        if shown.asks_code:  # /resume A can be done: the owner's next code does it
+            kind, _, ref = shown.asks_code.partition(":")
+            self._pending[u.user_id] = _Pending(kind, ref, "", self.clock.now() + PENDING_TTL)
         below = ROBOT_BUTTONS if screen.key == "robots" else menu.under(screen.key, letter)
         return Reply(
             u.chat_id,
@@ -253,9 +282,7 @@ class TelegramHandlers:
         (the owner's choice of 2026-12-25: a button, no code, so an emergency is fast)."""
         if not p.has(Capability.ACTIVATE_EMERGENCY_STOP):
             return Reply(u.chat_id, "You are not allowed to activate the emergency stop.")
-        self._pending[u.user_id] = _Pending(
-            "stop", reason[:200], "", self.clock.now() + PENDING_TTL
-        )
+        self._stops[u.user_id] = _Pending("stop", reason[:200], "", self.clock.now() + PENDING_TTL)
         return Reply(
             u.chat_id,
             f"Emergency stop: block all new exposure. Existing positions are NOT closed.\n"
@@ -287,6 +314,8 @@ class TelegramHandlers:
             if old is None:
                 return [Reply(u.chat_id, "Unknown action.")]
             return [await self._screen(u, p, screens.SCREENS[old], "", edit=True)]
+        if kind == questions.PREFIX:  # T6: a pause confirmed, a resume called off
+            return [await self._control_press(u, p, ref)]
         if kind == "v":  # view section: v:<intent>:<section>
             intent_ref, _, name = ref.partition(":")
             intent_id = _uuid_or_none(intent_ref)
@@ -333,8 +362,8 @@ class TelegramHandlers:
                 ]
             return [await self._finish_approval(u, p, pending, None)]
         if kind == "k":
-            pending = self._pending.pop(u.user_id, None)
-            if pending is None or pending.kind != "stop" or pending.expires_at <= self.clock.now():
+            pending = self._stops.pop(u.user_id, None)
+            if pending is None or pending.expires_at <= self.clock.now():
                 return [Reply(u.chat_id, "No pending emergency stop. Send /stop <reason> again.")]
             act = await self.trading.emergency_stop(
                 actor=p.actor, reason=f"telegram: {pending.ref}", principal=p
@@ -348,6 +377,43 @@ class TelegramHandlers:
                 )
             ]
         return [Reply(u.chat_id, "Unknown action.")]
+
+    # ---- control (T6) ---------------------------------------------------------------------
+
+    async def _control_press(self, u: Update, p: Principal, ref: str) -> Reply:
+        """``ct:pause:A:<asked at>``: the CONFIRM under /pause A. ``ct:no``: /resume called off."""
+        what, _, rest = ref.partition(":")
+        if what == "no" and not rest:
+            self._pending.pop(u.user_id, None)
+            return self._answer(u, Shown("Nothing was changed.", [[menu.BACK]]))
+        letter, _, stamp = rest.partition(":")
+        if what != "pause" or letter_of(letter) != letter or not letter:
+            return Reply(u.chat_id, "Unknown action.")
+        if not questions.asked_at(stamp, self.clock.now()):  # an old button: ask again, now
+            return await self._screen(u, p, screens.SCREENS["pause"], letter, edit=True)
+        return self._answer(u, await control.pause(self.db, self.clock, p, letter))
+
+    def _answer(self, u: Update, shown: Shown) -> Reply:
+        """In place of the pressed message; as a new one after a typed code."""
+        return Reply(u.chat_id, shown.text, shown.buttons, edit=u.message_id)
+
+    async def _finish_resume(self, u: Update, p: Principal, pending: _Pending, code: str) -> Reply:
+        now, again = self.clock.now(), f"/resume {pending.ref}"
+        if pending.expires_at <= now:
+            self._pending.pop(u.user_id, None)
+            return Reply(u.chat_id, f"That was over 3 minutes ago: ask again, {again}.")
+        wrong = await codes.check(self.db, self.settings, p, code, now, f"resume {pending.ref}")
+        if wrong is not None:  # the question stands: the next code may be right
+            return Reply(u.chat_id, f"{wrong} Nothing was changed.")
+        self._pending.pop(u.user_id, None)
+        try:
+            shown = await control.resume(self.db, self.clock, self.settings, p, pending.ref)
+        except CosmicError as exc:
+            return Reply(
+                u.chat_id,
+                f"Not resumed: {exc.message}. Your code is used up: ask again with {again}.",
+            )
+        return Reply(u.chat_id, shown.text, shown.buttons)
 
     async def _in_the_portal(self, u: Update, intent_id: uuid.UUID) -> Reply:
         async with self.db.connect() as conn:
@@ -455,20 +521,10 @@ class TelegramHandlers:
             return Reply(
                 u.chat_id, f"This trade is {decided}; nothing to approve. Your code was not used."
             )
-        second_factor = False
         if code is not None:
-            if not self._codes.allow(f"mfa:{p.user_id}"):
-                return Reply(
-                    u.chat_id, "Too many codes tried; wait a few minutes. Nothing was approved."
-                )
-            async with self.db.transaction() as conn:
-                second_factor = await verify_totp_for_user(
-                    conn, user_id=p.user_id, code=code, settings=self.settings, now=now
-                )
-            if not second_factor:
-                return Reply(
-                    u.chat_id, "That code was wrong or already used. Nothing was approved."
-                )
+            wrong = await codes.check(self.db, self.settings, p, code, now, "approve a trade")
+            if wrong is not None:
+                return Reply(u.chat_id, f"{wrong} Nothing was approved.")
         self._pending.pop(u.user_id, None)
         async with self.db.transaction() as conn:
             rec = await approvals.decide(
@@ -480,7 +536,7 @@ class TelegramHandlers:
                 now=now,
                 settings=self.settings,
                 channel="TELEGRAM",
-                second_factor_ok=second_factor,
+                second_factor_ok=code is not None,
                 challenge_id=uuid.UUID(pending.ref),
             )
         subject = f"{pending.subject}: " if pending.subject else ""
