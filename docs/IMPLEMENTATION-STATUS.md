@@ -4541,3 +4541,15 @@ While gold was closed for Christmas 2026, System health showed its prices and bo
 - **The Trade Monitor** says when a trade whose 24 hours end on a holiday is closed, and the autopsy counts no prices as missing while gold was closed for one.
 - **Words and lights only:** no robot, check or order asks this calendar. They need a fresh price, as before. No migration.
 - **Tests:** `tests/unit/test_gold_holidays.py` (each of the 59 closings; no other holiday claimed in those years; the years to 2040 in order; what each page and the bot say).
+
+## HN-1 — The development harness (2026-12-30)
+
+The owner's request of 2026-12-13, items 5 to 10: the work must survive a change of session or account, and its gates must not depend on the goodwill of whoever writes the code. Nothing of the product changes: no page, no message, no trading, no migration.
+
+- **The test guard** (`scripts/guard_tests.py`): compares the tests and the gates with the commit a change starts from, by reading the code. It names each test that is gone, asserts less, has fewer rows or is left out, and each gate that changed; it fails unless the owner's own words stand as a new NOTE in the log. What it cannot compare never passes. It runs in `make check`, in the CI and in a commit hook (`make hooks`).
+- **Tried on our own past:** over the last 40 commits it was quiet on 34 and named 13 places in the other six, all of them deliberate changes. Over everything that waits for release it named one: the Telegram menu's test, which had one assertion fewer than production's. It has a better one now.
+- **Five skills** (`.claude/skills/`): the release and its check, the full check, a pre-registered lab run, the review cycle, a report to the owner.
+- **The written rules** (`AGENTS.md`): a new test fails on the old code first; three tries for a red gate, then stop; nobody judges their own work.
+- **`docs/HARNESS-LOG.md`:** one line per slice since S141e, and a sentence a week.
+- **Tests:** `tests/unit/test_guard_tests.py`: 22 ways to make the tests weaker, each on a small repository of its own; what only moved passes; a note allows only what it names; a real commit is stopped by the hook. Ten faults put into the guard and the hook on purpose were all noticed.
+

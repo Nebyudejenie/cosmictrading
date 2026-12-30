@@ -11,7 +11,8 @@ make migrate        # bootstrap roles + alembic upgrade head
 uv run cosmic admin create-owner   # prompts for username and password (never as arguments)
 make run-web        # http://127.0.0.1:8742
 make run-worker
-make check          # format, lint, types, secret scan, tests
+make check          # format, lint, types, secret scan, test guard, tests
+make hooks          # once per clone: the commit hook (secret scan and test guard)
 ```
 
 ## 2. Daily operation
@@ -210,7 +211,7 @@ ssh -t cosmictrading-lan 'cd /srv/cosmic-staging/src && set -a && . ../config/co
 
 **Telegram link without the portal:** `ssh cosmictrading 'cd /srv/cosmic/src && set -a && . ../config/compose.env && set +a && docker compose -f deploy/compose.prod.yaml run --rm -T --no-deps --entrypoint cosmic migrate admin telegram-link-code nebyu --minutes 30'` prints `/link CODE` (single use, 1–60 minutes, audited as CLI); send it to @cosmictradingBot from the owner's Telegram. The bot leaves any group or channel it is added to.
 
-**GitHub.** Fetch over HTTPS; push over SSH with the repository's deploy key (SSH alias `github-cosmictrading`). CI (`.github/workflows/ci.yml`) runs `make check` against a throwaway database, shellcheck and the image builds on every push to `main`.
+**GitHub.** Fetch over HTTPS; push over SSH with the repository's deploy key (SSH alias `github-cosmictrading`). CI (`.github/workflows/ci.yml`) runs `make check` against a throwaway database, shellcheck and the image builds on every pull request and every push to `main`.
 
 **Files and permissions.**
 - `config/` and `secrets/` belong to root, group 10001 (the containers' user), mode 0750. Secret files are 0440. Changing one needs `sudo`.

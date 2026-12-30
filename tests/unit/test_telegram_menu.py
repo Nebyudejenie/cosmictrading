@@ -74,6 +74,8 @@ def test_the_menu_shows_only_what_is_live_and_its_groups_in_order() -> None:
         "🛑 Emergency stop",
         "🔔 Choose your messages",
     ]
+    leads_to = {to for row in menu.menu_buttons() for _, to in row}
+    assert len(leads_to) == len(labels)  # no two buttons do the same
 
 
 def test_a_screen_of_one_robot_has_the_four_letters_and_marks_the_one_shown() -> None:

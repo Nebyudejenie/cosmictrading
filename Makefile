@@ -40,6 +40,12 @@ typecheck:
 secret-scan: ## Scan tracked files for credentials
 	uv run python scripts/secret_scan.py
 
+test-guard: ## No test deleted or weakened, no gate changed, without the owner's note
+	uv run python scripts/guard_tests.py
+
+hooks: ## Switch the commit hook on in this clone (secret scan and test guard)
+	git config core.hooksPath .githooks
+
 test-unit: ## Tests that need no database
 	$(ENV_LOAD) uv run pytest -m "not db and not live_data and not sandbox" -q
 
@@ -52,9 +58,9 @@ scan: ## Dependency and static security scans (exact locked versions; network re
 	uv run pip-audit --strict --disable-pip --no-deps -r var/requirements-locked.txt --progress-spinner off
 	uv run bandit -q -r src -c pyproject.toml
 
-check: lint typecheck secret-scan test ## Everything required before a commit
+check: lint typecheck secret-scan test-guard test ## Everything required before a commit
 
-.PHONY: help setup db-up db-down migrate run-web run-worker fmt lint typecheck secret-scan test-unit test scan check
+.PHONY: help setup db-up db-down migrate run-web run-worker fmt lint typecheck secret-scan test-guard hooks test-unit test scan check
 
 smoke-live-data: ## Real keyless calls to Coinbase/Bitstamp/Binance/status (network required; opt-in)
 	uv run pytest -m live_data -q tests/live

@@ -4,7 +4,8 @@
 
 | Command | Runs |
 |---|---|
-| `make check` | `ruff format --check`, `ruff check`, `mypy --strict src`, secret scan, full `pytest` (requires the dev Postgres from `make db-up`) |
+| `make check` | `ruff format --check`, `ruff check`, `mypy --strict src`, secret scan, test guard, full `pytest` (requires the dev Postgres from `make db-up`) |
+| `make test-guard` | `scripts/guard_tests.py`: no test deleted or weakened, no gate changed, without the owner's note |
 | `make test-unit` | tests that need no database |
 | `make test` | full pytest |
 | `make scan` | `pip-audit`, `bandit -r src` |
@@ -13,6 +14,8 @@
 Database tests run against real PostgreSQL 17 (`compose.dev.yaml`, `127.0.0.1:55442`). A session fixture creates a fresh database, runs Alembic migrations to head as `cosmic_owner`, and connects the application as `cosmic_app`, exactly like production. Between tests, tables are truncated by the superuser with triggers disabled for that session only. If the database is unavailable, DB tests **fail** (they are not skipped), so a green run always includes them.
 
 Unit tests block outbound network access (socket guard fixture). External APIs are exercised only through recorded fixtures (`tests/fixtures/`, captured 2026-10-10 from the real public endpoints) and `httpx.MockTransport`. A separate, opt-in `make smoke-live-data` performs a real keyless fetch and is reported separately.
+
+**The test guard (HN-1).** `make check`, the CI and the commit hook (`make hooks`, once per clone) compare the tests and the gates with the commit a change starts from. They fail when a test is gone or asserts less, has fewer parameter rows, is skipped or left out, or when a gate itself changes: the CI workflow, a hook, the `Makefile`, the tools' settings, the secret scan or the guard. A test that moved or only got a new name passes. What the owner allows is written down first, in their words, as a NOTE in `docs/HARNESS-LOG.md`. The guard cannot see a changed expected value, or data that no longer reaches the fault: a reviewer reads for that.
 
 ## 2. Test layers (mapped to §16)
 

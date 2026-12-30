@@ -15,7 +15,7 @@ make migrate
 uv run cosmic admin create-owner
 make run-web    # http://127.0.0.1:8742
 make run-worker
-make check      # format, lint, types, secret scan, tests
+make check      # format, lint, types, secret scan, test guard, tests
 ```
 
 ## Production-like stack (local verification)
