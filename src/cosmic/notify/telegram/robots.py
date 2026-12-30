@@ -200,7 +200,8 @@ def robot_text(kind: str, payload: dict[str, Any]) -> str | None:
         purpose = payload.get("purpose")
         if purpose in SAID_BY_THE_CLOSE:
             return ""
-        part = " (part)" if payload.get("status") == "PARTIALLY_FILLED" else ""
+        # Not whole yet, or over with a part only (a close requoted at its second position)
+        part = "" if payload.get("status") == "FILLED" else " (part)"
         what = "closed" if purpose == "EXIT" else "filled"
         return (
             f"✅ {name}: {what}{part} {ounces(payload.get('filled_qty'))} at "
@@ -218,10 +219,13 @@ def robot_text(kind: str, payload: dict[str, Any]) -> str | None:
             f"{plain_reason(payload.get('reason'))}. Nothing opened, nothing lost.{fast}"
         )
     if kind == "order_rejected":
-        return (
-            f"⛔ {name}: its order was not placed: {plain_reason(payload.get('reason'))}. "
-            "Nothing opened, nothing lost."
-        )
+        why = plain_reason(payload.get("reason"))
+        if payload.get("purpose") == "EXIT":  # its trade: said as a refused entry before
+            return (
+                f"⛔ {name}: its close was not done: {why}. The trade is as it was, its "
+                "stop-loss untouched."
+            )
+        return f"⛔ {name}: its order was not placed: {why}. Nothing opened, nothing lost."
     if kind == "trade_closed":
         pnl = _dec(payload.get("realized_pnl")) or ZERO
         if payload.get("by_owner"):  # S141c: the owner's exit, in their own words of 2026-12-11

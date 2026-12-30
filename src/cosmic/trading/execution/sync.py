@@ -10,7 +10,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import record
-from cosmic.core.money import ZERO
+from cosmic.core.money import ZERO, canonical_str
 from cosmic.db.schema_execution import approvals, order_events
 from cosmic.db.schema_execution import fills as fills_t
 from cosmic.db.schema_execution import orders as orders_t
@@ -511,7 +511,9 @@ class OrderSync(ExecutionBase):
                 conn,
                 exit_intent_id,
                 "EXECUTED",
-                None if sold >= wanted else f"partially filled: sold {sold} of {wanted}",
+                None
+                if sold >= wanted
+                else f"partially filled: closed {canonical_str(sold)} of {canonical_str(wanted)}",
                 now,
                 expected=("EXECUTING",),
             )

@@ -146,9 +146,11 @@ class MT5Emulator:
     faults: list[str] = field(default_factory=list)  # "none" | "timeout_after"
     # S120: symbols on instant execution (Exness Pro, 2026-11-26): a deal fills at the price it
     # asks for, within its deviation, or is requoted (10004); ``moved``: how far the price moves
-    # between the bridge's reading and the broker's server (a busy market).
+    # between the bridge's reading and the broker's server (a busy market). ``moves``: the same,
+    # deal by deal: the next deal's, then the one's after it.
     instant: set[str] = field(default_factory=set)
     moved: D = D(0)
+    moves: list[D] = field(default_factory=list)
     # S121: a broker that books each closed trade's profit in whole cents (Exness: 3-decimal
     # gold prices, 17.79 credited for a move worth 17.789)
     cent_profits: bool = False
@@ -453,8 +455,9 @@ class MT5Emulator:
         if volume < D("0.01"):  # every symbol's volume_min here
             return self._result(TRADE_RETCODE_INVALID_VOLUME)
         bid, ask = self.book[symbol]
-        if self.moved and action == TRADE_ACTION_DEAL:
-            bid, ask = bid + self.moved, ask + self.moved
+        if action == TRADE_ACTION_DEAL:
+            moved = self.moves.pop(0) if self.moves else self.moved
+            bid, ask = bid + moved, ask + moved
             self.book[symbol] = (bid, ask)
         if action == TRADE_ACTION_DEAL and symbol in self.instant:
             closing_long = bool(r.get("position")) and r["type"] == ORDER_TYPE_SELL

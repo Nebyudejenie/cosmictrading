@@ -4488,3 +4488,19 @@ The last part of the plan sent to the owner on 2026-12-25. Built in waiting time
 - **The reader asks a fixed number of questions,** however many trades: 124 trades take 17 statements, before 263, with the same facts in every field.
 - **No migration, and no change to trading.**
 - **Tests:** `tests/unit/test_autopsy_week.py` (the sums worked out by hand, the owner's trades apart, the bot's lines, the whole card in the owner's time, the page's dates), and more in `tests/trading/test_autopsy.py`, `test_autopsy_signals.py` and `test_telegram_see.py` (robots on emulated terminals: the week against the terminals' own results, its edges in time, the page, `/week` and `/lasttrade`).
+
+## RQ-1 — A requote in the middle of a close, and the missing requote tests (2026-12-30)
+
+The owner's answer of 2026-12-22 to the requote question: "Yes to the small requote fault (an exit over several positions of one entry) and the missing requote tests, as a small slice after Robot C and D." Built in waiting time.
+
+- **The fault:** the bridge closes an entry's positions one after the other and stops at the first one Exness refuses. When the first had closed and the second was requoted ("10004"), the server recorded the whole close as refused. The part that had closed was missing from the books until the accounts were next compared (every five minutes).
+- **It has not happened** (production read on 2026-12-30: no order ever refused after a part of it closed; none of the 130 entries on the terminals' records held as several positions). It could never open a position, send an order twice or remove a stop.
+- **The fix is on the server only; the bridge program is unchanged.** Such an order counts as taken in part (`nothing_done`): the next poll books the part that closed, the order ends `EXPIRED`, its exit says "partially filled: closed 1 of 3", and the next candle's close takes the rest. The Trade Autopsy still counts the requote.
+- **The owner's messages:** a refused close was told as a refused entry ("Nothing opened, nothing lost"); on Robot A's demo this happened twice (8 and 27 December 2026). It now says that the trade is as it was. A close done in part says "(part)".
+- **No migration.** What an entry's or a stop's refusal does is unchanged.
+- **Tests:** `tests/trading/test_requotes.py`, Robot A on an emulated Exness terminal with instant execution, end to end:
+  - a requoted entry: refused once, never sent again on that candle; the next signal is a new decision with its own price, approval and order;
+  - a requoted close: nothing closed, its stop-loss and target untouched at the broker, the books unchanged; the next candle closes it at the new price;
+  - a trade held as two positions, the first closed and the second requoted: booked at once, nothing left for the comparison to find, the rest closed on the next candle, the result both parts'. It failed before the fix.
+- `tests/unit/test_mt5_bridge.py`: the bridge's own answer in that case. `tests/unit/test_telegram_robots.py`: the words.
+- **Known, for a later bridge version:** when MT5's answer for the second position is lost, the bridge looks it up by the close's own number and finds the first position's deal. The server books by the terminal's deals, so the books stay right.

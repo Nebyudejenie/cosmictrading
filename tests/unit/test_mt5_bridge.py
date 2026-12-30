@@ -218,6 +218,33 @@ def test_on_instant_execution_a_deal_fills_within_its_limit_and_never_past_it(
     assert not emu2.positions
 
 
+def test_a_close_requoted_at_its_second_position_says_what_closed_before_it(
+    tmp_path: Path,
+) -> None:
+    """The requote slice: an entry held as two positions, the first closed, the second requoted.
+    The answer is the refusal, with the part that closed in ``fills``: the server books by it."""
+    bridge, emu, _ = make(tmp_path, MT5Emulator(instant={"XAUUSD"}))
+    bridge.run_command(command("c1", "SUBMIT", emu, **entry()))
+    emu._buy("XAUUSD", D("0.02"), D("4100.30"), magic(ENTRY), ENTRY, None, D("4080"))
+    first, second = emu.positions.values()
+    close = entry(
+        client_order_id=ENTRY.replace("-E", "-X1"),
+        side="SELL",
+        purpose="EXIT",
+        volume="0.03",
+        limit_price="4099.00",
+        time_in_force="IOC",
+    )
+    emu.moves = [D(0), D(-5)]  # the price leaves between the two closes
+    r = bridge.run_command(command("c2", "SUBMIT", emu, **close))["result"]
+    assert (r["status"], r["retcode"]) == ("REJECTED", 10004)
+    ((closed,), deal) = (r["fills"], emu.deals[-1])
+    assert (closed["status"], closed["volume"]) == ("FILLED", "0.01")
+    assert closed["deal"] == deal["ticket"] and deal["position_id"] == first.ticket
+    assert list(emu.positions) == [second.ticket]  # the rest stands, with its stop-loss
+    assert (second.volume, second.sl) == (D("0.02"), D("4080"))
+
+
 def test_an_entry_at_a_level_waits_at_the_broker_until_gold_gets_there(tmp_path: Path) -> None:
     """Bridge 17 (S123, the owner's pending orders on their Exness demo): a BUY at a level
     above the price waits at the broker as a BUY STOP, with its stop-loss and take-profit, until

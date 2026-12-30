@@ -125,6 +125,14 @@ def _d(value: Any) -> Decimal | None:
     return None if value in (None, "") else Decimal(str(value))
 
 
+def _requoted(event: Any) -> bool:
+    """Whether the broker asked for a new price on this order: it refused the whole of it, or the
+    rest of a close of which a part was done (``venue_comment``)."""
+    said = event.detail or {}
+    answer = said.get("reason") if event.to_status == "REJECTED" else said.get("venue_comment")
+    return str(answer or "").startswith(REQUOTED)
+
+
 def _closed_trades(robots: Collection[Robot]) -> Any:
     """The robots' closed trades: each was reviewed when it closed. A self-test's trade carries
     its run's mandate too, and is left out."""
@@ -797,12 +805,7 @@ async def _read(conn: AsyncConnection, trades: Sequence[Any]) -> list[Facts]:
                 else protected.stop_price,
                 sent_target=None if command is None else _d(command.target),
                 sent_ms=None if ms is None else int(ms),
-                requotes=sum(
-                    1
-                    for e in events
-                    if e.to_status == "REJECTED"
-                    and str((e.detail or {}).get("reason") or "").startswith(REQUOTED)
-                ),
+                requotes=sum(_requoted(e) for e in events),
                 worst=went.worst,
                 best=went.best,
                 holes=went.holes,

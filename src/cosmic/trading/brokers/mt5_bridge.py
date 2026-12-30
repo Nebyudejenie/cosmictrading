@@ -494,6 +494,14 @@ def reflects(snap: Mapping[str, Any], cmd: Any, received_at: datetime) -> bool:
     return (cmd.finished_at or received_at) <= received_at
 
 
+def nothing_done(result: Mapping[str, Any]) -> bool:
+    """Whether the broker refused an order and nothing of it was done. A close over several
+    positions of one entry ends at the first position refused (a requote): the positions closed
+    before it are in the bridge's ``fills``. Such an order was taken, in part: called refused, the
+    part that closed was missing from the books until the accounts were next compared."""
+    return result.get("status") == "REJECTED" and not result.get("fills")
+
+
 def trading_off(snap: Mapping[str, Any]) -> str | None:
     """Why MT5 would refuse an order sent now (None when it would not): not connected to HFM, or
     Algo Trading switched off. The report is still read; only orders are refused."""
@@ -983,15 +991,17 @@ class HfmBridgeAdapter:
         if "failed" in res:
             return SubmitResult(False, None, str(res["failed"])[:200])
         speed = await self._speed(req, res, times)
-        if status in ("FILLED", "PARTIAL", "PLACED", "ENDED", "EXPIRED"):
+        refusal = f"{res.get('retcode') or ''} {res.get('comment') or ''}".strip()
+        if nothing_done(res):
+            return SubmitResult(False, None, refusal or "rejected by the broker", speed)
+        if status in ("FILLED", "PARTIAL", "PLACED", "ENDED", "EXPIRED", "REJECTED"):
             venue_id = res.get("order") or ",".join(map(str, res.get("positions") or [])) or "ioc"
             detail = {"status": str(status), **speed}
             if status == "EXPIRED" and res.get("comment"):  # why HFM did not fill it (S107)
                 detail["venue_comment"] = str(res["comment"])[:160]
+            elif status == "REJECTED":  # refused after a part of it closed: taken, in part
+                detail |= {"status": "PARTIAL", "venue_comment": refusal[:160]}
             return SubmitResult(True, str(venue_id), None, detail)
-        if status == "REJECTED":
-            reason = f"{res.get('retcode') or ''} {res.get('comment') or ''}".strip()
-            return SubmitResult(False, None, reason or "rejected by the broker", speed)
         raise BrokerAmbiguousError(f"the broker's outcome unknown ({status})")
 
     async def _speed(
@@ -1117,7 +1127,7 @@ class HfmBridgeAdapter:
             )
             if filled >= qty:
                 status = VenueOrderStatus.FILLED
-            elif result.get("status") == "REJECTED" or cmd.status == "FAILED":
+            elif nothing_done(result) or cmd.status == "FAILED":
                 status, reason = VenueOrderStatus.REJECTED, result.get("comment") or cmd.error
             else:
                 status = VenueOrderStatus.EXPIRED  # IOC: what did not fill at once never will

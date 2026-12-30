@@ -46,7 +46,7 @@ Implementation: server-rendered HTML (Jinja2), one CSS file, no JavaScript frame
 - **The robots' own messages** (`notify/telegram/robots.robot_text`, for the robots' own demo accounts only) are short and plain:
   1. 🤖 sent: the robot, BUY or SELL, ounces, entry, stop, target, and what it can lose;
   2. ✅ filled;
-  3. ⏭️ not filled, or ⛔ not placed, with the reason in words (a requote, the one-second rule, the price moving past the entry allowance);
+  3. ⏭️ not filled, or ⛔ not placed, with the reason in words (a requote, the one-second rule, the price moving past the entry allowance); a close that was refused says that its trade is as it was, and a close done in part says "(part)";
   4. ✅/❌ the result;
   5. the learning card in three lines.
 - They carry no order codes, environment tags or long decimals.

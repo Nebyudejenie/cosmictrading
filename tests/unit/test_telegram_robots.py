@@ -118,6 +118,20 @@ def test_why_an_order_went_nowhere_is_said_in_plain_words() -> None:
     )
 
 
+def test_a_close_that_was_requoted_is_told_as_a_close() -> None:
+    """The requote slice: a trade still open was told "Nothing opened, nothing lost", as if an
+    entry had been refused; and a close done in part was told as a whole one."""
+    refused = {**A, "status": "REJECTED", "purpose": "EXIT", "reason": "10004 Requote"}
+    assert notification_text("order_rejected", refused) == (
+        "⛔ Robot A: its close was not done: the broker asked for a new price (a requote). The "
+        "trade is as it was, its stop-loss untouched."
+    )
+    part = {**A, **FILL, "purpose": "EXIT", "status": "EXPIRED", "filled_qty": "1.000000000"}
+    assert notification_text("order_fill", part) == (
+        "✅ Robot A: closed (part) 1 oz at 3,638.827 · Exness demo"
+    )
+
+
 def test_every_other_accounts_messages_are_unchanged() -> None:
     paper = {"account": "paper-main", "account_ref": "paper-main [SIMULATED · PAPER]"}
     fill = notification_text("order_fill", {**paper, **FILL})
