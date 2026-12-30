@@ -485,26 +485,33 @@ def _decision(t: Facts) -> str:
     return f"{said}. Why: {t.why}" if t.why else said
 
 
-def _market(t: Facts) -> str:
+def market(
+    bid: Decimal | None,
+    ask: Decimal | None,
+    session: str,
+    trends: str | None = None,
+    gap: Decimal | None = None,
+) -> str:
     said = []
-    if t.bid is not None and t.ask is not None:
-        said.append(f"bid {t.bid:,.2f}, ask {t.ask:,.2f} (spread {t.ask - t.bid:,.2f})")
-    if t.session:
-        said.append(t.session)
-    if t.trends:
-        said.append(t.trends)
-    if t.gap is not None:
-        said.append(f"{abs(t.gap):.1f} bps from the second price (R10)")
+    if bid is not None and ask is not None:
+        said.append(f"bid {bid:,.2f}, ask {ask:,.2f} (spread {ask - bid:,.2f})")
+    if session:
+        said.append(session)
+    if trends:
+        said.append(trends)
+    if gap is not None:
+        said.append(f"{abs(gap):.1f} bps from the second price (R10)")
     return "; ".join(said) or NOT_KNOWN
 
 
-def _nearest(t: Facts) -> str:
-    """The listed release nearest to its entry, before or after it."""
-    if t.opened < NEWS_FROM or not news.known(t.closed):
+def nearest(at: datetime, until: datetime, moment: str) -> str:
+    """The listed release nearest to ``at``, before or after it. ``until``: the last moment the
+    calendar must know; ``moment``: what ``at`` is, as its card says it."""
+    if at < NEWS_FROM or not news.known(until):
         return "no news calendar for that day"
-    r = min(news.RELEASES, key=lambda r: abs(r.at - t.opened))
-    side = "before" if r.at < t.opened else "after"
-    return f"the nearest listed news: {r.what}, {lasted(abs(r.at - t.opened))} {side} it opened"
+    r = min(news.RELEASES, key=lambda r: abs(r.at - at))
+    side = "before" if r.at < at else "after"
+    return f"the nearest listed news: {r.what}, {lasted(abs(r.at - at))} {side} {moment}"
 
 
 def _sent(t: Facts) -> str:
@@ -553,8 +560,8 @@ def told(t: Facts, clock: Callable[[datetime], str] = utc) -> list[tuple[str, st
     )
     return [
         ("Decision", _decision(t)),
-        ("Market at entry", _market(t)),
-        ("News", _nearest(t)),
+        ("Market at entry", market(t.bid, t.ask, t.session, t.trends, t.gap)),
+        ("News", nearest(t.opened, t.closed, "it opened")),
         ("Execution", _sent(t)),
         ("While it was open", _went(t)),
         ("How it ended", _ended(t, clock)),

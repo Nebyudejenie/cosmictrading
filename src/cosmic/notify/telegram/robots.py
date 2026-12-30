@@ -76,6 +76,21 @@ CHECKS = {
     "R11": "the costs check",
     "R19": "the limit on money at risk at once",
 }
+# The others: said on /why, /status and a signal's card (TA-2), never in the older messages above.
+MORE_CHECKS = {
+    "R01": "the trading mode",
+    "R02": "its account was not ready",
+    "R03": "its books were being checked against the broker",
+    "R04": "what this account may trade",
+    "R09": "the price was too old",
+    "R12": "another order was on its way",
+    "R13": "a news window",
+    "R14": "its approval",
+    "R15": "an alarm that is still open",
+    "R16": "the broker's trade sizes",
+    "R18": "the most trades open at once",
+    "R20": "real money is switched off",
+}
 
 
 def _dec(value: Any) -> Decimal | None:

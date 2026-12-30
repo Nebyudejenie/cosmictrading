@@ -1,15 +1,20 @@
-"""Trade autopsy (TA-1, ADR-063): the page with one card for every closed trade of a robot, its one
-cause label and the facts behind it. It only reads."""
+"""Trade autopsy (TA-1 and TA-2, ADR-063): the page with one card for every closed trade of a robot,
+its one cause label and the facts behind it, and the page of the signals that became no trade. They
+only read."""
 
 from __future__ import annotations
 
-from typing import Annotated
+from collections.abc import Collection
+from datetime import timedelta
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import Response
 
 from cosmic.identity.capabilities import Capability
-from cosmic.reporting import autopsy, autopsy_facts
+from cosmic.reporting import autopsy, autopsy_facts, autopsy_signals, autopsy_signals_facts
+from cosmic.reporting.autopsy_facts import Robot
+from cosmic.trading.mandates import day_start
 from cosmic.web.deps import authorize, state
 from cosmic.web.views import render
 
@@ -17,17 +22,23 @@ router = APIRouter()
 
 SHOWN = 20  # cards on one page
 Page = Annotated[int, Query(ge=1, le=1000)]
+LETTERS = {r.name[-1]: r for r in autopsy_facts.ROBOTS}
+
+
+def _chosen(robot: str) -> tuple[Collection[Robot], dict[str, Any]]:
+    """The robots a page is about, and what both pages show of the choice."""
+    letter = robot.strip().upper()
+    found = LETTERS.get(letter)
+    of = autopsy_facts.ROBOTS if found is None else [found]
+    return of, {"letters": list(LETTERS), "chosen": "" if found is None else letter}
 
 
 @router.get("/gold/autopsy", include_in_schema=False)
 async def autopsy_page(request: Request, robot: str = "", page: Page = 1) -> Response:
     """The robots' closed trades, the newest first: all of them, or one robot's (``?robot=A``)."""
     principal = await authorize(request, Capability.READ_ACCOUNT)
-    st = state(request)
-    letters = {r.name[-1]: r for r in autopsy_facts.ROBOTS}
-    chosen = robot.strip().upper()
-    robots = [letters[chosen]] if chosen in letters else autopsy_facts.ROBOTS
-    async with st.db.connect() as conn:
+    robots, choice = _chosen(robot)
+    async with state(request).db.connect() as conn:
         trades, older = await autopsy_facts.closed(
             conn, robots, limit=SHOWN, offset=(page - 1) * SHOWN
         )
@@ -37,8 +48,45 @@ async def autopsy_page(request: Request, robot: str = "", page: Page = 1) -> Res
         principal,
         cards=[(autopsy.judge(t), autopsy.told(t)) for t in trades],
         means=autopsy.MEANS,
-        letters=list(letters),
-        chosen=chosen if chosen in letters else "",
         page=page,
         older=older,
+        **choice,
+    )
+
+
+@router.get("/gold/autopsy/signals", include_in_schema=False)
+async def signals_page(
+    request: Request, robot: str = "", kind: str = "", page: Page = 1
+) -> Response:
+    """Their refused and missed signals, the newest first (``?kind=refused``: only those), and this
+    week's numbers with the signals that have no card."""
+    principal = await authorize(request, Capability.READ_ACCOUNT)
+    st = state(request)
+    robots, choice = _chosen(robot)
+    only = kind.strip().upper()
+    only = only if only in autopsy_signals.MEANS else ""
+    now = st.clock.now()
+    monday = day_start(now) - timedelta(days=now.weekday())
+    async with st.db.connect() as conn:
+        cards, older = await autopsy_signals_facts.cards(
+            conn, robots, now=now, kind=only or None, limit=SHOWN, offset=(page - 1) * SHOWN
+        )
+        week = await autopsy_signals_facts.tally(conn, robots, monday, now)
+    return await render(
+        request,
+        "gold_autopsy_signals.html",
+        principal,
+        cards=[(s, autopsy_signals.told(s)) for s in cards],
+        means=autopsy_signals.MEANS,
+        week=[
+            (r.name, kinds, autopsy_signals.counted(others))
+            for r in robots
+            if (found := week.get(r.name)) is not None
+            for kinds, others in [found]
+        ],
+        monday=monday,
+        kind=only,
+        page=page,
+        older=older,
+        **choice,
     )

@@ -29,6 +29,7 @@ from cosmic.trading.accounts import get_account
 from cosmic.trading.brokers.mt5_bridge import BRIDGE_EXNESS_1, BRIDGE_EXNESS_2
 from cosmic.trading.exits import propose_close
 from cosmic.web.app import create_app
+from tests.e2e.test_accessibility import audit
 from tests.helpers import client_for, full_login
 from tests.trading.test_gold_m1 import _setup
 from tests.trading.test_robots_c_d_step import TERMINAL, Four
@@ -249,7 +250,9 @@ async def test_each_robots_closed_trade_gets_its_card(four: Any, settings: Setti
     # The page: the newest first, one card a trade, with its label, its facts and every test.
     async with client_for(create_app(settings, db=f.db, clock=f.h.env.clock)) as page:
         await full_login(page, f.h.env.owner, f.h.env.clock)
-        text = unescape((await page.get("/gold/autopsy")).text)
+        written = (await page.get("/gold/autopsy")).text
+        assert audit(written) == []
+        text = unescape(written)
         for card in now.values():
             t = card.facts
             (shown,) = [x for x in text.split('<details class="card"') if f'id="{t.code}"' in x]

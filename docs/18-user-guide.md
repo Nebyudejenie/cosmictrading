@@ -74,6 +74,12 @@ Each has its own card on My Gold Auto-Trader, with these limits in USD now. A fi
 - **Every test shows its limit.** "Not judged" means that the fact is not on record; it is never guessed.
 - A card never changes a robot. No AI writes it.
 
+**Refused and missed signals** (a link at the top of Trade autopsy): one card for every signal of your robots that became no trade.
+- **REFUSED:** a check or a limit of yours said no. Examples: the news guard, the daily limit, too much to lose on one trade, a stop for good (only the first signal after it).
+- **MISSED:** the robot wanted the trade and nothing was filled. Examples: the order was too slow, Exness asked for a new price (a requote), the price had moved on, the terminal was silent.
+- **What the price did after** says whether the target or the stop would have come first. It is SIMULATED: no order was sent, and a real one could have filled worse or not at all.
+- **No card, only counted** in the week's table: you had paused the robot, a trade was already open, or its rule's own filters said no.
+
 Pausing Robot A, or switching it off, does not stop C or D. On the **Auto-trader** page, the button **Stop all** does stop them too.
 
 **The SIMULATED 100 USD Cent book:** Robots A's and B's Exness demo trades replayed on a 100 USD book at a real account's limits (1 % a trade for the first 100 trades, 2 % after; at most 3 % at risk at once; no new trade after a 6 % day). It is never an account and never trades: it shows what your 100 USD real account would have done with each robot's trades, and whether a real account would take them today.

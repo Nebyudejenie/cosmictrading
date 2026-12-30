@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Refused and missed signals · COSMICTRADING QUANT{% endblock %}
+{% set tone = {"REFUSED": "tag-warn", "MISSED": "tag-bad"} %}
+{% macro to(robot, only, n=1) %}/gold/autopsy/signals?{% if robot %}robot={{ robot }}&amp;{% endif %}{% if only %}kind={{ only|lower }}&amp;{% endif %}page={{ n }}{% endmacro %}
+{% block content %}
+<h1>Trade autopsy <span class="tag tag-sim">DEMO · virtual money</span></h1>
+<p><a href="/gold/autopsy{% if chosen %}?robot={{ chosen }}{% endif %}">Closed trades</a> · <strong>Refused and missed signals</strong></p>
+<p>One card for every signal of your robots that became no trade: what it wanted, what stopped it, and what the price did after. Facts only: no AI writes a card, and nothing here changes a robot. Open a card to read it.</p>
+<nav aria-label="Robots"><p>{% if chosen %}<a href="{{ to("", kind) }}">All robots</a>{% else %}<strong>All robots</strong>{% endif %}{% for x in letters %} · {% if x == chosen %}<strong>Robot {{ x }}</strong>{% else %}<a href="{{ to(x, kind) }}">Robot {{ x }}</a>{% endif %}{% endfor %}</p></nav>
+<nav aria-label="Refused or missed"><p>{% if kind %}<a href="{{ to(chosen, "") }}">Both</a>{% else %}<strong>Both</strong>{% endif %}{% for x in means %} · {% if x == kind %}<strong>{{ x|capitalize }}</strong>{% else %}<a href="{{ to(chosen, x) }}">{{ x|capitalize }}</a>{% endif %}{% endfor %}</p></nav>
+
+<section class="card" aria-labelledby="week-h">
+  <h2 id="week-h">This week, since Monday {{ monday.strftime("%d %b") }} 00:00 UTC</h2>
+  {% if week %}<div class="scroll"><table>
+    <thead><tr><th scope="col">Robot</th><th scope="col">Refused</th><th scope="col">Missed</th><th scope="col">No card, only counted</th></tr></thead>
+    <tbody>{% for name, kinds, others in week %}<tr><th scope="row">{{ name }}</th><td>{{ kinds["REFUSED"] }}</td><td>{{ kinds["MISSED"] }}</td><td>{{ others }}</td></tr>{% endfor %}</tbody>
+  </table></div>{% else %}<p>No signal was refused or missed this week.</p>{% endif %}
+</section>
+
+{% for s, lines in cards %}
+<details class="card" id="s-{{ s.id }}">
+  <summary><span class="tag {{ tone[s.stop.kind] }}">{{ s.stop.kind }}</span> <strong>{{ s.robot }}</strong> · {{ s.side }}{% if s.ounces %} {{ s.ounces|plain }} oz{% endif %} · {{ s.at.strftime("%d %b %H:%M") }} UTC · {{ s.stop.what }}{% if s.result_r is not none %} · after it {{ s.result_r|signed }} R <span class="tag tag-sim">SIMULATED</span>{% endif %}</summary>
+  <div class="scroll"><table>
+    <tbody>{% for name, text in lines %}<tr><th scope="row">{{ name }}</th><td>{{ text }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="muted">On {{ s.account }}{% if s.intent_id %}, trade {{ s.code }}: <a href="/approvals/{{ s.intent_id }}">its full record</a>{% else %}; its robot did not propose it{% endif %}.</p>
+</details>
+{% else %}
+<section class="card"><p>{% if page > 1 %}No older signals.{% else %}No {% if kind %}{{ kind|lower }}{% else %}refused or missed{% endif %} signal yet{% if chosen %} of Robot {{ chosen }}{% endif %}.{% endif %}</p></section>
+{% endfor %}
+{% if page > 1 or older %}<p>{% if page > 1 %}<a class="button" href="{{ to(chosen, kind, page - 1) }}">Newer signals</a>{% endif %}{% if older %} <a class="button" href="{{ to(chosen, kind, page + 1) }}">Older signals</a>{% endif %}</p>{% endif %}
+
+<section class="card" aria-labelledby="means-h">
+  <h2 id="means-h">What the words mean</h2>
+  <div class="scroll"><table>
+    <tbody>{% for x, meaning in means.items() %}<tr><th scope="row">{{ x }}</th><td>{{ meaning }}.</td></tr>{% endfor %}
+    <tr><th scope="row">No card</th><td>only counted: the robot was paused or off, a trade was already open or on its way, its rule's own filters said no, it had stopped for good before, or it wrote no decision on a candle.</td></tr>
+    <tr><th scope="row">SIMULATED</th><td>which came first after it, its target or its stop, by Exness's own 1-minute prices and at most 24 hours: no order was sent, and a real one could have filled worse or not at all. Signals close together often end the same way, so their results do not add up to what the robot would have made.</td></tr></tbody>
+  </table></div>
+</section>
+{% endblock %}

@@ -12,9 +12,9 @@ from pathlib import Path
 import pytest
 
 from cosmic.gold import controls, hfm_demo, trend_cd, trend_cd_step, trend_test
-from cosmic.notify.telegram.robots import CHECKS
+from cosmic.notify.telegram.robots import CHECKS, MORE_CHECKS
 from cosmic.notify.telegram.screens import words
-from cosmic.notify.telegram.screens.words import MORE_CHECKS, WIDTH, cleaned, plain, refused
+from cosmic.notify.telegram.screens.words import WIDTH, cleaned, plain, refused
 from cosmic.trading import news
 
 AT = datetime(2026, 12, 28, 14, 30, tzinfo=UTC)  # a Monday, 17:30 of the owner's time

@@ -15,7 +15,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from cosmic.notify.telegram.robots import CHECKS, plain_reason, short
+from cosmic.notify.telegram.robots import CHECKS, MORE_CHECKS, plain_reason, short
 from cosmic.notify.telegram.screens.common import OWNER_ZONE
 from cosmic.trading import news
 
@@ -200,21 +200,6 @@ _VERSION = re.compile(r" ?\((?:model )?[a-z0-9]+(?:-[a-z0-9]+)*-\d+(?: and [a-z0
 _CODE = re.compile(r"\bct-[A-Za-z0-9-]+\s?")  # an order's internal code
 _CLOCK = re.compile(r"(?:(\d{1,2}) ([A-Z][a-z]{2}) )?(\d\d):(\d\d)(:\d\d)? UTC")
 _REFUSED = re.compile(r"(?:Blocked:\s*)?(R\d\d)\b")
-# The checks ``robots.CHECKS`` does not name.
-MORE_CHECKS = {
-    "R01": "the trading mode",
-    "R02": "its account was not ready",
-    "R03": "its books were being checked against the broker",
-    "R04": "what this account may trade",
-    "R09": "the price was too old",
-    "R12": "another order was on its way",
-    "R13": "a news window",
-    "R14": "its approval",
-    "R15": "an alarm that is still open",
-    "R16": "the broker's trade sizes",
-    "R18": "the most trades open at once",
-    "R20": "real money is switched off",
-}
 
 
 def in_owner_time(text: str, at: datetime) -> str:

@@ -310,7 +310,7 @@ def _exit(o: Any, rec: _Records, side: str, plan: Mapping[str, Any]) -> Exit:
     at = max(f.filled_at for f in of)
     events = rec.events.get(o.id) or []
     first = (events[0].detail or {}) if events else {}
-    stop, target = _d((plan.get("stop_loss") or {}).get("stop_price")), _levels(plan)[1]
+    stop, target = levels(plan)
 
     def made(how: str, why: str, due: Decimal | None = None) -> Exit:
         return Exit(at, how, size, price, why, due)
@@ -333,7 +333,7 @@ def _exit(o: Any, rec: _Records, side: str, plan: Mapping[str, Any]) -> Exit:
     return made(ROBOT, f"the robot closed it: {_own_words(by.plain_summary)}", due)
 
 
-def _levels(plan: Mapping[str, Any]) -> tuple[Decimal | None, Decimal | None]:
+def levels(plan: Mapping[str, Any]) -> tuple[Decimal | None, Decimal | None]:
     return _d((plan.get("stop_loss") or {}).get("stop_price")), _d(plan.get("take_profit_price"))
 
 
@@ -569,7 +569,7 @@ async def _days(
     return out
 
 
-def _why(decision: Any | None, t: Any) -> str:
+def why(decision: Any | None, t: Any) -> str:
     """Why the rule said so, in its own words: Robot B's rule from what it wrote of the trade (its
     decision's first line is its model's odds), the others' from the decision's first line,
     without its label."""
@@ -633,7 +633,7 @@ async def _read(conn: AsyncConnection, trades: Sequence[Any]) -> list[Facts]:
     for (t, inst, entry, opened, exits, filled), stalled in zip(parts, stalls, strict=True):
         robot = robot_of(t.strategy_key, t.broker_adapter)
         assert robot is not None  # the query took only the robots'
-        stop, target = _levels(t.management_plan or {})
+        stop, target = levels(t.management_plan or {})
         decision = rec.decisions.get(t.id)
         bid = None if decision is None else decision.bid
         ask = None if decision is None else decision.ask
@@ -691,7 +691,7 @@ async def _read(conn: AsyncConnection, trades: Sequence[Any]) -> list[Facts]:
                 target=target,
                 risk=_d(risk.get("estimated_max_loss")),
                 risk_pct=_d(risk.get("estimated_max_loss_pct_of_equity")),
-                why=_why(decision, t),
+                why=why(decision, t),
                 risk_limit=_risk_limit(t),
                 filled=size,
                 filled_side=entry.side,

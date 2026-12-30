@@ -4466,3 +4466,14 @@ The owner's request of 2026-12-25 (answers 2026-12-25 and 2026-12-28). Built in 
 - **No migration, and no change to trading.** `gold/learning` and the robots' records are unchanged.
 - **Tests:** `tests/unit/test_autopsy.py` (each label at its limit and just past it, the order, what is not judged), `tests/trading/test_autopsy.py` (robots on emulated terminals: a stop hit as decided, a stop filled far below, a part closed by hand and the rest at the target, the robot's own exit after 24 hours with a requote, a close from the portal, a terminal silent during the trade; each result against the broker's own deals; the page).
 - **Next:** TA-2 (refused and missed signals), TA-3 (the weekly summary and the bot).
+
+## TA-2 — Trade autopsy: the refused and missed signals (2026-12-30)
+
+The owner's answers of 2026-12-28. Built in waiting time. ADR-063, addendum TA-2.
+
+- **`reporting/autopsy_signals`** (the judge): what stopped a signal, by the last line its robot wrote or its proposal's and its order's own record: REFUSED, MISSED, or only counted. A reason nobody sorted is shown with its own words.
+- **`reporting/autopsy_signals_facts`** (the reader): the decisions of Robots A, B, C and D with a side and no fill, Robot B's side from its forecast when it had not read its rule; its proposal's stop and target, else its rule's own arithmetic; what the price did after, from Exness's stored 1-minute candles (SIMULATED); the week's numbers.
+- **`/gold/autopsy/signals`:** the cards, the newest first, by robot and by kind. Read only, for whoever may read the accounts.
+- **No migration, and no change to trading.**
+- **Tests:** `tests/unit/test_autopsy_signals.py` (every reason the robots' code can write is sorted, read from the code; each refusal of the checks, the run, the bridge and the broker; the arithmetic; the words), `tests/trading/test_autopsy_signals.py` (robots on emulated terminals: a requote, an order too late, a news window at the decision and just before sending, a stop for good, a lock, a pause, a trade held; Robot B's hidden side and an order the price left behind; target, stop, both in one candle, 24 hours, missing candles; the page).
+- **Next:** TA-3 (the weekly summary by cause and robot, and the bot's `/lasttrade`).

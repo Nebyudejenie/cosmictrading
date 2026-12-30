@@ -3,6 +3,7 @@
 {% set tone = {"NORMAL WIN": "tag-ok", "NORMAL LOSS": "tag-muted", "OWNER ACTION": "tag-sim", "RULE NOT FOLLOWED": "tag-bad", "RISK": "tag-bad"} %}
 {% block content %}
 <h1>Trade autopsy <span class="tag tag-sim">DEMO · virtual money</span></h1>
+<p><strong>Closed trades</strong> · <a href="/gold/autopsy/signals{% if chosen %}?robot={{ chosen }}{% endif %}">Refused and missed signals</a></p>
 <p>One card for every closed trade of your robots: what happened, and one main label for why. Facts only, by your fixed order of causes: no AI writes a card, and nothing here changes a robot. Open a card to read it.</p>
 <nav aria-label="Robots"><p>{% if chosen %}<a href="/gold/autopsy">All robots</a>{% else %}<strong>All robots</strong>{% endif %}{% for x in letters %} · {% if x == chosen %}<strong>Robot {{ x }}</strong>{% else %}<a href="/gold/autopsy?robot={{ x }}">Robot {{ x }}</a>{% endif %}{% endfor %}</p></nav>
 

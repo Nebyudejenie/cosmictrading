@@ -35,5 +35,20 @@
 
 - No migration, no new right (the reader's own `READ_ACCOUNT`), no change to trading.
 - `gold/learning` and the robots' records are unchanged.
-- **Next:** TA-2, cards for refused and missed signals; TA-3, the weekly summary by cause and robot, and the bot's `/lasttrade`.
+- **Next:** TA-2, cards for refused and missed signals (the addendum below); TA-3, the weekly summary by cause and robot, and the bot's `/lasttrade`.
 - **Limits of it:** the calendar holds only four kinds of US news, so another shock is invisible to it. The size of a requote is not known: the bridge reports only that it happened.
+
+## Addendum TA-2 (2026-12-30): the signals that became no trade
+
+The owner's answers of 2026-12-28 to the plan of that day.
+
+1. **A card for every signal of a robot that was refused or missed** (`/gold/autopsy/signals`): what it wanted, what stopped it, the market then, the nearest listed news, whether its order reached the broker, and what the price did after it.
+2. **REFUSED:** a risk check, the news guard, the daily limit, the limit of loss on one trade, or a stop for good said no. Of the signals that meet a stop for good, only the first has a card.
+3. **MISSED:** its rule said trade and nothing was filled, for another reason: too slow or too late, a requote or another refusal of the broker, the price past its limit, its bridge or terminal silent, or a price step, a volume or a balance not known.
+4. **Only counted, on one line a week:** the robot was paused or off; a trade was already open or on its way; its rule's own filters said no; it had stopped for good before; and the candles it wrote no decision on.
+5. **What stopped it is the last line its robot wrote,** or its proposal's and its order's own record. A reason that nobody sorted is MISSED with its own words. A test reads every such line from the robots' code, so a new one must be sorted before it can be merged.
+6. **What the price did after is SIMULATED,** one method for all four robots: from the price it was decided on, by the broker's stored 1-minute candles, which came first within 24 hours, its target or its stop. Both in one candle count as the stop. A SELL closes at the ask, so with the spread of its decision. Before swap and commission. Where candles are missing before that, the card says "not known".
+7. **Its stop and target** are its proposal's. Of one stopped before that they are worked out by its rule's own arithmetic, and the card says so.
+8. **Robot B's side** is its forecast's on that candle when it was stopped before it read its rule (paused, stopped for the day).
+
+It reads only. No migration, no new right, no AI, no change to trading. Such results do not add up to what a robot would have made: signals close together often end the same way, and a real order could have filled worse or not at all. The page says both.
