@@ -14,7 +14,7 @@ from cosmic.db.engine import Database
 from cosmic.db.schema import users
 from cosmic.db.schema_execution import approvals, paper_orders, trade_intents
 from cosmic.identity import mfa
-from cosmic.notify.telegram.handlers import Reply, TelegramHandlers, Update
+from cosmic.notify.telegram.handlers import NO_CODE_ASKED, Reply, TelegramHandlers, Update
 from cosmic.notify.telegram.linking import create_link_code
 from cosmic.trading import authority
 from cosmic.trading.modes import Mode
@@ -212,7 +212,7 @@ async def test_a_decided_trade_can_never_be_approved_afterwards(env: Env) -> Non
     late = await h.handle(
         Update(TG_ID, TG_ID, "private", text=mfa.code_at(secret, env.clock.now()))
     )
-    assert "Free text is never an approval" in late[0].text  # no approval is waiting any more
+    assert late[0].text == NO_CODE_ASKED  # no approval is waiting any more
     for kind in ("a", "r", "rc"):
         again = await h.handle(
             Update(TG_ID, TG_ID, "private", callback_data=f"{kind}:{p.intent_id}")
