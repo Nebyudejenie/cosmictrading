@@ -77,15 +77,15 @@ class Principal:
 def require(
     principal: Principal, capability: Capability, *, now: datetime, settings: Settings
 ) -> None:
-    """Raise unless the principal holds ``capability`` (and fresh MFA where required)."""
+    """Raise unless the principal holds ``capability`` (and fresh MFA where required), whatever
+    channel they came by: a Telegram principal is fresh only as the check of a code gave it back
+    (``notify.telegram.codes.check``, T6)."""
     if not principal.has(capability):
         raise PermissionDeniedError(f"missing capability {capability.value}")
     if capability in STEP_UP_CAPABILITIES:
         if not principal.mfa_enabled:
             raise StepUpRequiredError("enrol multi-factor authentication before this action")
-        if principal.channel == "PORTAL" and not principal.step_up_fresh(
-            now, settings.step_up_minutes
-        ):
+        if not principal.step_up_fresh(now, settings.step_up_minutes):
             raise StepUpRequiredError("confirm your authenticator code to continue")
 
 
@@ -361,16 +361,26 @@ async def begin_mfa_enrolment(
 
 
 async def _verify_user_code(
-    conn: AsyncConnection, *, user_id: uuid.UUID, code: str, settings: Settings, now: datetime
+    conn: AsyncConnection,
+    *,
+    user_id: uuid.UUID,
+    code: str,
+    settings: Settings,
+    now: datetime,
+    confirmed: bool = False,
 ) -> bool:
+    """``confirmed``: only an authenticator the user has confirmed (its secret is stored before its
+    first code). Two checks exclude each other by the row's lock; it leaves other writers'
+    references to the user alone (``key_share``), so a robot's decision, which names the owner
+    behind the audit chain's lock, never waits for a check that waits for that chain (T6)."""
     row = (
         await conn.execute(
-            select(users.c.mfa_secret_enc, users.c.mfa_last_step)
+            select(users.c.mfa_secret_enc, users.c.mfa_last_step, users.c.mfa_enabled)
             .where(users.c.id == user_id)
-            .with_for_update()
+            .with_for_update(key_share=True)
         )
     ).first()
-    if row is None or row.mfa_secret_enc is None:
+    if row is None or row.mfa_secret_enc is None or (confirmed and not row.mfa_enabled):
         return False
     secret = mfa.decrypt_secret(settings.secret_key_bytes, bytes(row.mfa_secret_enc))
     step = mfa.verify_code(secret, code, now, row.mfa_last_step)
@@ -440,5 +450,7 @@ async def step_up(
 async def verify_totp_for_user(
     conn: AsyncConnection, *, user_id: uuid.UUID, code: str, settings: Settings, now: datetime
 ) -> bool:
-    """TOTP check without a session (Telegram second factor)."""
-    return await _verify_user_code(conn, user_id=user_id, code=code, settings=settings, now=now)
+    """TOTP check without a session (Telegram second factor), by a confirmed authenticator."""
+    return await _verify_user_code(
+        conn, user_id=user_id, code=code, settings=settings, now=now, confirmed=True
+    )

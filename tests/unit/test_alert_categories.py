@@ -13,7 +13,7 @@ import pytest
 from cosmic.manual import jobs as manual_jobs
 from cosmic.notify import categories
 from cosmic.notify.alerts import Alert
-from cosmic.notify.telegram import choices, lessons
+from cosmic.notify.telegram import choices, codes, lessons
 from cosmic.reporting import daily, periodic, race
 
 SRC = Path(__file__).parents[2] / "src" / "cosmic"
@@ -25,6 +25,7 @@ ELSEWHERE: dict[tuple[str, str], set[str]] = {
     ("notify/alerts.py", "kind"): set(),  # its caller's
     ("notify/outbox.py", "kind"): set(),  # its caller's
     ("notify/telegram/choices.py", "SUMMARY"): {choices.SUMMARY},
+    ("notify/telegram/codes.py", "KIND"): {codes.KIND},
     ("ops/incidents.py", "kind"): {"incident"},  # its caller's, or this
     ("trading/execution/entry.py", "f'order_{code.lower()}'"): {
         "order_acknowledged",

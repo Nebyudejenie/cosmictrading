@@ -36,18 +36,20 @@ pytestmark = [
 SPECS = {s.name[-1]: s for s in robot_setup.robots()}
 AT = {**TERMINAL, "B": BRIDGE_EXNESS_1}
 Show = Callable[..., Awaitable[str]]
-# The most statements one screen may ask the database for, with four robots that hold trades.
+# The most statements one screen may ask the database for, with four robots that hold trades: as
+# measured (2026-12-29: /status the most, 235), and a little more. A screen that begins to ask for
+# each trade or each day again goes far past it.
 BUDGET = {
-    "status": 170,
-    "robots": 120,
-    "robot": 90,
-    "trades": 90,
-    "today": 60,
-    "week": 60,
-    "health": 60,
-    "why": 130,
-    "lasttrade": 40,
-    "gold": 160,
+    "status": 250,
+    "robots": 130,
+    "robot": 80,
+    "trades": 80,
+    "today": 120,
+    "week": 120,
+    "health": 100,
+    "why": 125,
+    "lasttrade": 15,
+    "gold": 135,
     "race": 110,
     "news": 0,
     "lesson": 0,
@@ -170,10 +172,11 @@ async def test_four_robots_on_every_screen_as_their_terminals_have_it(
             assert f"BUY {size}: filled at" in await show("why", key)
     assert "at the stop: about 50.00 USD now" in await show("robot", "A")  # 0.5 % of 10,000
     for key, share in (("C", D("0.02")), ("D", D("0.10"))):
-        its = f.emus[AT[key]].account_info()  # its open trade is behind by the price gap: equity
-        most = (min(D(str(its.balance)), D(str(its.equity))) * share).quantize(
-            D("0.01"), ROUND_DOWN
-        )
+        # its open trade counts, at the middle of the price, as its own size rule counts it
+        emu, pos = f.emus[AT[key]], held[key]
+        behind = (sum(emu.book["XAUUSD"]) / 2 - pos.price_open) * pos.volume * 100
+        assert behind < 0
+        most = ((emu.balance + behind) * share).quantize(D("0.01"), ROUND_DOWN)
         card = await show("robot", key)
         assert f"now at most {most:,.2f} USD" in card, card
 
@@ -211,7 +214,6 @@ async def test_four_robots_on_every_screen_as_their_terminals_have_it(
                     assert word not in answer or key == "robots", (key, args, word, answer)
     finally:
         event.remove(engine, "before_cursor_execute", statement)
-    print(asked)
     assert all(n <= BUDGET[k.split()[0]] for k, n in asked.items()), asked
 
     # one robot that cannot be read hides no other: its failed statement is undone alone

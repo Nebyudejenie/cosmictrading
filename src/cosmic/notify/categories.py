@@ -59,6 +59,7 @@ ALWAYS = frozenset(
         "protection_degraded",
         "quiet_summary",
         "task_escalated",
+        "telegram_codes",  # ten wrong codes sent to the bot (T6)
     }
 )
 

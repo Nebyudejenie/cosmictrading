@@ -188,7 +188,7 @@ async def while_quiet(conn: AsyncConnection, now: datetime) -> bool:
         .subquery()
     )
     rows = await conn.execute(
-        select(n.user_id, n.kind, func.count().label("count"), func.max(n.tried_at).label("last"))
+        select(n.user_id, n.kind, func.count().label("held"), func.max(n.tried_at).label("last"))
         .select_from(notifications.outerjoin(told, told.c.user_id == n.user_id))
         .where(
             n.user_id.in_(over),
@@ -203,7 +203,7 @@ async def while_quiet(conn: AsyncConnection, now: datetime) -> bool:
     last: dict[uuid.UUID, datetime] = {}
     for r in rows:
         switch = categories.of(r.kind, {"category": TRADES})  # each of these had one
-        held.setdefault(r.user_id, Counter())[switch or TRADES] += int(r.count)
+        held.setdefault(r.user_id, Counter())[switch or TRADES] += int(r.held)
         last[r.user_id] = max(last.get(r.user_id, r.last), r.last)
     for user_id, counted in held.items():
         await conn.execute(
