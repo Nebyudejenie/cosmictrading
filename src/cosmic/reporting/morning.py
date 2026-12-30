@@ -39,7 +39,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Text, desc, func, select
+from sqlalchemy import Text, case, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.core import exness_only
@@ -64,7 +64,9 @@ from cosmic.gold import (
     robot_setup,
     sim,
     trend_cd,
+    trend_cd_step,
 )
+from cosmic.gold.home import Home
 from cosmic.gold.home import of as home_of
 from cosmic.market import data as md
 from cosmic.notify.telegram.robots import (
@@ -293,6 +295,60 @@ async def held(conn: AsyncConnection, account_id: uuid.UUID, rule: str) -> list[
     return out
 
 
+async def holding(conn: AsyncConnection, account_id: uuid.UUID, rule: str) -> list[Held]:
+    """Its entries that still hold gold, whatever its run's state now, as ``held``
+    (``proposals.entry_held``: what its own orders bought less what they sold), in one statement:
+    that one asks again for every trade it ever made, too much for a button. ``leaving``, an exit
+    on its way, is not read here."""
+    own = case((orders.c.side == trade_intents.c.side, fills.c.quantity), else_=-fills.c.quantity)
+    still = func.sum(own)
+    rows = await conn.execute(
+        select(
+            trade_intents.c.id,
+            trade_intents.c.side,
+            trade_intents.c.instrument_id,
+            still.label("quantity"),
+        )
+        .join(
+            trading_mandates,
+            trading_mandates.c.id.cast(Text) == trade_intents.c.details["mandate_id"].astext,
+        )
+        .join(orders, orders.c.intent_id == trade_intents.c.id)
+        .join(fills, fills.c.order_id == orders.c.id)
+        .where(
+            trade_intents.c.account_id == account_id,
+            trading_mandates.c.strategy_key == rule,
+            trade_intents.c.effect.in_(("OPEN", "INCREASE")),
+            trade_intents.c.status.in_(("EXECUTING", "EXECUTED")),
+        )
+        .group_by(
+            trade_intents.c.id,
+            trade_intents.c.side,
+            trade_intents.c.instrument_id,
+            trade_intents.c.created_at,
+        )
+        .having(still > 0)
+        .order_by(trade_intents.c.created_at)
+    )
+    return [Held(r.id, r.side, r.instrument_id, Decimal(r.quantity), ZERO) for r in rows]
+
+
+def home_for(spec: robot_setup.Spec, account: Account) -> Home:
+    """This robot's own terminal and gold, and whose price it decides at (Robots C and D: Robot
+    A's terminal's)."""
+    return home_of(account) if spec.profile is None else trend_cd_step.home_of(account)
+
+
+async def price_of(
+    conn: AsyncConnection, spec: robot_setup.Spec, account: Account, now: datetime
+) -> sim.Price | None:
+    """The price this robot decides at now; None without a fresh one."""
+    at = home_for(spec, account)
+    if spec.profile is not None:
+        return await trend_cd_step.price_of(conn, at, now)
+    return await sim.price_now(conn, now, bridge=at.prices, symbol=at.symbol)
+
+
 @dataclass(frozen=True)
 class Terminal:
     """The last report of a robot's terminal, as its morning lines may use it."""
@@ -304,6 +360,13 @@ class Terminal:
     # why MT5 refuses orders now (``mt5_bridge.trading_off``), whatever account it reports: the
     # terminal's own health, never its figures (S140a, Qodo's fourth review of PR #6)
     off: str | None = None
+
+
+def balance_of(term: Terminal | None) -> Decimal | None:
+    """Its demo's balance as its broker reports it; None when its terminal does not report the
+    robot's own account."""
+    found = ((term.snap if term is not None else None) or {}).get("account") or {}
+    return None if found.get("balance") is None else Decimal(str(found["balance"]))
 
 
 async def terminal(conn: AsyncConnection, account: Account) -> Terminal:

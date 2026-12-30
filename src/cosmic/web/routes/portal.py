@@ -24,7 +24,15 @@ from cosmic.identity.capabilities import Capability
 from cosmic.notify import inbox
 from cosmic.ops import metrics
 from cosmic.ops.integrations import integration_view
-from cosmic.reporting import autotrader, command_center, hfm_home, ready, road, robot_panel
+from cosmic.reporting import (
+    autotrader,
+    combined,
+    command_center,
+    hfm_home,
+    ready,
+    road,
+    robot_panel,
+)
 from cosmic.trading import golive, hfm_ready, live, mandates, measured, real_book
 from cosmic.trading.accounts import list_accounts
 from cosmic.trading.brokers import binance_live
@@ -111,6 +119,15 @@ async def home(request: Request) -> Response:
                     robots = await robot_panel.build(conn, now)
             except Exception as exc:
                 log.warning("robot_panel_failed", error=scrub_text(str(exc))[:300])
+        # Robots A, C and D side by side while two of them hold gold (CE-1); as the cockpit
+        together, together_failed = None, False
+        if principal.has(Capability.READ_ACCOUNT):
+            try:
+                async with conn.begin_nested():
+                    together = await combined.read(conn, now)
+            except Exception as exc:
+                together_failed = True
+                log.warning("combined_failed", error=scrub_text(str(exc))[:300])
         gold, gold_failed = None, False
         if principal.has(Capability.APPROVE_TRADE) and principal.has(Capability.ADMINISTER_SYSTEM):
             try:
@@ -129,6 +146,9 @@ async def home(request: Request) -> Response:
         hfm=hfm,
         hfm_failed=hfm_failed,
         robots=robots,
+        together=together,
+        together_failed=together_failed,
+        together_said=combined.told(together, combined.utc) if together is not None else "",
         # the auto-trader card says what the HFM panel says when it is the HFM account's
         trader_is_hfm=hfm is not None
         and trader is not None

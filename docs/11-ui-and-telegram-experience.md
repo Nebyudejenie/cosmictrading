@@ -11,6 +11,7 @@ Implementation: server-rendered HTML (Jinja2), one CSS file, no JavaScript frame
 | View | Content |
 |---|---|
 | **Command center** `/` | Mode banner (mode, "Live order submission: DISABLED — no live broker configured"); what changed (recent market events, source status changes); what matters now (proposals awaiting approval with expiry countdown text, open incidents); verified vs inferred (latest mission report claim counts by status); contradictions; risks/incidents; work running/blocked/overdue (task counts); system health (DB, worker heartbeat, AI status, source freshness) separate from account health (reconciliation status, unknown orders, protection state) |
+| Robots A, C and D together, on `/` | They trade one rule, so one move of gold can decide all their trades. While two of them hold gold: whether it is the same signal, the ounces together, the result now, and what all of them lose or win if every stop or every target is hit; under it each one's own trade, with what its stop costs in % of its own demo's balance. A total with a part that is not on record says "not known". Robot B and the owner's hand trades are not counted (CE-1) |
 | Sources `/sources` | Registry with label, last success, last error, freshness limit, terms status; fetch-run history; NOT_CONFIGURED sources listed (coverage gaps) |
 | Market `/market` | Watchlist with last price, bid/ask, spread, label, age; instrument page with SVG chart (complete bars), indicators, regime, cross-source deviation, instrument rules with provenance |
 | Research `/research`, `/tasks` | Missions, task board by status, artefacts, reviews, reports |
@@ -72,7 +73,7 @@ Implementation: server-rendered HTML (Jinja2), one CSS file, no JavaScript frame
 
 | Screen | Command | What it says |
 |---|---|---|
-| Status | `/status` | One screen: for each robot, running or why not, its balance at Exness, today, its open trade, its last decision and why; then the system's health, the gold price and the next news window |
+| Status | `/status` | One screen: for each robot, running or why not, its balance at Exness, today, its open trade, its last decision and why; Robots A, C and D together while two of them hold gold (CE-1); then the system's health, the gold price and the next news window |
 | Robots now | `/robots` | The robots' cards (§3.1), with a button for each robot's full card |
 | One robot's card | `/robot A` | Its rule in a sentence, what a trade risks now, its limits, its results today, this week and since its START, its worst fall |
 | Open trades | `/trades` | Each open trade of the robots: entry, price now, result in USD and R, how far its stop and target are, and whether Exness holds both |

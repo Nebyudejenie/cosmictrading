@@ -4504,3 +4504,15 @@ The owner's answer of 2026-12-22 to the requote question: "Yes to the small requ
   - a trade held as two positions, the first closed and the second requoted: booked at once, nothing left for the comparison to find, the rest closed on the next candle, the result both parts'. It failed before the fix.
 - `tests/unit/test_mt5_bridge.py`: the bridge's own answer in that case. `tests/unit/test_telegram_robots.py`: the words.
 - **Known, for a later bridge version:** when MT5's answer for the second position is lost, the bridge looks it up by the close's own number and finds the first position's deal. The server books by the terminal's deals, so the books stay right.
+
+## CE-1 — Robots A, C and D together (2026-12-30)
+
+The owner's request of 2026-12-25: "A combined exposure view for Robots A, C and D (when they hold the same signal at once), for the dashboard and /status." Built in waiting time.
+
+- **Why:** the three trade one rule, so one move of gold can decide all their trades at once. At full size a shared signal can cost about 50 + 200 + 1,000 USD at their stops.
+- **`reporting/combined`:** while at least two of them hold gold: whether it is the same signal (the same 15-minute candle and side, by each robot's own record of that candle), the ounces by side, their worth, the result now, and what they make if every stop or every target is hit. Robot B and the owner's hand trades are never counted.
+- **Never a half-known sum:** a stop, a target or a price that is not on record leaves its total "not known". A robot that could not be read is named.
+- **The dashboard** has a section of its own under the robot cockpit, for whoever may read the accounts; it is shown from when Robot C or D is set up. An error in it never hides the rest of the page.
+- **The bot's `/status`** has three lines more, only while two of them hold gold, in the owner's time.
+- **Read only:** no limit, no order and no size depends on it. No migration.
+- **Tests:** `tests/unit/test_combined.py` (the sums worked out by hand: one signal, different signals, opposite sides, unknown parts); `tests/trading/test_combined.py` (four robots on emulated Exness terminals: each figure against the terminals' own numbers, the page with its accessibility check, `/status`, one stop hit, the next signal, a robot that cannot be read).

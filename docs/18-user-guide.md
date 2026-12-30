@@ -58,6 +58,13 @@ The rest is under **More**; the Binance pages are marked paused.
 | Stopped for good | 50 % below its best | 80 % below its best |
 
 Each has its own card on My Gold Auto-Trader, with these limits in USD now. A figure the system does not know shows as UNKNOWN.
+
+**Robots A, C and D together.** They trade one rule, so all three can hold the same signal at once. Then one move of gold decides all three trades. While at least two of them hold gold, the **Dashboard** and `/status` on Telegram show them as one:
+- whether it is the same signal, and how many ounces they hold together;
+- **If every stop is hit:** what all of them together would lose, and each one's part;
+- their result now, before any fee.
+
+Each demo has its own virtual money: one robot's loss never touches another's. This is for you to see. It changes no trade and no limit. Robot B has a rule of its own and is not counted.
 1. **START** (with a new code each time) works once its demo account is open. It uses the demo's whole balance. If START is refused, the card says why. Near a full minute the robots are deciding, so it may ask you to press again in about ten seconds.
 2. **PAUSE** (no code): no new trades. An open trade keeps the stop-loss and target Exness holds, and still closes after 24 hours. **RESUME** needs a new code too.
 3. **OFF** (no code): the run ends. An open trade keeps its stop-loss and target at Exness, but the 24-hour exit no longer runs. You can START again once that trade has closed.

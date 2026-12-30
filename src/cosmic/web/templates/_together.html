@@ -1,0 +1,30 @@
+{# Robots A, C and D side by side while two of them hold gold (CE-1): the dashboard's own section #}
+{% from "_macros.html" import label %}
+<section class="hero" aria-labelledby="together-h">
+  <div class="hero-top">
+    <h2 id="together-h">Robots A, C and D together</h2>
+    <span class="tag tag-sim">DEMO ACCOUNTS · virtual money</span>
+  </div>
+  {% if together_failed %}
+  <p role="status">Whether they hold gold at once could not be read just now (the error is logged). Each one's own card is on <a href="/gold/sim">My Gold Auto-Trader</a>.</p>
+  {% elif not together %}
+  <p>No two of them hold gold now. They trade one rule: when it gives a signal, all three may open a trade on it at once, and then what they can lose is added up here.</p>
+  {% else %}
+  {% macro usd(v) %}{% if v is none %}not known{% else %}<span class="{{ 'neg' if v < 0 else ('pos' if v > 0 else '') }}">{{ v|signed }}</span>{% endif %}{% endmacro %}
+  <p role="status"><strong>{{ together_said }}.</strong> {% if together.same %}One move of gold decides all of these trades.{% elif together.sides|length > 1 %}They stand on opposite sides: what one can win, another can lose.{% else %}A move against one is a move against all of them.{% endif %}</p>
+  <div class="hero-grid">
+    <div><span class="k">Gold held together</span><span class="v">{% for side, oz in together.sides.items() %}{{ oz|plain }} oz {{ side }}{% if not loop.last %} · {% endif %}{% endfor %}</span><span class="s">{% if together.worth is not none %}worth {{ together.worth|dec(2) }} USD at the price now {{ label("DELAYED") }}{% else %}its worth is not known without a price{% endif %}</span></div>
+    <div><span class="k">If every stop is hit</span><span class="v">{{ usd(together.at_stop) }}</span><span class="s">USD, all of them together</span></div>
+    <div><span class="k">If every target is hit</span><span class="v">{{ usd(together.at_target) }}</span><span class="s">USD, all of them together</span></div>
+    <div><span class="k">Result now</span><span class="v">{{ usd(together.now) }}</span><span class="s">USD, not closed yet</span></div>
+  </div>
+  <h3>What each of them holds</h3>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">Robot</th><th scope="col">Side</th><th scope="col" class="num">Ounces</th><th scope="col" class="num">At its stop, USD</th><th scope="col" class="num">Of its balance</th><th scope="col" class="num">Now, USD</th><th scope="col" class="num">At its target, USD</th><th scope="col" class="num">Entry</th><th scope="col" class="num">Stop-loss</th><th scope="col" class="num">Target</th></tr></thead>
+    <tbody>{% for p in together.parts %}{% set t = p.trade %}
+      <tr><td>{{ p.robot }}</td><td>{{ t.side }}</td><td class="num">{{ t.ounces|plain }}</td><td class="num">{{ usd(p.at_stop) }}</td><td class="num">{% if p.share is not none %}{{ p.share|signed(1) }} %{% else %}not known{% endif %}</td><td class="num">{{ usd(t.floating) }}</td><td class="num">{{ usd(p.at_target) }}</td><td class="num">{{ t.entry|plain if t.entry is not none else "not known" }}</td><td class="num">{{ t.stop|plain if t.stop is not none else "NONE" }}</td><td class="num">{{ t.take_profit|plain if t.take_profit is not none else "NONE" }}</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+  <p class="muted">Each robot trades its own demo account: one robot's loss never touches another's money. Results are before any fee or swap; a stop-loss can close at a worse price when gold jumps past it. Robot B is not counted: its rule is its own.</p>
+  {% endif %}
+</section>

@@ -15,16 +15,14 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import Text, case, func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.core.logs import get_logger
 from cosmic.core.money import ZERO
-from cosmic.db.schema_execution import fills, orders, trade_intents, trading_mandates
+from cosmic.db.schema_execution import trading_mandates
 from cosmic.gold import controls, hfm_demo, learning, loss_lock, robot_setup, sim, trend_cd
-from cosmic.gold import trend_cd_step as cd_step
 from cosmic.gold.home import Home
-from cosmic.gold.home import of as home_of
 from cosmic.notify.telegram.robots import short, usd
 from cosmic.notify.telegram.screens import words
 from cosmic.notify.telegram.screens.common import OWNER_ZONE, clock
@@ -99,65 +97,23 @@ async def _runs(
     return tuple(r.id for r in rows), rows[-1].granted_at if rows else None
 
 
-async def holding(conn: AsyncConnection, account_id: uuid.UUID, rule: str) -> list[morning.Held]:
-    """Its entries that still hold gold, whatever its run's state now, as ``morning.held``
-    (``proposals.entry_held``: what its own orders bought less what they sold), in one statement:
-    that one asks again for every trade it ever made, too much for a button. ``leaving``, an exit
-    on its way, is not read here."""
-    own = case((orders.c.side == trade_intents.c.side, fills.c.quantity), else_=-fills.c.quantity)
-    still = func.sum(own)
-    rows = await conn.execute(
-        select(
-            trade_intents.c.id,
-            trade_intents.c.side,
-            trade_intents.c.instrument_id,
-            still.label("quantity"),
-        )
-        .join(
-            trading_mandates,
-            trading_mandates.c.id.cast(Text) == trade_intents.c.details["mandate_id"].astext,
-        )
-        .join(orders, orders.c.intent_id == trade_intents.c.id)
-        .join(fills, fills.c.order_id == orders.c.id)
-        .where(
-            trade_intents.c.account_id == account_id,
-            trading_mandates.c.strategy_key == rule,
-            trade_intents.c.effect.in_(("OPEN", "INCREASE")),
-            trade_intents.c.status.in_(("EXECUTING", "EXECUTED")),
-        )
-        .group_by(
-            trade_intents.c.id,
-            trade_intents.c.side,
-            trade_intents.c.instrument_id,
-            trade_intents.c.created_at,
-        )
-        .having(still > 0)
-        .order_by(trade_intents.c.created_at)
-    )
-    return [morning.Held(r.id, r.side, r.instrument_id, Decimal(r.quantity), ZERO) for r in rows]
-
-
 async def brief(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -> Now:
     """Its account, runs, terminal, price and open trades: all a screen of its trades needs."""
     account_id = await robot_setup.own_account(conn, spec)
     if account_id is None:
         return Now(spec, now)
     account = await get_account(conn, account_id=account_id)
-    share = spec.profile is not None
-    home = cd_step.home_of(account) if share else home_of(account)
     runs, started = await _runs(conn, account_id, spec.rule)
     return Now(
         spec,
         now,
         account=account,
-        home=home,
+        home=morning.home_for(spec, account),
         runs=runs,
         started=started,
         term=await morning.terminal(conn, account),
-        price=await cd_step.price_of(conn, home, now)  # C and D: the price they decide at
-        if share
-        else await sim.price_now(conn, now, bridge=home.prices, symbol=home.symbol),
-        held=tuple(await holding(conn, account_id, spec.rule)),
+        price=await morning.price_of(conn, spec, account, now),
+        held=tuple(await morning.holding(conn, account_id, spec.rule)),
     )
 
 
@@ -302,8 +258,7 @@ def state(n: Now) -> tuple[str, str]:
 def balance(n: Now) -> Decimal | None:
     """Its demo's balance as the broker reports it; None when its terminal does not report the
     robot's own account (another account's figures are never shown)."""
-    found = ((n.term.snap if n.term is not None else None) or {}).get("account") or {}
-    return None if found.get("balance") is None else Decimal(str(found["balance"]))
+    return morning.balance_of(n.term)
 
 
 def equity(n: Now) -> Decimal | None:

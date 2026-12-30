@@ -182,7 +182,7 @@ async def test_four_robots_on_every_screen_as_their_terminals_have_it(
     async with f.db.connect() as conn:
         for key, spec in SPECS.items():
             own = f.runs[key].account_id
-            quick = await facts.holding(conn, own, spec.rule)
+            quick = await morning.holding(conn, own, spec.rule)
             slow = await morning.held(conn, own, spec.rule)
             assert [(h.intent_id, h.side, h.instrument_id, h.quantity) for h in quick] == [
                 (h.intent_id, h.side, h.instrument_id, h.quantity) for h in slow

@@ -1,9 +1,11 @@
 """/status (T2, the owner's request of 2026-12-25): everything on one screen. For each robot:
 running or why not, its balance as its broker reports it, today's result, its open trade, its last
-decision and why; then the system's health, the gold price and the next news window."""
+decision and why; Robots A, C and D together while two of them hold gold (CE-1); then the system's
+health, the gold price and the next news window."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
 
@@ -22,7 +24,8 @@ from cosmic.notify.telegram.screens.common import (
     signed,
     your_time,
 )
-from cosmic.reporting import morning, robot_panel
+from cosmic.reporting import combined, morning, robot_panel
+from cosmic.reporting.robot_panel import OpenTrade
 from cosmic.trading import mandates, news, queries
 from cosmic.trading.brokers.hfm_trade_check import session_closed
 from cosmic.trading.modes import Mode
@@ -51,14 +54,19 @@ async def today(conn: AsyncConnection, n: facts.Now) -> tuple[list[morning.Close
     return closed, sum((t.net for t in closed), ZERO)
 
 
-async def open_now(conn: AsyncConnection, n: facts.Now) -> str:
-    """Its open trades, and their result now at the price it decides at."""
+async def trades_of(conn: AsyncConnection, n: facts.Now) -> list[OpenTrade]:
+    """Its open trades, with their result now at the price it decides at."""
     if not n.held:
-        return "nothing open"
+        return []
     bid, ask = (n.price.bid, n.price.ask) if n.price is not None else (ZERO, ZERO)
-    trades = await robot_panel.open_trades(
+    return await robot_panel.open_trades(
         conn, [(h.intent_id, h.quantity) for h in n.held], bid, ask
     )
+
+
+def open_now(trades: Sequence[OpenTrade]) -> str:
+    if not trades:
+        return "nothing open"
     said = ", ".join(f"{t.side} {ounces(t.ounces)}" for t in trades)
     results = [t.floating for t in trades]
     if any(r is None for r in results):
@@ -66,14 +74,36 @@ async def open_now(conn: AsyncConnection, n: facts.Now) -> str:
     return f"open: {said}, {signed(sum((r for r in results if r is not None), ZERO))} now"
 
 
-async def robot_lines(conn: AsyncConnection, n: facts.Now) -> list[str]:
+def together(t: combined.Together, now: datetime) -> list[str]:
+    """Robots A, C and D side by side (CE-1): what they hold at once, and what it can cost."""
+    gold = " and ".join(f"{ounces(oz)} {side}" for side, oz in t.sides.items())
+    lost = ", ".join(
+        f"{p.robot[-1]} {'not known' if p.at_stop is None else signed(p.at_stop)}" for p in t.parts
+    )
+    lines = [
+        f"⚖️ {combined.told(t, lambda at: clock(at, now))}: {gold} together",
+        f"   If every stop is hit: {_sum(t.at_stop)} ({lost})",
+        f"   Together now: {_sum(t.now)}",
+    ]
+    if t.unread:
+        lines.append(f"   Not counted, as it could not be read now: {', '.join(t.unread)}")
+    return lines
+
+
+def _sum(value: Decimal | None) -> str:
+    return "not known now" if value is None else f"{signed(value)} USD"
+
+
+async def robot_lines(
+    conn: AsyncConnection, n: facts.Now, trades: Sequence[OpenTrade] = ()
+) -> list[str]:
     mark, doing = facts.state(n)
     lines = [f"{mark} {n.name}: {doing}"]
     if n.account is None or (n.run is None and not n.runs):  # it never traded: no figures yet
         return lines
     closed, net = await today(conn, n)
     count = f" ({len(closed)} trade{'s' if len(closed) != 1 else ''})" if closed else ""
-    lines.append(f"   {facts.money(n)} · today {signed(net)}{count} · {await open_now(conn, n)}")
+    lines.append(f"   {facts.money(n)} · today {signed(net)}{count} · {open_now(trades)}")
     if n.run is not None and mark != facts.STOPPED:  # stopped or locked, it waits for nothing
         seen = await decisions.last(conn, (n.run.id,))
         held = {h.intent_id for h in n.held}
@@ -113,12 +143,22 @@ async def build(ask: Ask) -> Shown:
     conn, now = ask.conn, ask.now
     assert conn is not None
     lines = [f"📋 Status · {your_time(now)}", await mode_line(conn)]
+    holders, unread = [], []
     for spec, n in await facts.each(conn, now):
         lines.append("")
         if n is None:
             lines.append(facts.unread(spec))
-        else:
-            lines += await robot_lines(conn, n)
+            unread += [spec.name] if spec.rule in combined.RULES else []
+            continue
+        trades = await trades_of(conn, n)
+        lines += await robot_lines(conn, n, trades)
+        if spec.rule in combined.RULES:
+            entries = [h.intent_id for h in n.held]
+            found = list(zip(entries, trades, strict=True))
+            holders.append(combined.Holder(n.name, found, n.price, facts.balance(n)))
+    three = await combined.of(conn, holders, unread)
+    if three is not None:
+        lines += ["", *together(three, now)]
     lines += [
         "",
         health.in_short(await health.read(ask)),

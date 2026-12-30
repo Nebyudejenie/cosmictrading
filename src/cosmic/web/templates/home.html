@@ -118,6 +118,7 @@
   </div>
 </section>
 {% endif %}
+{% if together or together_failed or (robots and robots.others) %}{% include "_together.html" %}{% endif %}
 {% if hfm and hfm.owner %}{% set o = hfm.owner %}
 {% set trader_answer = hfm.statuses|selectattr("question", "equalto", "GOLD AUTO-TRADER RUNNING")|first %}
 {% set protect = hfm.statuses|selectattr("question", "equalto", "RISK PROTECTION VERIFIED")|first %}
