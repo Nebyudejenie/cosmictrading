@@ -1,6 +1,6 @@
 # Harness log
 
-How well the slices are built (the owner's request of 2026-12-13): one line per slice, written with its pull request and completed when its check ends. Once a week, one sentence on what to improve. At the end, what the owner allowed the test guard (`scripts/guard_tests.py`).
+How well the slices are built (the owner's request of 2026-12-13): one line per slice, written with its pull request. How its own check ended is not known then ("running"): that goes in with the next slice's line. Once a week, one sentence on what to improve. At the end, what the owner allowed the test guard (`scripts/guard_tests.py`).
 
 This file is public: never a secret, an account number or a private detail in it.
 

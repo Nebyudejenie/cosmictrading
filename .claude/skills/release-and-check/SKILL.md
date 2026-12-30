@@ -24,4 +24,4 @@ It pushes the commit to `main` and runs `scripts/release.sh --production` from a
 1. `VM VERIFIED` twice and `/readyz` in the log; then the probe again: each line that should not change is the same, the new schema is there, the robots decide at the next close.
 2. Look at the new pages and messages with production's data, read only.
 3. Look at the pull request once more: a late review counts too.
-4. NOW.md, the memory notes, `docs/HARNESS-LOG.md` (a fault that production shows belongs to its slice's line), and two plain sentences to the owner.
+4. NOW.md, the memory notes, `docs/HARNESS-LOG.md` (with the next slice; a fault that production shows belongs to its own slice's line), and two plain sentences to the owner.
