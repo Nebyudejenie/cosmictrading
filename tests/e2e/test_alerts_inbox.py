@@ -61,7 +61,7 @@ async def test_the_robots_race_keeps_its_columns(settings: Settings, db: Databas
     clock, _ctx = await _setup(settings, db)
     owner = await make_user(db, clock)
     now = clock.now()
-    racer = race.Racer("C", now - timedelta(days=5), None, note="its terminal <b>silent</b>")
+    racer = race.Racer("C", now - timedelta(days=5), None, None, note="its terminal <b>silent</b>")
     week = {"text": "the week's words", "chart": {}}
     async with db.transaction() as conn:
         for kind, payload in ((race.KIND, race.message([racer], now)), (race.CHART_KIND, week)):

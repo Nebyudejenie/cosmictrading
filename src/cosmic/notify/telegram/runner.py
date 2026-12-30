@@ -62,7 +62,7 @@ TRIES = len(RETRY_GAPS) + 1
 # batch stops after BATCH_SECONDS: the bot's heartbeat, written between batches, never falls
 # silent for a slow Telegram (the review of S141e2; the "bot silent" alarm is 5 minutes).
 SEND_TIMEOUT = 15
-DELETE_TIMEOUT = 5  # T6: the message with a code; the owner waits for the answer behind it
+DELETE_TIMEOUT = 5  # T6: the message with a code; tried twice
 BATCH_SECONDS = 60.0
 
 
@@ -202,22 +202,35 @@ CODE_LEFT = (
 )
 
 
+async def _deleted(bot: Bot, chat_id: int, message_id: int) -> bool:
+    try:
+        await bot.delete_message(chat_id, message_id, request_timeout=DELETE_TIMEOUT)
+    except Exception as exc:
+        if "not found" in str(exc).lower():  # it is gone: a try that seemed to fail did it
+            return True
+        log.warning("telegram_code_not_deleted", error=type(exc).__name__)
+        return False
+    return True
+
+
 async def answer(
     bot: Bot, masker: Masker, handlers: TelegramHandlers, u: Update, message_id: int
 ) -> None:
-    """One message from the owner. One that holds a code is deleted from the chat first, asked for
-    or not (T6, their answer of 2026-12-25: "the bot deletes that message at once")."""
-    left = False
-    if codes.to_delete(u.text or ""):
-        try:
-            await bot.delete_message(u.chat_id, message_id, request_timeout=DELETE_TIMEOUT)
-        except Exception as exc:
-            left = True
-            log.warning("telegram_code_not_deleted", error=type(exc).__name__)
-    for r in await handlers.handle(u):
-        await send(bot, masker, r)
-    if left:
-        await send(bot, masker, Reply(u.chat_id, CODE_LEFT))
+    """One message from the owner. One that holds a code is deleted from the chat at once, asked for
+    or not (T6, their answer of 2026-12-25: "the bot deletes that message at once"), and handled
+    meanwhile, so a slow Telegram holds nothing up. A deletion that failed is tried once more after
+    the answer; when it fails again the owner is told, whatever became of the answer."""
+    deleting: asyncio.Task[bool] | None = None
+    if codes.held(u.text or ""):
+        deleting = asyncio.create_task(_deleted(bot, u.chat_id, message_id))
+        await asyncio.sleep(0)  # it leaves before anything else is done
+    try:
+        for r in await handlers.handle(u):
+            await send(bot, masker, r)
+    finally:
+        gone = deleting is None or await deleting or await _deleted(bot, u.chat_id, message_id)
+        if not gone:
+            await send(bot, masker, Reply(u.chat_id, CODE_LEFT))
 
 
 async def show(bot: Bot, masker: Masker, r: Reply) -> str | None:
@@ -527,6 +540,17 @@ async def run_bot(settings: Settings) -> int:
         )
         await answer(bot, masker, handlers, upd, message.message_id)
 
+    @dp.edited_message()
+    async def on_edit(message: Message) -> None:
+        """An earlier message, changed. Only a code put into one matters (T6): it is deleted and
+        used up like any other, and never acted on."""
+        if message.from_user is None or message.chat.type != "private":
+            return
+        text = message.text or ""
+        if codes.held(text):
+            upd = Update(message.from_user.id, message.chat.id, "private", text, edited=True)
+            await answer(bot, masker, handlers, upd, message.message_id)
+
     @dp.callback_query()
     async def on_callback(query: CallbackQuery) -> None:
         said: str | None = None
@@ -577,7 +601,7 @@ async def run_bot(settings: Settings) -> int:
 
     task = asyncio.create_task(outbox_loop())
     try:
-        await dp.start_polling(bot, allowed_updates=["message", "callback_query"])
+        await dp.start_polling(bot, allowed_updates=["message", "edited_message", "callback_query"])
     finally:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):

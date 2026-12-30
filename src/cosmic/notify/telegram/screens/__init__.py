@@ -78,10 +78,12 @@ assert all(s.group in GROUPS for s in SCREENS.values())
 
 
 class Cache:
-    """The last reading of each cached screen, for its ``cache_seconds``."""
+    """The last reading of each cached screen, for its ``cache_seconds``, or until the owner
+    changes something (``clear``, T6)."""
 
     def __init__(self) -> None:
         self._kept: dict[tuple[str, str], tuple[float, Shown]] = {}
+        self.turn = 0  # one more at each ``clear``
 
     def get(self, key: tuple[str, str], seconds: int) -> Shown | None:
         kept = self._kept.get(key)
@@ -89,8 +91,14 @@ class Cache:
             return None
         return kept[1]
 
-    def put(self, key: tuple[str, str], shown: Shown) -> None:
-        self._kept[key] = (time.monotonic(), shown)
+    def put(self, key: tuple[str, str], shown: Shown, turn: int) -> None:
+        """Kept, unless something changed since its reading began (``turn`` then)."""
+        if turn == self.turn:
+            self._kept[key] = (time.monotonic(), shown)
+
+    def clear(self) -> None:
+        self._kept.clear()
+        self.turn += 1
 
 
 async def show(
@@ -111,6 +119,7 @@ async def show(
         kept = cache.get(key, screen.cache_seconds)
         if kept is not None:
             return kept
+    turn = cache.turn if cache is not None else 0
     try:
         if screen.reads_db:
             with db.read_only():
@@ -125,7 +134,7 @@ async def show(
         return Shown(NOT_DONE)
     shown = replace(shown, text=fit(shown.text))
     if cache is not None and screen.cache_seconds:
-        cache.put(key, shown)
+        cache.put(key, shown, turn)
     return shown
 
 

@@ -32,7 +32,7 @@ The rest is under **More**; the Binance pages are marked paused.
 
 **Robots A and B, on My Gold Auto-Trader:**
 1. **START** (with your code): the robot sets itself up on its own Exness demo (its safety check, then its account) and starts by itself.
-2. **Learning mode on the demo:** it takes every signal by itself, all day (your choice of 14 Dec 2026: no daily number of trades). It stops for the rest of the day after losing 100 USD (Robot A) or 30 USD (Robot B), and starts again at 03:00 your time. Ten losing trades in a row lock its account: then it opens nothing more until a trade of its own wins.
+2. **Learning mode on the demo:** it takes every signal by itself, all day (your choice of 14 Dec 2026: no daily number of trades). It stops for the rest of the day after losing 100 USD (Robot A) or 30 USD (Robot B), and starts again at 03:00 your time. Ten losing trades in a row lock its account: then it opens nothing more, unless a trade still open then does not lose. Otherwise only a higher limit, which you set with your code, ends the lock.
 3. **Its size:** each robot sizes its own trades from its measured edge. While an edge is unproven that is a small probe: Robot B's smallest trade, and Robot A's 0.5 % of its money until 100 of its own demo trades show an edge.
 4. **PAUSE** (no code needed): no new trades; open ones keep the stop-loss and take-profit Exness holds. **RESUME** (with your code) ends it.
 5. On Telegram, press ☰ Menu (or type `/start`) and choose:
@@ -44,7 +44,7 @@ The rest is under **More**; the Binance pages are marked paused.
    - **System health** and **News windows**.
    - **Lesson of the day** (one question; press your answer) and **Explain a word** (or type `/explain spread`).
    - **Pause a robot:** its letter, then CONFIRM. No code, so it is fast. (Or type `/pause A`.)
-   - **Resume a robot:** its letter, then your 6-digit code as a message of its own; the bot deletes that message at once. It ends only a pause you made, and only while Exness holds every open trade's stop and the robot's terminal reports its own demo. Anything else (a robot that stopped or paused itself) you decide in the portal. (Or type `/resume A`.)
+   - **Resume a robot:** its letter, then your 6-digit code as a message of its own; the bot deletes that message at once. Any other message with a code in it is deleted too and does nothing: wait for the app's next one. It ends only a pause you made, and only while Exness holds every open trade's stop, no order is on its way and the robot's terminal reports its own demo. Anything else (a robot that stopped or paused itself) you decide in the portal. (Or type `/resume A`.)
    - **Emergency stop:** one CONFIRM button.
    - **Choose your messages:** switch trades, reports, the race and the lessons on or off, and choose quiet hours. Alarms and everything about safety always come. What you do not get in Telegram is on the portal, under Alerts. (Or type `/alerts`.)
 6. **A lesson every day at 18:00** your time, with one question: press 1, 2 or 3 and the answer appears.
@@ -95,7 +95,7 @@ Pausing Robot A, or switching it off, does not stop C or D. On the **Auto-trader
    - **STOPPED**.
 5. **Change your settings** at any time: they are saved in place, and the simulation keeps running.
 6. **Automation OFF** stops new trades; open trades keep their stop-loss and take-profit. It needs no code; ON does.
-7. With **Ask me first**, each trade waits on the panel for 5 minutes: Approve (with your code) or Reject. Telegram tells you, and never asks for your code.
+7. With **Ask me first**, each trade waits on the panel for 5 minutes: Approve (with your code) or Reject. Telegram tells you, and never asks for your code for a trade.
 
 When a trade would need more than your risk allows, it says "WAIT — Your selected trading amount is too small for this opportunity at your chosen risk level", and from which amount it would trade at your risk. Your amount and risk are never changed.
 

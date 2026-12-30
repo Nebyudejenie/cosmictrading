@@ -190,20 +190,23 @@ async def read(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -> 
 Reader = Callable[[AsyncConnection, datetime, robot_setup.Spec], Awaitable[Now]]
 
 
+async def tried(
+    conn: AsyncConnection, now: datetime, spec: robot_setup.Spec, reader: Reader = read
+) -> Now | None:
+    """This robot, read under its own savepoint; None when it cannot be read."""
+    try:
+        async with conn.begin_nested():
+            return await reader(conn, now, spec)
+    except Exception as exc:
+        log.warning("telegram_robot_failed", robot=spec.name, error=type(exc).__name__)
+        return None
+
+
 async def each(
     conn: AsyncConnection, now: datetime, reader: Reader = read
 ) -> list[tuple[robot_setup.Spec, Now | None]]:
-    """Every robot in its order, each under its own savepoint: one that cannot be read (None)
-    never hides the others."""
-    out: list[tuple[robot_setup.Spec, Now | None]] = []
-    for spec in robot_setup.robots():
-        try:
-            async with conn.begin_nested():
-                out.append((spec, await reader(conn, now, spec)))
-        except Exception as exc:
-            log.warning("telegram_robot_failed", robot=spec.name, error=type(exc).__name__)
-            out.append((spec, None))
-    return out
+    """Every robot in its order: one that cannot be read (None) never hides the others."""
+    return [(s, await tried(conn, now, s, reader)) for s in robot_setup.robots()]
 
 
 def unread(spec: robot_setup.Spec) -> str:

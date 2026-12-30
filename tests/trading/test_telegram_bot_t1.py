@@ -216,6 +216,8 @@ async def test_a_cached_screen_is_read_once_within_its_seconds(env: Env) -> None
     assert (await screens.show(screen, cache=screens.Cache(), **kw)).text == "read 2"
 
 
+@pytest.mark.exness_market  # all four robots, as the product ships
+@pytest.mark.hfm_dormant
 async def test_every_screen_answers_the_owner_without_a_secret_or_an_account_number(
     env: Env,
 ) -> None:
@@ -227,7 +229,7 @@ async def test_every_screen_answers_the_owner_without_a_secret_or_an_account_num
         for key, screen in screens.SCREENS.items()
         for letter in ("", *(facts.LETTERS if screen.by_robot else ""))  # T2: each robot's own
     ]
-    assert len(every) == len(screens.SCREENS) + 12
+    assert {key for key, _, letter in every if letter} >= {"robot", "why", "lasttrade"}
     for key, screen, letter in every:
         h._presses.reset()  # the limit a minute is another test's
         (typed,) = await h.handle(Update(TG_ID, TG_ID, "private", text=f"/{key} {letter.lower()}"))

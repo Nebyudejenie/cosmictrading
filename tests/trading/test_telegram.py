@@ -14,7 +14,7 @@ from cosmic.db.engine import Database
 from cosmic.db.schema import users
 from cosmic.db.schema_execution import approvals, paper_orders, trade_intents
 from cosmic.identity import mfa
-from cosmic.notify.telegram.handlers import Reply, TelegramHandlers, Update
+from cosmic.notify.telegram.handlers import NO_CODE_ASKED, Reply, TelegramHandlers, Update
 from cosmic.notify.telegram.linking import create_link_code
 from cosmic.trading import authority
 from cosmic.trading.modes import Mode
@@ -212,7 +212,7 @@ async def test_a_decided_trade_can_never_be_approved_afterwards(env: Env) -> Non
     late = await h.handle(
         Update(TG_ID, TG_ID, "private", text=mfa.code_at(secret, env.clock.now()))
     )
-    assert "Free text is never an approval" in late[0].text  # no approval is waiting any more
+    assert late[0].text == NO_CODE_ASKED  # no approval is waiting any more
     for kind in ("a", "r", "rc"):
         again = await h.handle(
             Update(TG_ID, TG_ID, "private", callback_data=f"{kind}:{p.intent_id}")
@@ -397,6 +397,8 @@ async def test_codes_guessed_on_telegram_are_limited(env: Env) -> None:
     assert (await env.count(trade_intents, trade_intents.c.status == "APPROVED")) == 0
 
 
+@pytest.mark.exness_market  # all four robots, as the product ships
+@pytest.mark.hfm_dormant
 async def test_robots_and_why_answer_with_their_buttons(env: Env) -> None:
     """S136: /robots and /why for the owner, each with its buttons; /help leads with them.
     T1: a pressed button opens its screen in the same message; old buttons still work."""

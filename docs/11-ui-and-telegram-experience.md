@@ -96,14 +96,17 @@ Implementation: server-rendered HTML (Jinja2), one CSS file, no JavaScript frame
 | Act | How | What it needs |
 |---|---|---|
 | Pause a robot | `/pause A`, the menu's ⏸, or ⏸ on its card; then **CONFIRM: pause Robot A** | the button, within 3 minutes; no code |
-| Resume a robot | `/resume A`, the menu's ▶, or ▶ on its card; then the 6-digit code as a message of its own | the code, within 3 minutes; the bot deletes that message first |
+| Resume a robot | `/resume A`, the menu's ▶, or ▶ on its card; then the 6-digit code as a message of its own | the code, within 3 minutes; the bot deletes that message at once |
 | Emergency stop | the menu's 🛑, or `/stop <reason>`; then **CONFIRM EMERGENCY STOP** | the button, within 3 minutes; no code (§3.2) |
 
 - **`/pause` and `/resume` alone** show the four robots' states, with a letter each to press.
-- **The question says** what the robot does now, whether Exness holds the stop and target of an open trade, and what will stay as it is.
-- **`/resume` refuses, with the reason and without asking for a code:** a robot that paused or stopped itself (the portal decides that), a terminal that does not report the robot's own demo now, an open trade whose stop or target is not confirmed at Exness. All of it is checked again after the code.
+- **The question says** what the robot does now, whether Exness holds the stop and target of an open trade, and what will stay as it is. A robot that cannot be read can still be paused.
+- **After a pause** the answer says what became of an order not sent yet (withdrawn), and of one sent just before (it may still fill; Exness then holds its stop and target).
+- **`/resume` refuses, with the reason and without asking for a code:** a robot that paused or stopped itself (the portal decides that), a terminal that does not report the robot's own demo now, an open trade whose stop or target is not confirmed at Exness, an order on its way, a trade at Exness that the books do not hold yet. All of it is checked again after the code, just before the robot runs.
 - **After a resume** the answer says what still holds the robot: its daily limit, its account's lock, a news window or the emergency stop. None of them is lifted here.
-- **A wrong code** changes nothing and the question stands; ten within five minutes close the step for five minutes.
+- **A wrong code** changes nothing and the question stands; ten within five minutes close the step for five minutes, and the owner is told.
+- **A code is for the newest question only.** One that nobody asked for, or among other words ("/resume A 123456"), does nothing, is deleted all the same and is used up: the app's next one is needed.
+- **Cancel** ends its own question. Under one that is over already it says so, and what the robot does now.
 - **A press that fails says so:** "nothing is confirmed", and where to look.
 
 ### 3.5 Which messages come (T8; ADR-062, addendum)
