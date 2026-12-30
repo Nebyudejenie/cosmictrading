@@ -397,6 +397,8 @@ async def test_codes_guessed_on_telegram_are_limited(env: Env) -> None:
     assert (await env.count(trade_intents, trade_intents.c.status == "APPROVED")) == 0
 
 
+@pytest.mark.exness_market  # all four robots, as the product ships
+@pytest.mark.hfm_dormant
 async def test_robots_and_why_answer_with_their_buttons(env: Env) -> None:
     """S136: /robots and /why for the owner, each with its buttons; /help leads with them.
     T1: a pressed button opens its screen in the same message; old buttons still work."""
