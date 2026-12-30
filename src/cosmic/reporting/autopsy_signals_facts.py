@@ -19,6 +19,7 @@ from __future__ import annotations
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -55,8 +56,10 @@ from cosmic.reporting.autopsy_signals import (
     ENDS,
     HELD,
     HOLD,
+    MISSED,
     NO_DATA,
     OPEN,
+    REFUSED,
     SILENT,
     STOPPED,
     TARGET,
@@ -516,23 +519,29 @@ async def _silent(
     return out
 
 
+@dataclass(frozen=True)
+class Tally:
+    """A robot's signals and candles of a period that made no trade, by what stopped them. Only
+    the refused and the missed have a card."""
+
+    refused: Counter[str] = field(default_factory=Counter)
+    missed: Counter[str] = field(default_factory=Counter)
+    others: Counter[str] = field(default_factory=Counter)
+
+
 async def tally(
     conn: AsyncConnection, robots: Collection[Robot], since: datetime, until: datetime
-) -> dict[str, tuple[Counter[str], Counter[str]]]:
-    """For each robot from ``since`` to ``until``: its cards by kind (REFUSED, MISSED), and the
-    signals and candles that have no card, by why."""
+) -> dict[str, Tally]:
+    """Each robot's from ``since`` to ``until``; a robot with none is not in it."""
     d = gold_hfm_decisions.c
     rows = list(await conn.execute(_signals(robots).where(d.at >= since, d.at < until)))
-    out: dict[str, tuple[Counter[str], Counter[str]]] = defaultdict(lambda: (Counter(), Counter()))
+    out: dict[str, Tally] = defaultdict(Tally)
     for r, stop in await _sorted(conn, rows):
         robot = robot_of(r.strategy_key, r.broker_adapter)
         assert robot is not None
-        kinds, others = out[robot.name]
-        if stop.kind is None:
-            others[stop.what] += 1
-        else:
-            kinds[stop.kind] += 1
+        of = out[robot.name]
+        {REFUSED: of.refused, MISSED: of.missed}.get(stop.kind or "", of.others)[stop.what] += 1
     for name, n in (await _silent(conn, robots, since, until)).items():
         if n:
-            out[name][1][SILENT] = n
+            out[name].others[SILENT] = n
     return dict(out)

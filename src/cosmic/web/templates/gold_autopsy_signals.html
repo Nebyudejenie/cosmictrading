@@ -4,7 +4,7 @@
 {% macro to(robot, only, n=1) %}/gold/autopsy/signals?{% if robot %}robot={{ robot }}&amp;{% endif %}{% if only %}kind={{ only|lower }}&amp;{% endif %}page={{ n }}{% endmacro %}
 {% block content %}
 <h1>Trade autopsy <span class="tag tag-sim">DEMO · virtual money</span></h1>
-<p><a href="/gold/autopsy{% if chosen %}?robot={{ chosen }}{% endif %}">Closed trades</a> · <strong>Refused and missed signals</strong></p>
+{% set tab = "signals" %}{% include "_autopsy_tabs.html" %}
 <p>One card for every signal of your robots that became no trade: what it wanted, what stopped it, and what the price did after. Facts only: no AI writes a card, and nothing here changes a robot. Open a card to read it.</p>
 <nav aria-label="Robots"><p>{% if chosen %}<a href="{{ to("", kind) }}">All robots</a>{% else %}<strong>All robots</strong>{% endif %}{% for x in letters %} · {% if x == chosen %}<strong>Robot {{ x }}</strong>{% else %}<a href="{{ to(x, kind) }}">Robot {{ x }}</a>{% endif %}{% endfor %}</p></nav>
 <nav aria-label="Refused or missed"><p>{% if kind %}<a href="{{ to(chosen, "") }}">Both</a>{% else %}<strong>Both</strong>{% endif %}{% for x in means %} · {% if x == kind %}<strong>{{ x|capitalize }}</strong>{% else %}<a href="{{ to(chosen, x) }}">{{ x|capitalize }}</a>{% endif %}{% endfor %}</p></nav>
@@ -13,7 +13,7 @@
   <h2 id="week-h">This week, since Monday {{ monday.strftime("%d %b") }} 00:00 UTC</h2>
   {% if week %}<div class="scroll"><table>
     <thead><tr><th scope="col">Robot</th><th scope="col">Refused</th><th scope="col">Missed</th><th scope="col">No card, only counted</th></tr></thead>
-    <tbody>{% for name, kinds, others in week %}<tr><th scope="row">{{ name }}</th><td>{{ kinds["REFUSED"] }}</td><td>{{ kinds["MISSED"] }}</td><td>{{ others }}</td></tr>{% endfor %}</tbody>
+    <tbody>{% for name, found, others in week %}<tr><th scope="row">{{ name }}</th><td>{{ found.refused.total() }}</td><td>{{ found.missed.total() }}</td><td>{{ others }}</td></tr>{% endfor %}</tbody>
   </table></div>{% else %}<p>No signal was refused or missed this week.</p>{% endif %}
 </section>
 

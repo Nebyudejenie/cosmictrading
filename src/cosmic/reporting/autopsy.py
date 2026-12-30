@@ -11,7 +11,8 @@ trade leaves the robot's own statistics, as the owner's closes by hand do (ADR-0
 FOLLOWED is a robot's fault only.
 
 **The card's R** is the planned one: the loss at the stop the checks approved before the order
-left. Telegram's R is of what filled (``gold.learning``), so the two may differ a little.
+left. /lasttrade shows the card's; in the bot's other messages R is of what filled
+(``gold.learning``), so the two may differ a little.
 
 **The limits** (``SENT_WITHIN_MS`` and the rest) are the owner's starting values; each card shows
 the one it was judged by. A test whose fact is not on record is not judged, and says so."""

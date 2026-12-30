@@ -4476,4 +4476,15 @@ The owner's answers of 2026-12-28. Built in waiting time. ADR-063, addendum TA-2
 - **`/gold/autopsy/signals`:** the cards, the newest first, by robot and by kind. Read only, for whoever may read the accounts.
 - **No migration, and no change to trading.**
 - **Tests:** `tests/unit/test_autopsy_signals.py` (every reason the robots' code can write is sorted, read from the code; each refusal of the checks, the run, the bridge and the broker; the arithmetic; the words), `tests/trading/test_autopsy_signals.py` (robots on emulated terminals: a requote, an order too late, a news window at the decision and just before sending, a stop for good, a lock, a pause, a trade held; Robot B's hidden side and an order the price left behind; target, stop, both in one candle, 24 hours, missing candles; the page).
-- **Next:** TA-3 (the weekly summary by cause and robot, and the bot's `/lasttrade`).
+- **Next:** TA-3 (below).
+
+## TA-3 — Trade autopsy: each robot's week by cause (2026-12-30)
+
+The last part of the plan sent to the owner on 2026-12-25. Built in waiting time. ADR-063, addendum TA-3.
+
+- **`reporting/autopsy_week`:** a robot's trades closed in a week, by main label only, with their result and R; a trade the owner closed or changed by hand is in the money and never in the robot's own figures; its refused and missed signals by what stopped them.
+- **`/gold/autopsy/week`:** this week, or the one a date is in. Read only, for whoever may read the accounts. The three pages of the trade autopsy share their links.
+- **The bot:** `/week` shows each robot's trades by cause and its missed and refused signals; `/lasttrade` shows the whole card, in the owner's time.
+- **The reader asks a fixed number of questions,** however many trades: 124 trades take 17 statements, before 263, with the same facts in every field.
+- **No migration, and no change to trading.**
+- **Tests:** `tests/unit/test_autopsy_week.py` (the sums worked out by hand, the owner's trades apart, the bot's lines, the whole card in the owner's time, the page's dates), and more in `tests/trading/test_autopsy.py`, `test_autopsy_signals.py` and `test_telegram_see.py` (robots on emulated terminals: the week against the terminals' own results, its edges in time, the page, `/week` and `/lasttrade`).

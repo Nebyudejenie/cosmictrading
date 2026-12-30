@@ -2,8 +2,12 @@
 entry, exit, why it ended"): the robots' newest closed trade, or one robot's.
 
 Why it ended is read from the orders that closed it, never guessed from its result: its stop, its
-target, its own rule (after 24 hours, or its stop for good), or the owner by hand in MT5, in whole
-or in part."""
+target, its own rule (after 24 hours, or its stop for good), the guard of its stop, or the owner,
+by hand in MT5 or from the portal, in whole or in part.
+
+Under it stands the trade's whole card (TA-3, ADR-063), as the portal's Trade autopsy has it: its
+one main label, every broken test, what happened line by line, and each test with its limit; in the
+owner's time. With a card, the result's R is the card's: 1 R is the loss its checks approved."""
 
 from __future__ import annotations
 
@@ -16,6 +20,7 @@ from typing import Any
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from cosmic.core.logs import get_logger
 from cosmic.core.money import ZERO
 from cosmic.db.schema_execution import (
     fills,
@@ -36,11 +41,17 @@ from cosmic.notify.telegram.screens.common import (
     signed,
     your_time,
 )
+from cosmic.reporting import autopsy, autopsy_facts
 from cosmic.trading import hand_close
+from cosmic.trading.execution.protection import GAP_CREATED_BY
 
+log = get_logger(__name__)
 NEWEST = 10  # reviews looked at: some are written at one moment, after an outage
 AT_TARGET = "closed_at_take_profit"  # an exit's first event, booked from the broker's own deal
 BY_RULE = "exit_intent_id"  # an exit the robot itself decided: its exit's own words say why
+MARKS = {False: "✓", True: "✗", None: "?"}  # a test of its card: passed, broken, not judged
+NO_CARD = "It has no card: a test trade, or its fills are not on record."
+CARD_UNREAD = "Its card could not be read now: see Trade autopsy in the portal."
 
 
 @dataclass(frozen=True)
@@ -81,14 +92,26 @@ class Trade:
         )
 
 
-def _why(purpose: str, first: dict[str, Any], own: str | None, at: datetime) -> tuple[str, bool]:
-    """Why an exit happened, and whether it was the owner's own."""
+def _why(
+    purpose: str,
+    first: dict[str, Any],
+    own: str | None,
+    at: datetime,
+    by: tuple[str, str] | None = None,
+) -> tuple[str, bool]:
+    """Why an exit happened, and whether it was the owner's own. ``by``: who decided an exit made
+    here (its kind, its name): the robot, the owner on the portal, or the guard of its stop; said
+    as its card says it (``autopsy_facts``)."""
     if purpose == "STOP_LOSS":
         return "its stop was hit", False
     if purpose == "TAKE_PROFIT" or AT_TARGET in first:
         return "its target was hit", False
     if hand_close.MARK in first:
         return "you closed it by hand in MT5", True
+    if by is not None and by[0] == "USER":
+        return "you closed it from the portal", True
+    if by is not None and by[1] == GAP_CREATED_BY:
+        return "the price had jumped past its stop, so it was closed at once", False
     if own is not None and "24 hours" in own:
         return "it was still open after 24 hours, so the robot closed it, as its rule says", False
     if own is not None:
@@ -120,14 +143,20 @@ async def _exits(conn: AsyncConnection, intent_id: uuid.UUID) -> list[Exit]:
     out = []
     for r in rows:
         detail = r.first or {}
-        own = None
+        own = by = None
         if BY_RULE in detail:
-            own = await conn.scalar(
-                select(trade_intents.c.plain_summary).where(
-                    trade_intents.c.id == uuid.UUID(str(detail[BY_RULE]))
+            made = (
+                await conn.execute(
+                    select(
+                        trade_intents.c.plain_summary,
+                        trade_intents.c.created_by_kind,
+                        trade_intents.c.created_by,
+                    ).where(trade_intents.c.id == uuid.UUID(str(detail[BY_RULE])))
                 )
-            )
-        why, by_you = _why(r.purpose, detail, own, r.at)
+            ).one_or_none()
+            if made is not None:
+                own, by = made.plain_summary, (made.created_by_kind, made.created_by)
+        why, by_you = _why(r.purpose, detail, own, r.at, by)
         out.append(Exit(r.at, Decimal(r.filled_qty), Decimal(r.avg_fill_price), why, by_you))
     return sorted(out, key=lambda x: x.at)
 
@@ -197,7 +226,7 @@ def why_ended(exits: tuple[Exit, ...]) -> str:
     return "; ".join(f"{ounces(x.quantity)}: {x.why}" for x in exits)
 
 
-def shown(t: Trade, now: datetime) -> list[str]:
+def shown(t: Trade, now: datetime, card: autopsy.Card | None = None) -> list[str]:
     mark, word = (
         ("✅", "Won") if t.net > ZERO else ("❌", "Lost") if t.net < ZERO else ("➖", "Even")
     )
@@ -208,15 +237,54 @@ def shown(t: Trade, now: datetime) -> list[str]:
     if t.closed is not None:
         long = "" if t.opened is None else f", open {lasted(t.opened, t.closed)}"
         lines.append(f"Out: {clock(t.closed, now)}, at {num(t.price)}{long}")
-    by_you = any(x.by_you for x in t.exits)
     # the robot did not choose that end: its R is no result of the robot's (S141c)
-    in_r = "" if by_you else ", R not known" if t.r is None else f", {t.r:+.2f} R"
+    by_you = any(x.by_you for x in t.exits) or (card is not None and not card.robots_own)
+    r = t.r if card is None else card.facts.result_r
+    in_r = "" if by_you else ", R not known" if r is None else f", {autopsy.in_r(r)}"
     lines.append(f"{mark} {word} {signed(t.net)} USD{in_r}, after costs")
     lines.append(f"Why it ended: {why_ended(t.exits)}.")
     if by_you:
         lines.append("So it counts in the money, never as a win or a loss of the robot.")
     lines.append(f"Its code in the portal: {t.code}")
     return lines
+
+
+def whole(card: autopsy.Card, now: datetime) -> list[str]:
+    """The trade's card. What ``shown`` has said already is not said twice: how it ended stands
+    here only when it ended in parts, and its result only with costs."""
+    t = card.facts
+
+    def mine(text: str) -> str:
+        return words.in_owner_time(text, t.closed)
+
+    lines = [f"🔎 {card.label}: {autopsy.MEANS[card.label]}."]
+    for c in card.causes:
+        also = "" if c.label == card.label else f"Also {c.label}: "
+        lines.append(mine(f"• {also}{c.name}: {c.found} (limit: {c.limit})"))
+    lines.append("")
+    said = {
+        *(() if len(t.exits) > 1 else ("How it ended",)),
+        *(() if t.costs else ("Result",)),
+    }
+    lines += [
+        mine(f"{name}: {text}")
+        for name, text in autopsy.told(t, lambda at: clock(at, now))
+        if name not in said
+    ]
+    lines += ["", "Every test, with its limit:"]
+    lines += [mine(f"{MARKS[c.broken]} {c.name}: {c.found} ({c.limit})") for c in card.checks]
+    return lines
+
+
+async def _card(conn: AsyncConnection, code: str) -> tuple[autopsy.Card | None, str]:
+    """The trade's card, or why there is none: a card's trouble never hides the trade."""
+    try:
+        async with conn.begin_nested():
+            t = await autopsy_facts.one(conn, code)
+    except Exception as exc:
+        log.warning("telegram_card_failed", error=type(exc).__name__)
+        return None, CARD_UNREAD
+    return (None, NO_CARD) if t is None else (autopsy.judge(t), "")
 
 
 async def build(ask: Ask) -> Shown:
@@ -231,7 +299,9 @@ async def build(ask: Ask) -> Shown:
             f"{'No robot has' if spec is None else f'{spec.name} has not'} closed a trade yet."
         )
     else:
-        lines += shown(t, ask.now)
+        card, gone = await _card(ask.conn, t.code)
+        lines += [*shown(t, ask.now, card), ""]
+        lines += [gone] if card is None else whole(card, ask.now)
     lines += ["", "Demo accounts, virtual money."]
     return Shown("\n".join(lines))
 

@@ -20,7 +20,7 @@
 | 7 | LUCKY WIN | it won after its worst point had reached −0.8 R |
 
 4. **OWNER ACTION is asked first.** Such a trade counts in the money and never in the robot's own statistics (ADR-055). RULE NOT FOLLOWED is a robot's fault only.
-5. **1 R is the planned loss:** the loss at the stop that the checks approved before the order left. Telegram's R is of what filled, so the two can differ a little. Each card says so.
+5. **1 R is the planned loss:** the loss at the stop that the checks approved before the order left. The R in Telegram's messages is of what filled, so the two can differ a little (`/lasttrade` shows the card's: addendum TA-3). Each card says so.
 6. **What is not on record is not judged,** and the card says "not judged". Examples: the news before the calendar's first day (4 Dec 2026), a robot's own day before it existed (15 Dec 2026).
 
 ## How the facts are read
@@ -35,7 +35,7 @@
 
 - No migration, no new right (the reader's own `READ_ACCOUNT`), no change to trading.
 - `gold/learning` and the robots' records are unchanged.
-- **Next:** TA-2, cards for refused and missed signals (the addendum below); TA-3, the weekly summary by cause and robot, and the bot's `/lasttrade`.
+- **Next:** TA-2, cards for refused and missed signals; TA-3, the weekly summary by cause and robot, and the bot's `/lasttrade` (the addenda below).
 - **Limits of it:** the calendar holds only four kinds of US news, so another shock is invisible to it. The size of a requote is not known: the bridge reports only that it happened.
 
 ## Addendum TA-2 (2026-12-30): the signals that became no trade
@@ -52,3 +52,17 @@ The owner's answers of 2026-12-28 to the plan of that day.
 8. **Robot B's side** is its forecast's on that candle when it was stopped before it read its rule (paused, stopped for the day).
 
 It reads only. No migration, no new right, no AI, no change to trading. Such results do not add up to what a robot would have made: signals close together often end the same way, and a real order could have filled worse or not at all. The page says both.
+
+## Addendum TA-3 (2026-12-30): each robot's week by cause, and the whole card in Telegram
+
+The plan sent to the owner on 2026-12-25.
+
+1. **The week by cause** (`/gold/autopsy/week`): for each robot its closed trades by their cards' main label, with how many, their result after costs and in R; under them all its trades, and the robot's own won, lost and R. Then its refused and missed signals by what stopped them, and the ones that are only counted. Any earlier week by its date.
+2. **Each trade counts once, by its main label,** so the labels add up to the trades and to the money. The other causes on a card are never counted, as the owner decided.
+3. **OWNER ACTION** is a row of its own: its money is in the total, and it is never in the robot's won, lost and R.
+4. **A trade belongs to the week in which its last part closed,** Monday 00:00 UTC to the next Monday, as in the bot's `/week` and the morning report.
+5. **What the price did after a refused or missed signal is not added up:** it is SIMULATED, and signals close together often end the same way. The page says so.
+6. **The bot:** `/week` has two short lines more for each robot (its labels; its missed and refused signals by the commonest reasons). `/lasttrade` shows the trade's whole card under the short answer, in the owner's time: the label and what it means, each broken test, what happened line by line, and every test with its limit. With a card, the R of that answer is the card's (planned loss). If the causes or the card cannot be read, the rest is still shown.
+7. **The reader asks as many questions for a hundred trades as for one** (124 trades: 17 statements, before 263), for the bot's screens read the database that the robots use. The facts are the same: compared field by field on all 124 trades of production.
+
+It reads only. No migration, no new right, no AI, no change to trading. The Monday chart of the robot race stays as it is.

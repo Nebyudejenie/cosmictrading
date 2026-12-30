@@ -24,7 +24,22 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, case, desc, func, literal, or_, select, text
+from sqlalchemy import (
+    DateTime,
+    Integer,
+    Uuid,
+    and_,
+    case,
+    column,
+    desc,
+    func,
+    literal,
+    or_,
+    select,
+    text,
+    true,
+    values,
+)
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -356,67 +371,113 @@ def open_minutes(a: datetime, b: datetime) -> int:
 
 
 @dataclass(frozen=True)
+class _Part:
+    """A part of a trade's life: from its opening, or from an exit, to its next exit."""
+
+    inst: Any
+    side: str
+    spread: Decimal | None  # at its decision
+    start: datetime
+    end: datetime
+
+
+@dataclass(frozen=True)
+class _Range:
+    """The lowest and highest price a trade could have closed at in one part of its life, and how
+    many whole minutes of it have a candle."""
+
+    low: Decimal | None = None
+    high: Decimal | None = None
+    minutes: int = 0
+
+
+async def _ranges(conn: AsyncConnection, parts: Sequence[_Part]) -> list[_Range]:
+    """Each part's, all in one question, however many trades there are."""
+    if not parts:
+        return []
+    keys = {p.inst.id: SOURCES.get(p.inst.canonical_key) for p in parts}
+    known = {
+        r.key: r.id
+        for r in await conn.execute(
+            select(sources.c.key, sources.c.id).where(sources.c.key.in_(set(keys.values())))
+        )
+    }
+    at = DateTime(timezone=True)
+    asked = values(
+        column("n", Integer),
+        column("instrument_id", Uuid),
+        column("source_id", Uuid),
+        column("a", at),
+        column("last", at),
+        column("b", at),
+        name="asked",
+    ).data(
+        [
+            (n, p.inst.id, known.get(keys[p.inst.id]), p.start, p.end - MINUTE, p.end)
+            for n, p in enumerate(parts)
+        ]
+    )
+    candle = (
+        select(
+            func.min(bars.c.low).label("low"),
+            func.max(bars.c.high).label("high"),
+            func.count().label("minutes"),
+        )
+        .where(
+            bars.c.instrument_id == asked.c.instrument_id,
+            bars.c.source_id == asked.c.source_id,
+            bars.c.timeframe == "1m",
+            bars.c.open_time >= asked.c.a,
+            bars.c.open_time <= asked.c.last,
+        )
+        .lateral("candle")
+    )
+    quote = (
+        select(
+            func.min(quotes.c.bid).label("bid_low"),
+            func.max(quotes.c.bid).label("bid_high"),
+            func.min(quotes.c.ask).label("ask_low"),
+            func.max(quotes.c.ask).label("ask_high"),
+        )
+        .where(
+            quotes.c.instrument_id == asked.c.instrument_id,
+            quotes.c.source_id == asked.c.source_id,
+            quotes.c.source_ts >= asked.c.a,
+            quotes.c.source_ts <= asked.c.b,
+        )
+        .lateral("quote")
+    )
+    rows = await conn.execute(
+        select(asked.c.n, candle, quote).select_from(asked.join(candle, true()).join(quote, true()))
+    )
+    out = [_Range()] * len(parts)
+    for r in rows:
+        p = parts[r.n]
+        if p.side == "BUY":
+            seen = [(r.bid_low, r.bid_high), (r.low, r.high)]
+        else:
+            seen = [(r.ask_low, r.ask_high)]
+            if p.spread is not None and r.low is not None:  # the candles are the bid's
+                seen.append((r.low + p.spread, r.high + p.spread))
+        whole = [x for x in seen if x[0] is not None]
+        if whole:
+            out[r.n] = _Range(min(x for x, _ in whole), max(x for _, x in whole), int(r.minutes))
+    return out
+
+
+@dataclass(frozen=True)
 class _Went:
     worst: Decimal | None
     best: Decimal | None
     holes: bool
 
 
-async def _extremes(
-    conn: AsyncConnection, inst: Any, side: str, spread: Decimal | None, a: datetime, b: datetime
-) -> tuple[Decimal | None, Decimal | None, int]:
-    """The lowest and highest price the trade could have closed at from ``a`` to ``b``, and how
-    many whole minutes of it have a candle."""
-    source = SOURCES.get(inst.canonical_key)
-    of = select(sources.c.id).where(sources.c.key == source).scalar_subquery()
-    candle = (
-        await conn.execute(
-            select(
-                func.min(bars.c.low).label("low"),
-                func.max(bars.c.high).label("high"),
-                func.count().label("minutes"),
-            ).where(
-                bars.c.instrument_id == inst.id,
-                bars.c.source_id == of,
-                bars.c.timeframe == "1m",
-                bars.c.open_time >= a,
-                bars.c.open_time <= b - MINUTE,
-            )
-        )
-    ).one()
-    closes_at = quotes.c.bid if side == "BUY" else quotes.c.ask
-    quote = (
-        await conn.execute(
-            select(func.min(closes_at).label("low"), func.max(closes_at).label("high")).where(
-                quotes.c.instrument_id == inst.id,
-                quotes.c.source_id == of,
-                quotes.c.source_ts >= a,
-                quotes.c.source_ts <= b,
-            )
-        )
-    ).one()
-    lows, highs = [quote.low], [quote.high]
-    if side == "BUY":
-        lows.append(candle.low)
-        highs.append(candle.high)
-    elif spread is not None and candle.low is not None:  # the candles are the bid's
-        lows.append(candle.low + spread)
-        highs.append(candle.high + spread)
-    known_low, known_high = [x for x in lows if x is not None], [x for x in highs if x is not None]
-    if not known_low:
-        return None, None, 0
-    return min(known_low), max(known_high), int(candle.minutes)
-
-
-async def _went(
-    conn: AsyncConnection,
-    inst: Any,
+def _went(
     side: str,
     entry: Decimal,
     filled: Decimal,
     opened: datetime,
-    exits: Sequence[Exit],
-    spread: Decimal | None,
+    exits: Sequence[tuple[Exit, _Range]],
 ) -> _Went:
     """The trade's worst and best moment in USD, before costs: what was still open at that
     moment's price, with what had been closed before it."""
@@ -424,12 +485,11 @@ async def _went(
     held, taken, start = filled, ZERO, opened
     worst = best = None
     seen, minutes = 0, 0
-    for x in sorted(exits, key=lambda x: x.at):
-        low, high, n = await _extremes(conn, inst, side, spread, start, x.at)
-        seen += n
+    for x, of in exits:
+        seen += of.minutes
         minutes += open_minutes(start, x.at)
-        if low is not None and high is not None:
-            moments = [taken + sign * (p - entry) * held for p in (low, high, x.price)]
+        if of.low is not None and of.high is not None:
+            moments = [taken + sign * (p - entry) * held for p in (of.low, of.high, x.price)]
             worst = min([*moments, ZERO if worst is None else worst])
             best = max([*moments, ZERO if best is None else best])
         taken += sign * (x.price - entry) * x.ounces
@@ -487,7 +547,7 @@ async def _stalls(
         own = bridges.get(adapter)
         out.append(
             tuple(
-                f"its terminal's prices stopped at {r.opened_at:%H:%M} UTC on {r.opened_at:%d %b}"
+                f"its terminal's prices stopped on {r.opened_at:%d %b %H:%M} UTC"
                 for r in rows
                 if keys[r.dedup_key] == own
                 and r.opened_at <= b
@@ -497,29 +557,43 @@ async def _stalls(
     return out
 
 
-async def _day_start(
-    conn: AsyncConnection, account_id: uuid.UUID, day: datetime, now: datetime
-) -> Decimal:
-    """Its demo's balance when that day began, as R08 has it at ``now``
-    (``AccountState.day_start_balance``): the money given to it until ``now`` (its START's, on its
+async def _day_starts(
+    conn: AsyncConnection, asked: Mapping[uuid.UUID, tuple[uuid.UUID, datetime, datetime]]
+) -> dict[uuid.UUID, Decimal]:
+    """For each trade (its demo, its day's start, when it closed), all in one question: its demo's
+    balance when that day began, as R08 had it when the trade closed
+    (``AccountState.day_start_balance``): the money given to it until then (its START's, on its
     first day) and its results closed before that day. A trade open then counts for nothing: the
     books hold a CFD as paid in full, so their cash alone would be far off."""
-    given = await conn.scalar(
+    if not asked:
+        return {}
+    at = DateTime(timezone=True)
+    t = values(
+        column("trade", Uuid),
+        column("account_id", Uuid),
+        column("day", at),
+        column("closed", at),
+        name="t",
+    ).data([(trade, *of) for trade, of in asked.items()])
+    given = (
         select(func.coalesce(func.sum(ledger_entries.c.amount), 0))
         .join(ledger_txns, ledger_txns.c.id == ledger_entries.c.txn_id)
         .where(
-            ledger_entries.c.account_id == account_id,
+            ledger_entries.c.account_id == t.c.account_id,
             ledger_entries.c.book == "CASH",
             ledger_txns.c.kind != "FILL",
-            ledger_txns.c.created_at <= now,
+            ledger_txns.c.created_at <= t.c.closed,
         )
+        .scalar_subquery()
     )
-    made = await conn.scalar(
+    made = (
         select(func.coalesce(func.sum(fills.c.realized_pnl), 0))
         .join(orders, orders.c.id == fills.c.order_id)
-        .where(orders.c.account_id == account_id, fills.c.filled_at < day)
+        .where(orders.c.account_id == t.c.account_id, fills.c.filled_at < t.c.day)
+        .scalar_subquery()
     )
-    return Decimal(given or 0) + Decimal(made or 0)
+    rows = await conn.execute(select(t.c.trade, given.label("given"), made.label("made")))
+    return {r.trade: Decimal(r.given) + Decimal(r.made) for r in rows}
 
 
 async def _days(
@@ -552,16 +626,22 @@ async def _days(
     for r in rows:
         if r.run is not None:
             by_run[r.run].append((r.at, Decimal(r.net)))
+    judged = [(t, at) for t, at in trades if at >= OWN_DAY_FROM]
+    began = await _day_starts(
+        conn,
+        {
+            t.id: (t.account_id, mandates.day_start(at), at)
+            for t, at in judged
+            if t.strategy_key in mandates.RULE_DAILY_LOSS_PCT
+        },
+    )
     out: dict[uuid.UUID, Day] = {}
-    for t, at in trades:
-        if at < OWN_DAY_FROM:
-            continue
+    for t, at in judged:
         day = mandates.day_start(at)
-        if t.strategy_key not in mandates.RULE_DAILY_LOSS_PCT:
-            limit = mandates.RULE_DAILY_LOSS_LIMIT.get(t.strategy_key)
+        if t.id in began:
+            limit = trend_cd.day_limit(trend_cd.profile_of(t.strategy_key), began[t.id])
         else:
-            began = await _day_start(conn, t.account_id, day, at)
-            limit = trend_cd.day_limit(trend_cd.profile_of(t.strategy_key), began)
+            limit = mandates.RULE_DAILY_LOSS_LIMIT.get(t.strategy_key)
         if limit is None:
             continue
         run = by_run[str(t.details["mandate_id"])]
@@ -604,12 +684,19 @@ def _risk_limit(t: Any) -> Decimal | None:
     return _d(share) or _d(t.max_loss_per_trade)
 
 
+def _spread(decision: Any | None) -> Decimal | None:
+    if decision is None or decision.bid is None or decision.ask is None:
+        return None
+    return _d(decision.ask - decision.bid)
+
+
 async def _read(conn: AsyncConnection, trades: Sequence[Any]) -> list[Facts]:
+    """These trades' facts, in as many questions for a hundred trades as for one."""
     if not trades:
         return []
     rec = await _records(conn, trades)
     insts = {i: await md.instrument_by_id(conn, i) for i in {t.instrument_id for t in trades}}
-    parts = []
+    found = []
     for t in trades:
         inst = insts[t.instrument_id]
         filled = {o.id: rec.fills.get(o.id) or [] for o in rec.orders.get(t.id) or []}
@@ -620,17 +707,23 @@ async def _read(conn: AsyncConnection, trades: Sequence[Any]) -> list[Facts]:
             continue  # reviewed with nothing filled: no trade
         plan = t.management_plan or {}
         exits = tuple(sorted((_exit(o, rec, t.side, plan) for o in closing), key=lambda x: x.at))
-        parts.append((t, inst, entry, opened, exits, filled))
-    days = await _days(conn, [(t, exits[-1].at) for t, _, _, _, exits, _ in parts])
+        found.append((t, inst, entry, opened, min(f.filled_at for f in opened), exits, filled))
+    days = await _days(conn, [(t, exits[-1].at) for t, *_, exits, _ in found])
     stalls = await _stalls(
-        conn,
-        [
-            (t.broker_adapter, min(f.filled_at for f in opened), exits[-1].at)
-            for t, _, _, opened, exits, _ in parts
-        ],
+        conn, [(t.broker_adapter, at, exits[-1].at) for t, _, _, _, at, exits, _ in found]
+    )
+    ranges = iter(
+        await _ranges(
+            conn,
+            [
+                _Part(inst, t.side, _spread(rec.decisions.get(t.id)), start, x.at)
+                for t, inst, _, _, at, exits, _ in found
+                for start, x in zip([at, *(x.at for x in exits)], exits, strict=False)
+            ],
+        )
     )
     out = []
-    for (t, inst, entry, opened, exits, filled), stalled in zip(parts, stalls, strict=True):
+    for (t, inst, entry, opened, at, exits, filled), stalled in zip(found, stalls, strict=True):
         robot = robot_of(t.strategy_key, t.broker_adapter)
         assert robot is not None  # the query took only the robots'
         stop, target = levels(t.management_plan or {})
@@ -639,19 +732,9 @@ async def _read(conn: AsyncConnection, trades: Sequence[Any]) -> list[Facts]:
         ask = None if decision is None else decision.ask
         size = sum((f.quantity for f in opened), ZERO)
         price = sum((f.quantity * f.price for f in opened), ZERO) / size
-        at = min(f.filled_at for f in opened)
         of_trade = sorted((f for found in filled.values() for f in found), key=lambda f: f.id)
         own = own_result(of_trade, base=inst.base, quote=inst.quote)
-        went = await _went(
-            conn,
-            inst,
-            t.side,
-            price,
-            size,
-            at,
-            exits,
-            None if bid is None or ask is None else ask - bid,
-        )
+        went = _went(t.side, price, size, at, [(x, next(ranges)) for x in exits])
         runs = rec.runs.get(t.id) or []
         proposed = next((r for r in runs if r.stage == "PRE_APPROVAL"), None)
         sent_run = next(
@@ -747,6 +830,28 @@ async def closed(
         )
     )
     return await _read(conn, rows[:limit]), len(rows) > limit
+
+
+async def between(
+    conn: AsyncConnection, robots: Collection[Robot], since: datetime, until: datetime
+) -> list[Facts]:
+    """These robots' trades that closed from ``since`` to ``until``, in the order they closed;
+    dated by the last fill that closed each, as the bot's /week and the morning report date them."""
+    # read once and joined: an order's trade has no index (S141f), so never asked for each trade
+    ended = (
+        select(orders.c.intent_id, func.max(fills.c.filled_at).label("at"))
+        .join(fills, fills.c.order_id == orders.c.id)
+        .where(orders.c.purpose != "ENTRY", fills.c.filled_at >= since)
+        .group_by(orders.c.intent_id)
+        .having(func.max(fills.c.filled_at) < until)
+        .subquery("ended")
+    )
+    rows = await conn.execute(
+        _closed_trades(robots)
+        .join(ended, ended.c.intent_id == trade_intents.c.id)
+        .order_by(ended.c.at, trade_intents.c.id)
+    )
+    return await _read(conn, list(rows))
 
 
 async def one(conn: AsyncConnection, trade_code: str) -> Facts | None:

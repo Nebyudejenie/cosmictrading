@@ -199,11 +199,20 @@ _ROBOT = re.compile(r"^Robot [A-D] \([^)]*\): ")
 _VERSION = re.compile(r" ?\((?:model )?[a-z0-9]+(?:-[a-z0-9]+)*-\d+(?: and [a-z0-9-]+-\d+)?\)")
 _CODE = re.compile(r"\bct-[A-Za-z0-9-]+\s?")  # an order's internal code
 _CLOCK = re.compile(r"(?:(\d{1,2}) ([A-Z][a-z]{2}) )?(\d\d):(\d\d)(:\d\d)? UTC")
+_HOURS = re.compile(r"\b(\d\d)–(\d\d) UTC")
 _REFUSED = re.compile(r"(?:Blocked:\s*)?(R\d\d)\b")
 
 
+def _span(m: re.Match[str]) -> str:
+    a, b = (
+        datetime(2026, 1, 1, int(h) % 24, tzinfo=UTC).astimezone(OWNER_ZONE) for h in m.groups()
+    )
+    return f"{a:%H}–{b:%H} your time"
+
+
 def in_owner_time(text: str, at: datetime) -> str:
-    """The text's "15:37 UTC" and "23 Dec 15:37 UTC" as the owner's clock: 18:37, 23 Dec 18:37."""
+    """The text's "15:37 UTC" and "23 Dec 15:37 UTC" as the owner's clock: 18:37, 23 Dec 18:37;
+    a session's "07–12 UTC" as 10–15 your time."""
 
     def one(m: re.Match[str]) -> str:
         day, month, hour, minute, _ = m.groups()
@@ -220,7 +229,7 @@ def in_owner_time(text: str, at: datetime) -> str:
             when = when.replace(year=when.year - 1)
         return f"{when.astimezone(OWNER_ZONE):%d %b %H:%M}"
 
-    return _CLOCK.sub(one, text)
+    return _HOURS.sub(_span, _CLOCK.sub(one, text))
 
 
 def cleaned(reason: str, at: datetime) -> str:

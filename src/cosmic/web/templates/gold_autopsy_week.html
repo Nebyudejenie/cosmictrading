@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Trade autopsy, week by week · COSMICTRADING QUANT{% endblock %}
+{% macro sum(s) %}<strong>{{ s.trades }}</strong> · {{ s.net|signed }} USD{% if s.r is not none %} · {{ s.r|signed }} R{% endif %}{% endmacro %}
+{% macro list(numbers) %}{% if numbers %}<strong>{{ numbers.total() }}</strong>{% for what, n in numbers.most_common() %}<br>{{ n }} × {{ what }}{% endfor %}{% else %}none{% endif %}{% endmacro %}
+{% block content %}
+<h1>Trade autopsy <span class="tag tag-sim">DEMO · virtual money</span></h1>
+{% set tab = "week" %}{% include "_autopsy_tabs.html" %}
+<p><strong>The week from Monday {{ monday.strftime("%d %b %Y") }}{% if after is none %}, so far{% endif %}</strong> (Monday 00:00 UTC to the next Monday). Each trade counts once, by its card's main label.</p>
+<p>{% if before is not none %}<a class="button" href="/gold/autopsy/week?of={{ before }}">The week before</a> {% endif %}{% if after is not none %}<a class="button" href="/gold/autopsy/week?of={{ after }}">The week after</a>{% endif %}</p>
+
+{% if weeks %}
+<section class="card" aria-labelledby="causes-h">
+  <h2 id="causes-h">Closed trades, by cause</h2>
+  {% if labels %}<div class="scroll"><table>
+    <thead><tr><th scope="col">Main label</th>{% for w in weeks %}<th scope="col">{{ w.robot }}</th>{% endfor %}</tr></thead>
+    <tbody>
+    {% for label in labels %}<tr><th scope="row">{{ label }}</th>{% for w in weeks %}<td>{% if label in w.labels %}{{ sum(w.labels[label]) }}{% else %}–{% endif %}</td>{% endfor %}</tr>
+    {% endfor %}<tr><th scope="row">All its trades</th>{% for w in weeks %}<td>{% if w.cards %}{{ sum(w.all) }}{% else %}–{% endif %}</td>{% endfor %}</tr>
+    <tr><th scope="row">The robot's own</th>{% for w in weeks %}<td>{% if w.own.trades %}{{ w.won }} won, {{ w.lost }} lost{% if w.own.r is not none %}, {{ w.own.r|signed }} R{% endif %}{% else %}–{% endif %}</td>{% endfor %}</tr>
+    </tbody>
+  </table></div>
+  <p class="muted">In each field: how many trades, their result after costs, and in R (1 R is a trade's planned loss). The robot's own leaves out a trade you closed, or whose stop or target you moved. What each label means: <a href="/gold/autopsy#labels-h">Closed trades</a>.</p>
+  {% else %}<p>No robot closed a trade in this week.</p>{% endif %}
+</section>
+
+<section class="card" aria-labelledby="signals-h">
+  <h2 id="signals-h">Signals that became no trade</h2>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">Robot</th><th scope="col">Refused</th><th scope="col">Missed</th><th scope="col">No card, only counted</th></tr></thead>
+    <tbody>{% for w in weeks %}<tr><th scope="row">{{ w.robot }}</th><td>{{ list(w.signals.refused) }}</td><td>{{ list(w.signals.missed) }}</td><td>{{ list(w.signals.others) }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="muted">What the price did after each one is on <a href="/gold/autopsy/signals">its own card</a> (SIMULATED). It is not added up here: signals close together often end the same way.</p>
+</section>
+{% if quiet %}<p class="muted">No trade and no signal in this week: {{ quiet|join(", ") }}.</p>{% endif %}
+{% else %}
+<section class="card"><p>No robot had a trade or a signal in this week.</p></section>
+{% endif %}
+{% endblock %}

@@ -4,6 +4,7 @@ did after each; the ones that are only counted; and the portal's page."""
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime, timedelta
 from decimal import Decimal as D
 from html import unescape
@@ -27,6 +28,7 @@ from cosmic.trading.brokers.mt5_bridge import BRIDGE_EXNESS_1
 from cosmic.web.app import create_app
 from tests.e2e.test_accessibility import audit
 from tests.helpers import client_for, full_login
+from tests.trading.test_autopsy import rows
 from tests.trading.test_gold_m1 import _setup
 from tests.trading.test_hfm import paxg
 from tests.trading.test_robots_c_d_step import (
@@ -95,12 +97,16 @@ async def _cards(f: Four, now: datetime | None = None, **of: Any) -> list[s.Sign
     return found
 
 
-async def _week(f: Four) -> dict[str, tuple[dict[str, int], dict[str, int]]]:
+async def _week(f: Four) -> dict[str, facts.Tally]:
     f.h.env.clock.advance(seconds=1)  # the last decision was at this moment
     now = f.h.env.clock.now()
     async with f.db.connect() as conn:
         found = await facts.tally(conn, ROBOTS, now - timedelta(days=7), now)
-    return {name[-1]: (dict(kinds), dict(others)) for name, (kinds, others) in found.items()}
+    return {name[-1]: of for name, of in found.items()}
+
+
+def _of(refused: list[str], missed: list[str], others: list[str]) -> facts.Tally:
+    return facts.Tally(Counter(refused), Counter(missed), Counter(others))
 
 
 async def test_each_signal_that_became_no_trade_has_its_card(
@@ -192,9 +198,9 @@ async def test_each_signal_that_became_no_trade_has_its_card(
         ("A", "BUY", s.MISSED, s.REQUOTE),
     ], [c.stop for c in cards]
     assert await _week(f) == {
-        "A": ({s.MISSED: 1, s.REFUSED: 2}, {s.AFTER_STOP: 1}),
-        "C": ({s.MISSED: 1, s.REFUSED: 2}, {s.PAUSED: 1}),
-        "D": ({s.REFUSED: 2}, {s.HELD: 1}),
+        "A": _of([s.NEWS, s.FOR_GOOD], [s.REQUOTE], [s.AFTER_STOP]),
+        "C": _of([s.NEWS, s.LOCK], [s.SLOW], [s.PAUSED]),
+        "D": _of([s.NEWS, "a news window (R13)"], [], [s.HELD]),
     }
     requoted, late, blocked = cards[7], cards[6], cards[5]
     for key, card in zip("ACD", (requoted, late, blocked), strict=True):
@@ -285,6 +291,18 @@ async def test_each_signal_that_became_no_trade_has_its_card(
         whole = unescape(written)
         assert "1 × it had stopped for good" in whole and "1 × a trade was already open" in whole
         assert (await page.get("/gold/autopsy/signals?page=0")).status_code == 422
+        # the week's page: what stopped them, by robot; Robot D's own trade is still open
+        written = (await page.get("/gold/autopsy/week")).text
+        assert audit(written) == []
+        assert "No robot closed a trade in this week." in written
+        table = rows(written)
+        assert table["Robot A"] == [
+            f"2 1 × {s.NEWS} 1 × {s.FOR_GOOD}",
+            f"1 1 × {s.REQUOTE}",
+            f"1 1 × {s.AFTER_STOP}",
+        ]
+        assert table["Robot D"][1] == "none" and table["Robot D"][2].endswith(s.HELD)
+        assert "Robot B" not in table
 
 
 async def test_robot_bs_side_is_its_forecasts_when_it_had_not_read_its_rule(
@@ -341,6 +359,4 @@ async def test_robot_bs_side_is_its_forecasts_when_it_had_not_read_its_rule(
     assert isinstance(lv, probability.Levels)
     assert refused.plan == s.Plan(lv.limit, lv.stop, lv.take_profit, False)
     assert "1-minute momentum" in refused.why
-    kinds, others = (await _week(f))["B"]
-    assert kinds == {s.MISSED: 1, s.REFUSED: 1}
-    assert others == {s.PAUSED: 1, s.SILENT: 1}
+    assert (await _week(f))["B"] == _of([s.DAY], [s.GONE], [s.PAUSED, s.SILENT])

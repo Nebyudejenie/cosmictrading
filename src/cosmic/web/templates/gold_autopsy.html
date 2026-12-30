@@ -3,7 +3,7 @@
 {% set tone = {"NORMAL WIN": "tag-ok", "NORMAL LOSS": "tag-muted", "OWNER ACTION": "tag-sim", "RULE NOT FOLLOWED": "tag-bad", "RISK": "tag-bad"} %}
 {% block content %}
 <h1>Trade autopsy <span class="tag tag-sim">DEMO · virtual money</span></h1>
-<p><strong>Closed trades</strong> · <a href="/gold/autopsy/signals{% if chosen %}?robot={{ chosen }}{% endif %}">Refused and missed signals</a></p>
+{% set tab = "trades" %}{% include "_autopsy_tabs.html" %}
 <p>One card for every closed trade of your robots: what happened, and one main label for why. Facts only, by your fixed order of causes: no AI writes a card, and nothing here changes a robot. Open a card to read it.</p>
 <nav aria-label="Robots"><p>{% if chosen %}<a href="/gold/autopsy">All robots</a>{% else %}<strong>All robots</strong>{% endif %}{% for x in letters %} · {% if x == chosen %}<strong>Robot {{ x }}</strong>{% else %}<a href="/gold/autopsy?robot={{ x }}">Robot {{ x }}</a>{% endif %}{% endfor %}</p></nav>
 
@@ -21,7 +21,7 @@
     <thead><tr><th scope="col">Label</th><th scope="col">Test</th><th scope="col">Found</th><th scope="col">Limit</th><th scope="col">Result</th></tr></thead>
     <tbody>{% for c in card.checks %}<tr><td>{{ c.label }}</td><td>{{ c.name }}</td><td>{{ c.found }}</td><td>{{ c.limit }}</td><td>{% if c.broken is none %}<span class="tag tag-muted">not judged</span>{% elif c.broken %}<span class="tag tag-bad">beyond</span>{% else %}<span class="tag tag-ok">OK</span>{% endif %}</td></tr>{% endfor %}</tbody>
   </table></div></details>
-  <p class="muted">Trade {{ t.code }} on {{ t.account }}: <a href="/approvals/{{ t.intent_id }}">its full record</a>. 1 R is its planned loss, the one the checks approved before its order left; Telegram's R is of what filled, so the two can differ a little.</p>
+  <p class="muted">Trade {{ t.code }} on {{ t.account }}: <a href="/approvals/{{ t.intent_id }}">its full record</a>. 1 R is its planned loss, the one the checks approved before its order left; in Telegram's other messages it is of what filled, so the two can differ a little.</p>
 </details>
 {% else %}
 <section class="card"><p>{% if page > 1 %}No older trades.{% elif chosen %}Robot {{ chosen }} has not closed a trade yet.{% else %}No robot has closed a trade yet.{% endif %}</p></section>

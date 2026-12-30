@@ -5,7 +5,10 @@ Each robot's trades closed in the period, after costs. The robots' day is the UT
 03:00 to 03:00 of the owner's time (their daily limits start again then), and the week starts on
 Monday at that hour. Its % is of its own money, by the race's own formula (``race.Racer.change``),
 so the percentages are never added up; the USD are, as virtual money. The SIMULATED Cent book is no
-trade of a robot and is never in it."""
+trade of a robot and is never in it.
+
+**/week by cause** (TA-3, ADR-063): under each robot its trades by their cards' main label, and
+its missed and refused signals by what stopped them (``autopsy_week``, as on the portal's page)."""
 
 from __future__ import annotations
 
@@ -23,9 +26,13 @@ from cosmic.gold import robot_setup
 from cosmic.notify.telegram.screens import facts, results
 from cosmic.notify.telegram.screens.common import Ask, Screen, Shown, signed, your_time
 from cosmic.notify.telegram.screens.words import DAY_STARTS
-from cosmic.reporting import morning, race
+from cosmic.reporting import autopsy_week, morning, race
 
 log = get_logger(__name__)
+CAUSES = (
+    "By cause: each trade counts once, by its card's main label. /lasttrade shows a whole card."
+)
+CAUSES_UNREAD = "The causes could not be read now: see Trade autopsy in the portal."
 
 
 @dataclass(frozen=True)
@@ -62,6 +69,31 @@ def lines_of(s: Share) -> list[str]:
     return [f"{s.spec.name}: {signed(t.net)} USD{pct}", f"   {results.words(t)}"]
 
 
+def causes(w: autopsy_week.Week) -> list[str]:
+    """Why its week went so, and what became no trade."""
+    out = []
+    if w.cards:
+        out.append(f"   By cause: {autopsy_week.top(w.causes, most=len(w.causes))}")
+    for name, stopped in (("Missed", w.signals.missed), ("Refused", w.signals.refused)):
+        n = stopped.total()
+        if n:
+            signals = f"{n} signal{'' if n == 1 else 's'}"
+            out.append(f"   {name} {signals}: {autopsy_week.top(stopped)}")
+    return out
+
+
+async def _by_cause(conn: AsyncConnection, began: datetime) -> dict[str, list[str]] | None:
+    """Each robot's lines by cause, by its name; None when they could not be read: the results
+    are still shown."""
+    try:
+        async with conn.begin_nested():
+            weeks = await autopsy_week.read(conn, began, began + autopsy_week.LONG)
+    except Exception as exc:
+        log.warning("telegram_week_causes_failed", error=type(exc).__name__)
+        return None
+    return {w.robot: causes(w) for w in weeks}
+
+
 def together(shares: list[Share]) -> list[str]:
     """The total in USD, and the best and the worst trade with whose they are."""
     n = sum(s.tally.trades for s in shares)
@@ -85,10 +117,13 @@ def together(shares: list[Share]) -> list[str]:
     return out
 
 
-async def period(ask: Ask, title: str, began: datetime, span: str) -> Shown:
+async def period(
+    ask: Ask, title: str, began: datetime, span: str, *, by_cause: bool = False
+) -> Shown:
     conn, now = ask.conn, ask.now
     assert conn is not None
     lines = [f"{title} · {your_time(now)}", span, ""]
+    why = await _by_cause(conn, began) if by_cause else {}
     found = await race.starts(conn)
     shares, idle, unread = [], [], 0
     for spec in robot_setup.robots():
@@ -105,7 +140,7 @@ async def period(ask: Ask, title: str, began: datetime, span: str) -> Shown:
             unread += 1
             continue
         shares.append(s)
-        lines += lines_of(s)
+        lines += lines_of(s) + (why or {}).get(spec.name, [])
     if idle:
         lines.append(f"Not started yet: {', '.join(idle)}")
     lines.append("")
@@ -115,6 +150,8 @@ async def period(ask: Ask, title: str, began: datetime, span: str) -> Shown:
     waiting = [f"{s.letter} {signed(s.open_now)}" for s in shares if s.open_now is not None]
     if waiting:
         lines.append(f"Open now, not counted: {' · '.join(waiting)} USD.")
+    if by_cause:
+        lines.append(CAUSES_UNREAD if why is None else CAUSES)
     return Shown("\n".join(lines))
 
 
@@ -129,7 +166,7 @@ async def _today(ask: Ask) -> Shown:
 
 async def _week(ask: Ask) -> Shown:
     began = race.monday(ask.now)
-    return await period(ask, "🗓 This week", began, f"Since {your_time(began)}.")
+    return await period(ask, "🗓 This week", began, f"Since {your_time(began)}.", by_cause=True)
 
 
 Build = Callable[[Ask], Awaitable[Shown]]

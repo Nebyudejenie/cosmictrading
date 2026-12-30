@@ -18,6 +18,7 @@ Implementation: server-rendered HTML (Jinja2), one CSS file, no JavaScript frame
 | Portfolio & risk `/portfolio` | Paper balances/positions (SIMULATED), exposure, P&L (realised/unrealised, estimated vs actual), drawdown, limit proximity bars with numbers |
 | Trade autopsy `/gold/autopsy` | One card for every closed trade of the robots (`?robot=A` for one of them): the decision, the market at entry, the nearest listed news, the execution, how far it went, how it ended, the result; one main cause label by the owner's fixed order, the other causes listed and not counted, every test with its limit (TA-1, ADR-063) |
 | Refused and missed signals `/gold/autopsy/signals` | One card for every signal of the robots that became no trade (`?robot=A`, `?kind=refused` or `missed`): what it wanted, what stopped it, the market then, the nearest listed news, its order, and what the price did after it, marked SIMULATED; on top, this week's numbers with the ones that have no card (TA-2, ADR-063) |
+| Trade autopsy, week by week `/gold/autopsy/week` | Each robot's week by cause (`?of=2026-12-21`: the week that date is in): its closed trades by main label with their result, the robot's own won and lost, and its refused and missed signals by what stopped them; nothing SIMULATED is added up (TA-3, ADR-063) |
 | Approvals `/approvals`, `/approvals/{id}` | Queue; packet in plain language → detail tabs (evidence, counterarguments, risk checks, portfolio impact, costs, management plan, technical); confirm screen with exact terms and MFA field |
 | Orders `/orders`, `/reconciliation`, `/audit` | Lifecycle with broker-confirmed vs local states, fills, reconciliation runs and items, audit search |
 | AI providers `/ai` | Per provider: status, attestation and review dates, approved models, last success, rate-limit state, breaker, last error — never keys |
@@ -75,10 +76,10 @@ Implementation: server-rendered HTML (Jinja2), one CSS file, no JavaScript frame
 | Robots now | `/robots` | The robots' cards (§3.1), with a button for each robot's full card |
 | One robot's card | `/robot A` | Its rule in a sentence, what a trade risks now, its limits, its results today, this week and since its START, its worst fall |
 | Open trades | `/trades` | Each open trade of the robots: entry, price now, result in USD and R, how far its stop and target are, and whether Exness holds both |
-| Today, This week | `/today`, `/week` | Each robot's result and together, the best and the worst trade |
+| Today, This week | `/today`, `/week` | Each robot's result and together, the best and the worst trade; in `/week` also its trades by cause, and its missed and refused signals (TA-3) |
 | System health | `/health` | What is red first, with why; the green ones counted |
 | Why (no) trade | `/why`, `/why A` | Each robot's last decision in plain words; for one robot, its last six setups and what came of each |
-| Last trade | `/lasttrade`, `/lasttrade A` | Entry, exit, result, and why it ended |
+| Last trade | `/lasttrade`, `/lasttrade A` | Entry, exit, result, and why it ended; under it the trade's whole autopsy card (TA-3) |
 | Robot race | `/race` | The daily race's table now (T9), in the owner's time; before Robot C or D starts, Robots A and B, each from its own START |
 | Gold now | `/gold` | Exness's gold as the robots see it (T5): sell and buy price, the price gap and its usual, the day's high, low and range, the open sessions, the 4-hour and 1-hour trends and the 15-minute momentum of Robots A, C and D, Robot B's own two trends, and what each robot waits for |
 | Lesson of the day | `/lesson` | One of 30 fixed lessons a day (T7): risk, discipline, testing; an example on a 100 USD account and a question with three answers |

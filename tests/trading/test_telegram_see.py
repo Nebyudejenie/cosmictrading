@@ -4,7 +4,8 @@ Every figure shown is compared with the terminal's own (its positions, its deals
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timedelta
 from decimal import ROUND_DOWN
@@ -21,7 +22,7 @@ from cosmic.notify.telegram import screens
 from cosmic.notify.telegram.robots import num
 from cosmic.notify.telegram.screens import facts
 from cosmic.notify.telegram.screens.common import OWNER_ZONE, signed
-from cosmic.reporting import morning, race, system_health
+from cosmic.reporting import autopsy, morning, race, system_health
 from cosmic.trading.brokers.mt5_bridge import BRIDGE_EXNESS_1
 from tests.telegram_screens import line, said
 from tests.trading.test_robots_c_d_step import TERMINAL, Four
@@ -48,7 +49,7 @@ BUDGET = {
     "week": 120,
     "health": 100,
     "why": 125,
-    "lasttrade": 15,
+    "lasttrade": 30,  # with the trade's card (TA-3): 25
     "gold": 135,
     "race": 110,
     "news": 0,
@@ -58,6 +59,37 @@ BUDGET = {
     "resume": 130,
     "alerts": 3,
 }
+
+
+# An internal code, a tag, a run's name, a UTC time or an empty value: never on a screen
+INTERNAL = ("ct-", "WAIT —", "LEARNING", " UTC", "exness-demo-", "None")
+
+
+@contextmanager
+def _counting(f: Four, show: Show) -> Iterator[Callable[..., Awaitable[tuple[str, int]]]]:
+    """A screen's answer and how many statements it asked for; only its own: the terminals report
+    beside it."""
+    counted: ContextVar[list[int] | None] = ContextVar("counted", default=None)
+
+    def statement(*_: Any) -> None:
+        n = counted.get()
+        if n is not None:
+            n[0] += 1
+
+    async def ask(key: str, args: str = "") -> tuple[str, int]:
+        n = [0]
+        token = counted.set(n)
+        try:
+            return await show(key, args), n[0]
+        finally:
+            counted.reset(token)
+
+    engine = f.db.engine.sync_engine
+    event.listen(engine, "before_cursor_execute", statement)
+    try:
+        yield ask
+    finally:
+        event.remove(engine, "before_cursor_execute", statement)
 
 
 def _show(f: Four, settings: Settings) -> Show:
@@ -192,28 +224,13 @@ async def test_four_robots_on_every_screen_as_their_terminals_have_it(
     assert [x.split(": ")[0] for x in ill if x.startswith("• ")] == [f"• {name}" for name in red]
 
     # no internal code, tag, version or UTC on any of them, and a bounded number of statements
-    counted: ContextVar[list[int] | None] = ContextVar("counted", default=None)
-
-    def statement(*_: Any) -> None:
-        n = counted.get()
-        if n is not None:
-            n[0] += 1
-
-    engine = f.db.engine.sync_engine
-    event.listen(engine, "before_cursor_execute", statement)
     asked = {}
-    try:
+    with _counting(f, show) as ask:
         for key, screen in screens.SCREENS.items():
             for args in ("", *(facts.LETTERS if screen.by_robot else "")):
-                n = [0]
-                token = counted.set(n)
-                answer = await show(key, args)
-                counted.reset(token)
-                asked[f"{key} {args}"] = n[0]
-                for word in ("ct-", "WAIT —", "LEARNING", " UTC", "exness-demo-", "None"):
+                answer, asked[f"{key} {args}"] = await ask(key, args)
+                for word in INTERNAL:
                     assert word not in answer or key == "robots", (key, args, word, answer)
-    finally:
-        event.remove(engine, "before_cursor_execute", statement)
     assert all(n <= BUDGET[k.split()[0]] for k, n in asked.items()), asked
 
     # one robot that cannot be read hides no other: its failed statement is undone alone
@@ -266,7 +283,9 @@ async def test_how_the_last_trades_ended_and_the_day_and_week_they_count_in(
     four_, five = f.emus[TERMINAL["C"]], f.emus[TERMINAL["D"]]
     half = ((d.price_open + d.sl) / 2).quantize(D("0.01"))
     ounces, entry, stop = d.volume * 100, d.price_open, d.sl
-    at_risk = c.volume * 100 * (c.price_open - c.sl)
+    (intent,) = await f.intents("C")
+    # 1 R as its checks approved it: from the worst price it allowed, as on its card (TA-3)
+    at_risk = c.volume * 100 * (intent.limit_price - c.sl)
     # Robot C's trade reaches its target; the owner closes 2 oz of Robot D's by hand, halfway to
     # its stop, and its stop takes the rest
     four_.move("XAUUSD", f"{c.tp + 1}", f"{c.tp + D('1.3')}")
@@ -293,6 +312,14 @@ async def test_how_the_last_trades_ended_and_the_day_and_week_they_count_in(
         f"Why it ended: 2 oz: you closed it by hand in MT5; {num(ounces - 2)} oz: its stop was hit."
     ) in told
     assert "never as a win or a loss of the robot" in told
+    # its whole card (TA-3): the one label, what it was judged by, and each part's end
+    assert f"🔎 {autopsy.OWNER_ACTION}: {autopsy.MEANS[autopsy.OWNER_ACTION]}." in told
+    assert "• Closed by you: 2 oz, by hand in MT5 (limit: none of it)" in told
+    assert f": 2 oz, you closed it by hand in MT5, at {half:,.2f}; " in line(told, "How it ended:")
+    for name in ("Decision", "Market at entry", "News", "Execution", "While it was open"):
+        assert line(told, f"{name}: ")
+    assert "Every test, with its limit:" in told and "✗ Closed by you: 2 oz" in told
+    assert "🔎 NORMAL WIN: it won, and nothing went wrong." in await show("lasttrade", "c")
     newest = await show("lasttrade")
     assert newest.startswith("🏁 The robots' last closed trade") and "Robot D · BUY" in newest
     for text_ in (told, newest):
@@ -310,6 +337,19 @@ async def test_how_the_last_trades_ended_and_the_day_and_week_they_count_in(
     assert today["Best trade"] == f"Best trade: Robot C, {signed(won)} USD."  # D's: the owner's
     assert today["Not started yet"] == "Not started yet: Robot A, Robot B"
     assert f"1 trade: 1 closed by you ({signed(lost)} USD)" in await show("today")
+    assert "By cause" not in await show("today")
+    week = (await show("week")).split("\n")
+    c_, d_ = (next(i for i, x in enumerate(week) if x.startswith(f"Robot {k}: ")) for k in "CD")
+    assert week[c_ + 2] == "   By cause: 1 × NORMAL WIN" and d_ == c_ + 3
+    assert week[d_ + 2] == "   By cause: 1 × OWNER ACTION"
+    assert week[-1].startswith("By cause: each trade counts once, by its card's main label.")
+    # with closed trades and their cards too: as many statements whatever their number
+    asked = {}
+    with _counting(f, show) as ask:
+        for key, args in (("today", ""), ("week", ""), ("why", ""), ("lasttrade", "D")):
+            answer, asked[key] = await ask(key, args)
+            assert not [word for word in INTERNAL if word in answer], (key, answer)
+    assert all(n <= BUDGET[k] for k, n in asked.items()), asked
     card = await show("robot", "C")
     for name in ("Today", "This week", "Since START"):
         assert line(card, f"• {name}: ").startswith(f"• {name}: {signed(won)} USD, 1 trade: 1 won")

@@ -177,6 +177,12 @@ def test_a_reason_not_known_here_is_shown_as_recorded_never_hidden() -> None:
         ("since 31 Dec 23:00 UTC", datetime(2027, 1, 2, tzinfo=UTC), "since 01 Jan 02:00"),
         ("since 40 Xyz 23:00 UTC", AT, "since 40 Xyz 23:00 UTC"),  # no date: as it was
         ("nothing to change", AT, "nothing to change"),
+        (
+            "London + New York (12–16 UTC); RSI 51",
+            AT,
+            "London + New York (15–19 your time); RSI 51",
+        ),
+        ("Late (21–24 UTC)", AT, "Late (00–03 your time)"),
     ],
 )
 def test_utc_times_are_said_on_the_owner_s_clock(text: str, at: datetime, said: str) -> None:

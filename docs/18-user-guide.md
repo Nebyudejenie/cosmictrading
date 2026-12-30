@@ -80,6 +80,13 @@ Each has its own card on My Gold Auto-Trader, with these limits in USD now. A fi
 - **What the price did after** says whether the target or the stop would have come first. It is SIMULATED: no order was sent, and a real one could have filled worse or not at all.
 - **No card, only counted** in the week's table: you had paused the robot, a trade was already open, or its rule's own filters said no.
 
+**Week by week** (the third link at the top of Trade autopsy): why each robot's week went as it did.
+- **Closed trades, by cause:** one row for each label, one column for each robot: how many trades, their result after costs, and in R (1 R is a trade's planned loss). Each trade counts once.
+- **The robot's own** leaves out a trade you closed, or whose stop or target you moved. Its money is still in the total.
+- **Refused and missed signals** stand under it, by what stopped them.
+- **The week before** and **The week after** show the other weeks.
+- **In Telegram:** `/week` has the same in two short lines for each robot, and `/lasttrade` shows the last trade's whole card.
+
 Pausing Robot A, or switching it off, does not stop C or D. On the **Auto-trader** page, the button **Stop all** does stop them too.
 
 **The SIMULATED 100 USD Cent book:** Robots A's and B's Exness demo trades replayed on a 100 USD book at a real account's limits (1 % a trade for the first 100 trades, 2 % after; at most 3 % at risk at once; no new trade after a 6 % day). It is never an account and never trades: it shows what your 100 USD real account would have done with each robot's trades, and whether a real account would take them today.
