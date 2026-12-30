@@ -671,7 +671,7 @@ Folded below the HFM panel since S55, marked SIMULATED. Unfolded, it reads "Pape
 
 - **Weekdays:** HFM's gold pauses for a daily break from 17:00 in New York. With the bridge connected, that pause shows as waiting, not as a problem. So do the first hour after the Sunday reopening and a quiet market of up to ten minutes.
 - **Weekends:** the market shows as closed, but the bridge must still report.
-- **Problems:** a bridge that does not report, its terminal cut off from HFM, prices that reach the bridge but are not stored, or a weekday with no new HFM price for longer. The last can also be a market holiday; the panel says so.
+- **Problems:** a bridge that does not report, its terminal cut off from HFM, prices that reach the bridge but are not stored, or a weekday with no new HFM price for longer. On a US holiday it closes for, the panel says which one, and it is no problem.
 
 The panel reads its daily-bar rules from the auto-trader itself. The newest daily bar must be fresh, and it needs 400 days of history.
 

@@ -389,6 +389,6 @@ async def test_how_the_last_trades_ended_and_the_day_and_week_they_count_in(
     assert "USD (last report Wed 14 Oct " in status
     assert await at(monday - timedelta(minutes=1)) == (none, total)
     assert await at(monday) == (none, none)
-    # an ordinary Tuesday afternoon without a price: a holiday, or the prices have stopped
+    # an ordinary Tuesday afternoon without a price: no holiday (SH-1)
     await at(monday + timedelta(days=1, hours=14))
-    assert "gold is closed (a holiday), or its prices have stopped" in await show("status")
+    assert "gold should be open now, but no new price arrives" in await show("status")

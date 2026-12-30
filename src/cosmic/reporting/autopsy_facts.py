@@ -67,6 +67,7 @@ from cosmic.db.schema_trading import (
 )
 from cosmic.gold import odds, trend_cd
 from cosmic.market import data as md
+from cosmic.market import gold_holidays
 from cosmic.ops.offsite import closed_until
 from cosmic.reporting.autopsy import (
     BY_HAND,
@@ -361,17 +362,24 @@ def levels(plan: Mapping[str, Any]) -> tuple[Decimal | None, Decimal | None]:
     return _d((plan.get("stop_loss") or {}).get("stop_price")), _d(plan.get("take_profit_price"))
 
 
+def reopens(at: datetime) -> datetime | None:
+    """When gold opens again, if it is closed then: for a holiday (SH-1), the weekend or its daily
+    break."""
+    holiday = gold_holidays.at(at)
+    return closed_until(at) if holiday is None else holiday.end
+
+
 def open_minutes(a: datetime, b: datetime) -> int:
-    """The whole clock minutes from ``a`` to ``b`` that gold trades in: never its daily break, nor
-    the weekend."""
+    """The whole clock minutes from ``a`` to ``b`` that gold trades in: never its daily break, the
+    weekend or a holiday."""
     t = a.replace(second=0, microsecond=0)
     if t < a:
         t += MINUTE
     n = 0
     while t + MINUTE <= b:
-        reopens = closed_until(t)
-        if reopens is not None:
-            t = reopens
+        again = reopens(t)
+        if again is not None:
+            t = again
             continue
         hour_ends = t.replace(minute=0) + HOUR
         n += (min(hour_ends, b) - t) // MINUTE

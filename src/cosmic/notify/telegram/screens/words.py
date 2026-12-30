@@ -15,9 +15,11 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from cosmic.market import gold_holidays
 from cosmic.notify.telegram.robots import CHECKS, MORE_CHECKS, plain_reason, short
-from cosmic.notify.telegram.screens.common import OWNER_ZONE
+from cosmic.notify.telegram.screens.common import OWNER_ZONE, clock
 from cosmic.trading import news
+from cosmic.trading.brokers.hfm_trade_check import session_closed
 
 WIDTH = 170  # a reason not known here, in characters
 # The robots' day starts at 00:00 UTC (their daily limits): this hour of the owner's day.
@@ -34,6 +36,16 @@ Words = str | Callable[[re.Match[str], datetime], str]
 
 def _until(at: datetime) -> str:
     return f"{at.astimezone(OWNER_ZONE):%H:%M}"
+
+
+def no_price(now: datetime) -> str:
+    """Why there is no new price now, by gold's own calendars (SH-1)."""
+    holiday = gold_holidays.at(now)
+    if holiday is not None:
+        return f"gold is closed for {holiday.name} until {clock(holiday.end, now)}"
+    if session_closed(now) is not None:  # the weekend or the daily break
+        return "gold is closed now, or about to open"
+    return "gold should be open now, but no new price arrives"
 
 
 def _news(_: re.Match[str], at: datetime) -> str:

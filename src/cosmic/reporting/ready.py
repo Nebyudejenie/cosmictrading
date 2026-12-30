@@ -25,6 +25,7 @@ from cosmic.db.schema import worker_heartbeats
 from cosmic.db.schema_market import bars
 from cosmic.db.schema_trading import bridge_state
 from cosmic.market import data as md
+from cosmic.market import gold_holidays
 from cosmic.research.library import auto, expect
 from cosmic.trading import mandates
 from cosmic.trading import rehearsal as r
@@ -200,16 +201,19 @@ def _hfm(name: str, q: md.QuoteView, b: _Bridge, now: datetime) -> Check:
         return Check(True, f"{name}: daily gold prices up to date, live prices arriving", "price")
     if (fault := _quote_fault(name, q)) is not None:
         return fault
-    closed = expect.weekend_closed_at(now)
+    holiday = gold_holidays.at(now)
+    closed = None if holiday is None else holiday.name
+    if closed is None and expect.weekend_closed_at(now):
+        closed = "the weekend"
     if not b.reporting:
         text = "the bridge is not reporting" + (
-            " (gold is closed for the weekend, but the bridge must run before it reopens)"
-            if closed
+            f" (gold is closed for {closed}, but the bridge must run before it reopens)"
+            if closed is not None
             else ""
         )
         return Check(False, f"{name}: {text}", "price")
-    if closed:
-        text = "daily gold prices up to date; gold is closed for the weekend"
+    if closed is not None:
+        text = f"daily gold prices up to date; gold is closed for {closed}"
         return Check(True, f"{name}: {text}", "price")
     if not b.connected:
         return Check(
@@ -233,8 +237,7 @@ def _hfm(name: str, q: md.QuoteView, b: _Bridge, now: datetime) -> Check:
         return Check(None, f"{name}: {text}", "price")
     text = (
         f"The broker has sent no new gold price for {_span(quiet)} although its terminal is "
-        "connected: "
-        "a market holiday, or a frozen terminal"
+        "connected and gold should be open: a frozen terminal, or a closing no calendar here knows"
     )
     return Check(False, f"{name}: {text}", "price")
 

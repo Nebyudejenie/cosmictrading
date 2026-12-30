@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from cosmic.core.money import ZERO
 from cosmic.gold import sim
 from cosmic.notify.telegram.robots import num, ounces
-from cosmic.notify.telegram.screens import decisions, facts, health
+from cosmic.notify.telegram.screens import decisions, facts, health, words
 from cosmic.notify.telegram.screens.common import (
     OWNER_ZONE,
     Ask,
@@ -27,7 +27,6 @@ from cosmic.notify.telegram.screens.common import (
 from cosmic.reporting import combined, morning, robot_panel
 from cosmic.reporting.robot_panel import OpenTrade
 from cosmic.trading import mandates, news, queries
-from cosmic.trading.brokers.hfm_trade_check import session_closed
 from cosmic.trading.modes import Mode
 
 # What each mode means for the robots' demos; its own name stands beside it.
@@ -118,9 +117,7 @@ async def price_line(conn: AsyncConnection, now: datetime) -> str:
         return f"Gold {num(price.bid)} (Exness demo price, DELAYED, {clock(price.at, now)})"
     last = await sim.last_price(conn)
     since = f" since {clock(last.at, now)}" if last is not None else ""
-    if session_closed(now) is not None:  # its own calendar: the weekend or the daily break
-        return f"No Exness price{since}: gold is closed now, or about to open"
-    return f"No Exness price{since}: gold is closed (a holiday), or its prices have stopped"
+    return f"No Exness price{since}: {words.no_price(now)}"
 
 
 def news_line(now: datetime) -> str:

@@ -416,7 +416,7 @@ async def test_prices_as_the_auto_trader_and_the_hfm_bridge_see_them(env: Env) -
     await _bridge(env, t, tick=WED)
     got = await _prices(env, t)
     assert got["hfm"].ok is False and "no new gold price for 20 min" in got["hfm"].text
-    assert got["hfm"].text.endswith("a market holiday, or a frozen terminal")
+    assert got["hfm"].text.endswith("a frozen terminal, or a closing no calendar here knows")
     assert got["binance"].text.endswith(
         "live prices are not arriving from Binance (the latest 20 min ago)"
     )

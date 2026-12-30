@@ -162,6 +162,10 @@ def test_the_card_says_it_in_words() -> None:
         "08 Jan 10:00 UTC, 2 h 00 min; its 24 hours end while gold is closed, so its robot closes "
         "it when gold opens again, about 10 Jan 23:00 UTC"
     )
+    # one of New Year's Eve: the holiday, then the weekend (SH-1)
+    eve = datetime(2026, 12, 31, 10, 0, tzinfo=UTC)
+    holiday = trade(opened=eve, now=eve + timedelta(hours=2))
+    assert dict(monitor.told(holiday, utc))["Open since"].endswith("about 03 Jan 23:00 UTC")
     # what is not known says so, never a figure
     unknown = dict(
         monitor.told(

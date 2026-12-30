@@ -34,7 +34,6 @@ from cosmic.db.schema_execution import approval_packets, fills, orders, trade_in
 from cosmic.db.schema_gold import gold_hfm_decisions
 from cosmic.gold import odds, robot_setup, sim, trend_buy, trend_cd, trend_test
 from cosmic.market import data as md
-from cosmic.ops.offsite import closed_until
 from cosmic.reporting import autopsy_facts, morning, size
 from cosmic.reporting.autopsy import HOLES, in_r, lasted, ounces, signed, usd, utc
 from cosmic.reporting.robot_panel import OpenTrade, open_trades
@@ -387,7 +386,7 @@ def _ends(w: Watched, clock: Callable[[datetime], str]) -> str:
     if w.rule not in odds.RULES:
         return ""
     at = w.opened + trend_buy.HOLD
-    opens = closed_until(at)
+    opens = autopsy_facts.reopens(at)
     if opens is None:
         return f"; its robot closes it at {clock(at)} at the latest"
     return (

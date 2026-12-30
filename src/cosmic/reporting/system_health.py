@@ -20,6 +20,7 @@ from cosmic.db.schema_execution import reconciliation_runs
 from cosmic.db.schema_gold import gold_hfm_decisions
 from cosmic.db.schema_trading import accounts, bridge_fast, bridge_state
 from cosmic.gold import controls, hfm_demo, loss_lock, robot_setup, sim
+from cosmic.market import gold_holidays
 from cosmic.market.jobs import LANE_SILENT, LANE_VERSION
 from cosmic.notify.categories import MUTED, QUIET
 from cosmic.ops import long_run, offsite, watchdog
@@ -267,12 +268,16 @@ async def _terminals(conn: AsyncConnection, now: datetime) -> list[Part]:
 
 def prices_part(price: Any, why: str, now: datetime) -> tuple[Part, bool]:
     """Exness gold prices, and whether the market is closed now. No new price for 5 minutes is
-    "closed" only when gold's calendar says so (the weekend, the daily break); in market hours
-    it is a stalled feed (the review). A silent bridge is red too."""
-    closed = why == sim.MARKET_CLOSED and session_closed(now) is not None
-    stalled = why == sim.MARKET_CLOSED and not closed
+    "closed" only when gold's calendars say so (the weekend, the daily break, a holiday: SH-1); in
+    market hours it is a stalled feed (the review). A silent bridge is red too."""
+    quiet = why == sim.MARKET_CLOSED
+    holiday = gold_holidays.at(now) if quiet else None
+    closed = holiday is not None or (quiet and session_closed(now) is not None)
+    stalled = quiet and not closed
     if price is not None:
         detail = "fresh"
+    elif holiday is not None:
+        detail = f"gold is closed for {holiday.name} until {holiday.end:%d %b %H:%M} UTC"
     elif stalled:
         detail = "no new price for 5 minutes while the market should be open: the feed has stalled"
     else:

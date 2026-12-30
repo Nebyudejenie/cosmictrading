@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from cosmic.core.money import ZERO
 from cosmic.gold import learning, sim
 from cosmic.notify.telegram.robots import num, ounces, usd
-from cosmic.notify.telegram.screens import facts
+from cosmic.notify.telegram.screens import facts, words
 from cosmic.notify.telegram.screens.common import (
     OWNER_ZONE,
     Ask,
@@ -34,7 +34,6 @@ from cosmic.notify.telegram.screens.common import (
 )
 from cosmic.reporting import monitor, morning
 from cosmic.reporting.robot_panel import OpenTrade
-from cosmic.trading.brokers.hfm_trade_check import session_closed
 
 
 @dataclass(frozen=True)
@@ -117,17 +116,11 @@ async def robot_lines(conn: AsyncConnection, n: facts.Now) -> list[str]:
         if n.price is not None:
             out.append(f"Price gap now: {monitor.gap(w)}")
     if n.price is None:
-        out.append(_no_price(n.at))
+        out.append(f"No price now: {words.no_price(n.at)}")
     else:
         at = f"{n.price.at.astimezone(OWNER_ZONE):%H:%M:%S}"
         out.append(f"{n.spec.broker} demo price at {at} your time (DELAYED)")
     return out
-
-
-def _no_price(now: datetime) -> str:
-    if session_closed(now) is not None:
-        return "No price now: gold is closed, or about to open"
-    return "No price now: gold is closed (a holiday), or its prices have stopped"
 
 
 async def build(ask: Ask) -> Shown:

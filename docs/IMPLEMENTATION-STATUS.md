@@ -4530,3 +4530,14 @@ The owner's plan of 2026-12-13, confirmed on 2026-12-25: each open trade minute 
 - **The minute job** `notify.trade_watch` starts at second 30, between two candle closes: `Periodic` has a second of its own for that (`offset_seconds`); every other schedule is unchanged.
 - **No migration, and no change to trading.**
 - **Tests:** `tests/unit/test_monitor.py` (every figure, reason, message and the drawing by hand; the table's shape and edges); `tests/trading/test_monitor.py` (Robots A, C and D on emulated Exness terminals: each figure against the terminals' own numbers, the page with its accessibility check, `/trades`, each message once, a news window, a robot that cannot be read; Robot B's trade); `tests/unit/test_off_the_close.py` (the job's second).
+
+## SH-1 — Gold's holidays (2026-12-30)
+
+While gold was closed for Christmas 2026, System health showed its prices and both robots in red: its calendar knew the weekend and the daily break only. No alarm was sent, but a red light must mean a fault.
+
+- **`market/gold_holidays`:** when Exness's gold is closed for a US holiday, and when it opens again. Read from Exness's own 15-minute candles since 18 July 2021: all 58 such closings, each year the same days, and Christmas 2026 as the server's own candles have it. On a day it stops early, the minute differs from year to year, so it is known to within two hours.
+- **System health** (the page and the bot's `/health`): on such a day the prices and the robots are green, with the holiday's name and when gold opens again. A feed that stops at any other time stays red, and a silent bridge is red on a holiday too.
+- **The bot's `/status` and `/trades`, and the home page's checklist** say the holiday by name instead of "a holiday, or its prices have stopped".
+- **The Trade Monitor** says when a trade whose 24 hours end on a holiday is closed, and the autopsy counts no prices as missing while gold was closed for one.
+- **Words and lights only:** no robot, check or order asks this calendar. They need a fresh price, as before. No migration.
+- **Tests:** `tests/unit/test_gold_holidays.py` (each of the 59 closings; no other holiday claimed in those years; the years to 2040 in order; what each page and the bot say).
