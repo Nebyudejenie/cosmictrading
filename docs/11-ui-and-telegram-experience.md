@@ -16,6 +16,7 @@ Implementation: server-rendered HTML (Jinja2), one CSS file, no JavaScript frame
 | Research `/research`, `/tasks` | Missions, task board by status, artefacts, reviews, reports |
 | Strategies `/strategies` | Versions, backtests, walk-forward results with assumptions and disclaimer |
 | Portfolio & risk `/portfolio` | Paper balances/positions (SIMULATED), exposure, P&L (realised/unrealised, estimated vs actual), drawdown, limit proximity bars with numbers |
+| Trade autopsy `/gold/autopsy` | One card for every closed trade of the robots (`?robot=A` for one of them): the decision, the market at entry, the nearest listed news, the execution, how far it went, how it ended, the result; one main cause label by the owner's fixed order, the other causes listed and not counted, every test with its limit (TA-1, ADR-063) |
 | Approvals `/approvals`, `/approvals/{id}` | Queue; packet in plain language → detail tabs (evidence, counterarguments, risk checks, portfolio impact, costs, management plan, technical); confirm screen with exact terms and MFA field |
 | Orders `/orders`, `/reconciliation`, `/audit` | Lifecycle with broker-confirmed vs local states, fills, reconciliation runs and items, audit search |
 | AI providers `/ai` | Per provider: status, attestation and review dates, approved models, last success, rate-limit state, breaker, last error — never keys |

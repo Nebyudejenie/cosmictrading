@@ -4453,3 +4453,14 @@ The last step of the owner's bot plan (approved 2026-12-25). Built in waiting ti
 - **The lesson of the day** (`notify.daily_lesson`): at 18:00 the owner's time, once, with its three answers as buttons.
 - **Tests:** `tests/unit/test_alert_categories.py` (every kind of message in the code is sorted; which of the robots' messages are marked), `tests/unit/test_telegram_alerts.py` (quiet hours in the owner's time, the screen's buttons, the lesson), `tests/integration/test_telegram_alerts.py` (held back, counted once, across restarts; every safety kind sent in quiet hours; unreadable choices; the audit log; the owner only; no light red), `tests/integration/test_migrations.py` (0046 up and down).
 - **Not seen yet:** the screen and a quiet night on the owner's own Telegram.
+
+## TA-1 — Trade autopsy: a card and one cause for every closed trade (2026-12-30)
+
+The owner's request of 2026-12-25 (answers 2026-12-25 and 2026-12-28). Built in waiting time. ADR-063.
+
+- **`reporting/autopsy`** (the judge): the owner's labels, their fixed order and limits, as arithmetic over one trade's facts. One main label; the other causes listed, never counted; a fact not on record is not judged.
+- **`reporting/autopsy_facts`** (the reader): the closed trades of Robots A, B, C and D, each by its rule on its own demo; the result from the trade's own fills; its best and worst moment from Exness's candles and quotes, the parts closed before it included; the alarms of its own terminal only.
+- **`/gold/autopsy`:** the cards, the newest first, for all robots or one. Read only, for whoever may read the accounts.
+- **No migration, and no change to trading.** `gold/learning` and the robots' records are unchanged.
+- **Tests:** `tests/unit/test_autopsy.py` (each label at its limit and just past it, the order, what is not judged), `tests/trading/test_autopsy.py` (robots on emulated terminals: a stop hit as decided, a stop filled far below, a part closed by hand and the rest at the target, the robot's own exit after 24 hours with a requote, a close from the portal, a terminal silent during the trade; each result against the broker's own deals; the page).
+- **Next:** TA-2 (refused and missed signals), TA-3 (the weekly summary and the bot).

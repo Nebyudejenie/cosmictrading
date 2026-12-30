@@ -68,6 +68,12 @@ Each has its own card on My Gold Auto-Trader, with these limits in USD now. A fi
 
 **Robot race:** from the day C or D first starts, one Telegram message each morning shows the four robots side by side: balance, change since the start, trades won and lost, best and worst trade, and the deepest fall below the best. On Mondays a picture comes with it: one line for each robot. The change counts only what the robot's own trades made of the money it started with: money you add or take out, and your own trades on its demo, are not in it.
 
+**Trade autopsy** (open it from My Gold Auto-Trader, or under More): one card for every closed trade of your robots. It says what the robot decided and why, the market at that moment, the nearest big US news, how the order went, how far the trade went for and against you, how it ended, and one main label for why.
+- **The labels, in your order; the first that applies is the main one:** OWNER ACTION (you closed it, or moved its stop or target), RULE NOT FOLLOWED, RISK, EXECUTION, DATA, NEWS SHOCK, LUCKY WIN. When nothing went wrong: NORMAL WIN or NORMAL LOSS. A normal loss is part of trading: it lost no more than planned.
+- **Other causes** found are on the same card. Only the main label counts in a summary.
+- **Every test shows its limit.** "Not judged" means that the fact is not on record; it is never guessed.
+- A card never changes a robot. No AI writes it.
+
 Pausing Robot A, or switching it off, does not stop C or D. On the **Auto-trader** page, the button **Stop all** does stop them too.
 
 **The SIMULATED 100 USD Cent book:** Robots A's and B's Exness demo trades replayed on a 100 USD book at a real account's limits (1 % a trade for the first 100 trades, 2 % after; at most 3 % at risk at once; no new trade after a 6 % day). It is never an account and never trades: it shows what your 100 USD real account would have done with each robot's trades, and whether a real account would take them today.

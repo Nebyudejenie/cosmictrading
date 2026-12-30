@@ -54,6 +54,7 @@ ACCESS = {
     "/gold/analysis": "V",
     "/gold/training": "A",  # demo training data: READ_ACCOUNT
     "/gold/training.csv": "A",
+    "/gold/autopsy": "A",  # TA-1: the robots' closed trades, the same reader
     "/trader/competition": "A",
     "/gold": "A",
     "/rehearsal": "A",

@@ -23,6 +23,7 @@ from cosmic.web.routes import (
     ai,
     api,
     auth,
+    autopsy,
     autotrader,
     bridge,
     brokers,
@@ -104,6 +105,7 @@ def create_app(
     app.include_router(autotrader.router)
     app.include_router(gold.router)
     app.include_router(gold_sim.router)
+    app.include_router(autopsy.router)
     app.include_router(manual.router)
     app.include_router(rehearsal.router)
     app.include_router(api.router)
