@@ -129,6 +129,10 @@ ul.checks { list-style: none; margin: .9rem 0; padding: 0; } ul.checks li { marg
 .watch-price { font-size: 1.5rem; font-weight: 800; margin: .4rem 0 .3rem; }
 meter { width: 100%; height: .8rem; }
 svg.chart-pnl { color: #4fd1c5; }
+/* An open trade between its stop and its target (TM-1) */
+svg.chart-track { display: block; max-width: 600px; margin: .5rem 0 .25rem; color: var(--series-1); }
+svg.chart-track .tick { stroke: var(--muted); stroke-width: 1.5; }
+svg.chart-track .been { stroke: currentColor; stroke-width: 7; stroke-linecap: round; opacity: .35; }
 svg.chart-bars .bar-win { fill: var(--ok); } svg.chart-bars .bar-loss { fill: var(--bad); }
 svg.chart-bars .bar-even { fill: var(--muted); }
 /* The market radar: the price the rule watches and the levels it acts on. */

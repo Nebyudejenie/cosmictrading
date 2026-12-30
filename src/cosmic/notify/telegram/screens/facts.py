@@ -12,7 +12,7 @@ import re
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -33,7 +33,6 @@ from cosmic.trading.accounts import Account, get_account
 log = get_logger(__name__)
 LETTERS = "ABCD"
 GREEN, PAUSED, WAITS, STOPPED, OFF = "🟢", "⏸", "🟠", "🔴", "⚪"
-REPORT_FRESH = timedelta(seconds=60)  # a balance older than this says when it was reported
 STATE_WIDTH = 150
 _ASIDE = re.compile(r" \([^()]*\)")  # what the portal's page adds in brackets: too long for a phone
 
@@ -192,16 +191,7 @@ def _stopped_today(n: Now) -> str | None:
 
 def terminal_trouble(n: Now) -> str | None:
     """Why no order can reach its terminal now, or its figures cannot be shown."""
-    term, where = n.term, n.spec.terminal
-    if term is None or term.at is None:
-        return f"{where} has never reported"
-    if n.at - term.at > REPORT_FRESH:
-        return f"{where} has not reported since {clock(term.at, n.at)}"
-    if term.off is not None:
-        return f"{where}: {short(term.off, 90)}"
-    if term.snap is None:
-        return f"{where} does not report its own demo ({short(term.problem or 'unknown', 90)})"
-    return None
+    return morning.terminal_trouble(n.spec, n.term, n.at, lambda at: clock(at, n.at))
 
 
 def state(n: Now) -> tuple[str, str]:
@@ -272,5 +262,5 @@ def money(n: Now) -> str:
     if value is None:
         return "balance not known now"
     assert n.term is not None and n.term.at is not None
-    old = n.at - n.term.at > REPORT_FRESH
+    old = n.at - n.term.at > morning.REPORT_FRESH
     return f"{usd(value)} USD" + (f" (last report {clock(n.term.at, n.at)})" if old else "")

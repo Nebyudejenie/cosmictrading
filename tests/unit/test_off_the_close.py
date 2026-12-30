@@ -13,9 +13,15 @@ import pytest
 from cosmic.core.clock import FrozenClock
 from cosmic.gold import daily, predictions, sim, trend_sim
 from cosmic.gold import jobs as gold_jobs
+from cosmic.worker import jobs as worker_jobs
 from cosmic.worker.context import WorkerContext
 from cosmic.worker.main import OFF_THE_CLOSE_S, bucket_of
-from cosmic.worker.queue import PRIORITY_DATA, PRIORITY_SAFETY, PRIORITY_TRADING
+from cosmic.worker.queue import (
+    PRIORITY_BACKGROUND,
+    PRIORITY_DATA,
+    PRIORITY_SAFETY,
+    PRIORITY_TRADING,
+)
 from cosmic.worker.registry import Periodic, Registry
 
 DAY = int(datetime(2026, 12, 4, tzinfo=UTC).timestamp())
@@ -44,6 +50,16 @@ def test_faster_schedules_stay_on_their_boundaries() -> None:
         Periodic("gold.sim_tick", 5, PRIORITY_TRADING),
     ):
         assert _starts(p) == list(range(0, 86_400, p.interval_seconds))
+
+
+def test_a_minute_job_with_its_own_second_never_starts_on_a_close() -> None:
+    """TM-1: the robots' open trades are read once a minute, half-way between two closes."""
+    registry = Registry()
+    worker_jobs._register_reports(registry)
+    (watch,) = [p for p in registry.periodic if p.kind == "notify.trade_watch"]
+    assert (watch.interval_seconds, watch.priority) == (60, PRIORITY_BACKGROUND)
+    assert _starts(watch) == [m * 60 + 30 for m in range(24 * 60)]
+    assert _starts(Periodic("x", 300, 10, offset_seconds=0)) == [k * 300 for k in range(288)]
 
 
 def test_the_switch_runs_no_period_twice() -> None:

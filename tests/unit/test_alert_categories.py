@@ -14,7 +14,7 @@ from cosmic.manual import jobs as manual_jobs
 from cosmic.notify import categories
 from cosmic.notify.alerts import Alert
 from cosmic.notify.telegram import choices, codes, lessons
-from cosmic.reporting import daily, periodic, race
+from cosmic.reporting import daily, periodic, race, trade_watch
 
 SRC = Path(__file__).parents[2] / "src" / "cosmic"
 # What sends a message to the owner, and the argument that names its kind.
@@ -35,6 +35,7 @@ ELSEWHERE: dict[tuple[str, str], set[str]] = {
     ("worker/jobs.py", "lessons.KIND"): {lessons.KIND},
     ("worker/jobs.py", "p.kind"): {periodic.WEEKLY, periodic.MONTHLY},
     ("worker/jobs.py", "report.KIND"): {daily.KIND},
+    ("worker/jobs.py", "trade_watch.KIND"): {trade_watch.KIND},
 }
 
 

@@ -238,6 +238,12 @@ async def test_each_robots_closed_trade_gets_its_card(four: Any, settings: Setti
         assert t.trends is not None and t.trends.startswith("4-hour trend UP, 1-hour trend UP, 15")
         assert "4-hour trend UP" in t.why
         assert t.opened <= start < t.closed
+        # TM-1: why it was that big, as its robot recorded it with its decision
+        lot, oz = (x.normalize() for x in (size[key] / 100, size[key]))
+        assert t.sized.startswith(f"{lot:f} lot ({oz:f} oz): "), t.sized
+        share = {"C": "a fixed 2 % of its", "D": "a fixed 10 % of its"}
+        assert share.get(key, "its edge is not proven yet") in t.sized, (key, t.sized)
+        assert "about twice the usual 15-minute move" in t.sized
         # its worst and best moments, from the prices its broker's terminals reported
         assert t.best is not None and t.worst is not None and not t.holes
         if key != "C":

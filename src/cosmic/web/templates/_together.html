@@ -25,6 +25,6 @@
       <tr><td>{{ p.robot }}</td><td>{{ t.side }}</td><td class="num">{{ t.ounces|plain }}</td><td class="num">{{ usd(p.at_stop) }}</td><td class="num">{% if p.share is not none %}{{ p.share|signed(1) }} %{% else %}not known{% endif %}</td><td class="num">{{ usd(t.floating) }}</td><td class="num">{{ usd(p.at_target) }}</td><td class="num">{{ t.entry|plain if t.entry is not none else "not known" }}</td><td class="num">{{ t.stop|plain if t.stop is not none else "NONE" }}</td><td class="num">{{ t.take_profit|plain if t.take_profit is not none else "NONE" }}</td></tr>{% endfor %}
     </tbody>
   </table></div>
-  <p class="muted">Each robot trades its own demo account: one robot's loss never touches another's money. Results are before any fee or swap; a stop-loss can close at a worse price when gold jumps past it. Robot B is not counted: its rule is its own.</p>
+  <p class="muted">Each robot trades its own demo account: one robot's loss never touches another's money. Results are before any fee or swap; a stop-loss can close at a worse price when gold jumps past it. Robot B is not counted: its rule is its own. What each trade does now, minute by minute: <a href="/gold/monitor">Trade monitor</a>.</p>
   {% endif %}
 </section>

@@ -44,7 +44,7 @@ BUDGET = {
     "status": 250,
     "robots": 130,
     "robot": 80,
-    "trades": 80,
+    "trades": 95,  # with the Trade Monitor's lines (TM-1)
     "today": 120,
     "week": 120,
     "health": 100,
@@ -175,7 +175,9 @@ async def test_four_robots_on_every_screen_as_their_terminals_have_it(
             f"{signed((pos.tp - pos.price_open) * ounces)} USD",
         ]
         assert rest[4] == "✅ Exness holds its stop and its target"
-        assert rest[5].startswith("Exness demo price at ") and rest[5].endswith("(DELAYED)")
+        # TM-1: their figures are in test_monitor.py
+        assert [x.split(": ")[0] for x in rest[5:8]] == ["So far", "Chance now", "Price gap now"]
+        assert rest[8].startswith("Exness demo price at ") and rest[8].endswith("(DELAYED)")
     assert "0.07" not in "\n".join(told) and "7 oz" not in "\n".join(told)
 
     # what each holds is what the morning report counts, one statement for all of them
@@ -231,7 +233,9 @@ async def test_four_robots_on_every_screen_as_their_terminals_have_it(
                 answer, asked[f"{key} {args}"] = await ask(key, args)
                 for word in INTERNAL:
                     assert word not in answer or key == "robots", (key, args, word, answer)
-    assert all(n <= BUDGET[k.split()[0]] for k, n in asked.items()), asked
+    print(asked)
+    over = {k: n for k, n in asked.items() if n > BUDGET[k.split()[0]]}
+    assert not over, over
 
     # one robot that cannot be read hides no other: its failed statement is undone alone
     real, own = morning.terminal, f.runs["C"].account_id
@@ -316,7 +320,8 @@ async def test_how_the_last_trades_ended_and_the_day_and_week_they_count_in(
     assert f"🔎 {autopsy.OWNER_ACTION}: {autopsy.MEANS[autopsy.OWNER_ACTION]}." in told
     assert "• Closed by you: 2 oz, by hand in MT5 (limit: none of it)" in told
     assert f": 2 oz, you closed it by hand in MT5, at {half:,.2f}; " in line(told, "How it ended:")
-    for name in ("Decision", "Market at entry", "News", "Execution", "While it was open"):
+    names = ("Decision", "Its size", "Market at entry", "News", "Execution", "While it was open")
+    for name in names:
         assert line(told, f"{name}: ")
     assert "Every test, with its limit:" in told and "✗ Closed by you: 2 oz" in told
     assert "🔎 NORMAL WIN: it won, and nothing went wrong." in await show("lasttrade", "c")

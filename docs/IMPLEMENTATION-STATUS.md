@@ -4516,3 +4516,17 @@ The owner's request of 2026-12-25: "A combined exposure view for Robots A, C and
 - **The bot's `/status`** has three lines more, only while two of them hold gold, in the owner's time.
 - **Read only:** no limit, no order and no size depends on it. No migration.
 - **Tests:** `tests/unit/test_combined.py` (the sums worked out by hand: one signal, different signals, opposite sides, unknown parts); `tests/trading/test_combined.py` (four robots on emulated Exness terminals: each figure against the terminals' own numbers, the page with its accessibility check, `/status`, one stop hit, the next signal, a robot that cannot be read).
+
+## TM-1 — The Trade Monitor, part 1 (2026-12-30)
+
+The owner's plan of 2026-12-13, confirmed on 2026-12-25: each open trade minute by minute, and why it is as big as it is. ADR-064. Built in waiting time.
+
+- **`gold/odds`:** the chance that an open trade of Robots A, C and D reaches its target before its stop, a versioned constant table (`m15-open-1`) of the rule's own 2,096 past trades: by quarters of R and stretches of six hours open, with how many trades stood there. Checked on years it had not seen: 2.8 points off on average (2025 and 2026 read from 2021 to 2024), 3.0 to 6.5 points for each year read from the others.
+- **`reporting/monitor`:** each open trade: its result, distances, best and worst so far, price gap, the broker's own confirmation of its stop and target, the chance or why it is "not calibrated". Robot B's trades are watched too, without a chance.
+- **`reporting/size`:** why a trade is as big as it is, from what its robot stored with its decision. On the monitor and, new, on every autopsy card and in `/lasttrade`.
+- **The page `/gold/monitor`** (under More), read again every minute, with a drawing of the trade between its stop and its target (no JavaScript).
+- **The bot's `/trades`:** best and worst so far, the chance now, the price gap, and the news window.
+- **Three messages** (`reporting/trade_watch`, kind `trade_watch`), each told once: +1 R, near its stop (three quarters of the way), a news window that starts while it is open; one message for a signal that Robots A, C and D share. The owner's "Trades" switch and quiet hours hold them back.
+- **The minute job** `notify.trade_watch` starts at second 30, between two candle closes: `Periodic` has a second of its own for that (`offset_seconds`); every other schedule is unchanged.
+- **No migration, and no change to trading.**
+- **Tests:** `tests/unit/test_monitor.py` (every figure, reason, message and the drawing by hand; the table's shape and edges); `tests/trading/test_monitor.py` (Robots A, C and D on emulated Exness terminals: each figure against the terminals' own numbers, the page with its accessibility check, `/trades`, each message once, a news window, a robot that cannot be read; Robot B's trade); `tests/unit/test_off_the_close.py` (the job's second).

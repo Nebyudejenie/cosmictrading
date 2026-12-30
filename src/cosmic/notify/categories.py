@@ -34,6 +34,7 @@ KINDS: dict[str, str] = {
     "order_fill": TRADES,
     "order_not_filled": TRADES,
     "trade_closed": TRADES,
+    "trade_watch": TRADES,  # TM-1: +1 R, near its stop, a news window while it is open
     "daily_report": REPORTS,
     "weekly_report": REPORTS,
     "monthly_report": REPORTS,

@@ -75,6 +75,13 @@ Each demo has its own virtual money: one robot's loss never touches another's. T
 
 **Robot race:** from the day C or D first starts, one Telegram message each morning shows the four robots side by side: balance, change since the start, trades won and lost, best and worst trade, and the deepest fall below the best. On Mondays a picture comes with it: one line for each robot. The change counts only what the robot's own trades made of the money it started with: money you add or take out, and your own trades on its demo, are not in it.
 
+**Trade monitor** (open it from My Gold Auto-Trader, or under More): every open trade of your robots, read again every minute.
+- **Now:** the result in USD, in R and in pips, how far the stop and the target are, and the best and the worst it has been. 1 R is what the trade loses if its stop is hit. A pip is 0.01 USD of gold's price.
+- **Target before stop:** what became of past trades of the same rule that stood at the same place for as long. It was 3 to 7 points off on average on years it had not seen, so it is a guide, not a promise. For Robot B's trades it says "not calibrated": its rule was not measured for an open trade.
+- **Why this size:** the lot, the USD at risk, the part of the robot's money, and the robot's own reason when it opened. A closed trade has the same line on its autopsy card.
+- **On Telegram:** `/trades` shows it, and you are told once when a trade reaches +1 R, when it has gone three quarters of the way to its stop, and when a news window starts while it is open. Robots A, C and D take the same signal, so one message tells of all three. The "Trades" switch in `/alerts` turns these messages off too.
+- It only watches. It moves no stop, closes nothing and changes no size.
+
 **Trade autopsy** (open it from My Gold Auto-Trader, or under More): one card for every closed trade of your robots. It says what the robot decided and why, the market at that moment, the nearest big US news, how the order went, how far the trade went for and against you, how it ended, and one main label for why.
 - **The labels, in your order; the first that applies is the main one:** OWNER ACTION (you closed it, or moved its stop or target), RULE NOT FOLLOWED, RISK, EXECUTION, DATA, NEWS SHOCK, LUCKY WIN. When nothing went wrong: NORMAL WIN or NORMAL LOSS. A normal loss is part of trading: it lost no more than planned.
 - **Other causes** found are on the same card. Only the main label counts in a summary.

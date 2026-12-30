@@ -55,7 +55,10 @@ OFF_THE_CLOSE_FROM_S = 300
 
 def bucket_of(p: Periodic, epoch: int) -> int:
     """The schedule's period at this second: its key, so each period runs once."""
-    offset = OFF_THE_CLOSE_S if p.interval_seconds >= OFF_THE_CLOSE_FROM_S else 0
+    if p.offset_seconds is not None:
+        offset = p.offset_seconds
+    else:
+        offset = OFF_THE_CLOSE_S if p.interval_seconds >= OFF_THE_CLOSE_FROM_S else 0
     return (epoch - offset) // p.interval_seconds
 
 

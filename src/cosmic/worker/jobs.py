@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 from typing import Any
 
 from cosmic.audit.service import verify_chain
@@ -10,6 +11,7 @@ from cosmic.core.logs import get_logger
 from cosmic.notify.alerts import Alert, Severity
 from cosmic.notify.outbox import notify_owners
 from cosmic.notify.telegram import lessons
+from cosmic.notify.telegram.screens.common import clock
 from cosmic.ops import long_run, offsite, watchdog
 from cosmic.ops.backup_check import KEYS as BACKUP_KEYS
 from cosmic.ops.backup_check import backup_alerts
@@ -19,7 +21,7 @@ from cosmic.ops.incidents import Category, raise_incident, resolve_by_key
 from cosmic.ops.job_health import JobBook
 from cosmic.ops.resources import Pressure, disk_status, memory_status
 from cosmic.reporting import daily as report
-from cosmic.reporting import periodic, race, replay_watch, rule_watch
+from cosmic.reporting import monitor, periodic, race, replay_watch, rule_watch, trade_watch
 from cosmic.reporting.hfm_home import ADDIS
 from cosmic.worker.context import WorkerContext
 from cosmic.worker.queue import (
@@ -109,6 +111,23 @@ def _register_reports(registry: Registry) -> None:
                     dedup_key=race.dedup_key(kind, now),
                 )
 
+    @registry.handler("notify.trade_watch")
+    async def watch_trades(ctx: WorkerContext, _payload: dict[str, Any]) -> None:
+        """TM-1: the robots' open trades, read once a minute between two candle closes; the owner
+        is told once when one reaches +1 R, comes near its stop, or a news window starts."""
+        now = ctx.clock.now()
+        owners = partial(clock, now=now)  # moments in the owner's time
+        async with ctx.db.connect() as conn:
+            found, _ = await monitor.read(conn, now, money=False, clock=owners)
+        told = trade_watch.due(found, now, owners)
+        if not told:
+            return
+        async with ctx.db.transaction() as conn:
+            for key, text in told:
+                await notify_owners(
+                    conn, kind=trade_watch.KIND, payload={"text": text}, now=now, dedup_key=key
+                )
+
     @registry.handler("notify.daily_lesson")
     async def daily_lesson(ctx: WorkerContext, _payload: dict[str, Any]) -> None:
         """T8: the lesson of the day, once, at 18:00 the owner's time. A fixed text, no AI."""
@@ -155,6 +174,8 @@ def _register_reports(registry: Registry) -> None:
     registry.every(Periodic("notify.daily_report", 900, PRIORITY_DEFAULT))
     registry.every(Periodic("notify.robot_race", 300, PRIORITY_DEFAULT))
     registry.every(Periodic("notify.daily_lesson", 300, PRIORITY_BACKGROUND))
+    # between two closes: Robot B decides at each minute's, Robots A, C and D at each 15th's
+    registry.every(Periodic("notify.trade_watch", 60, PRIORITY_BACKGROUND, offset_seconds=30))
     registry.every(Periodic("notify.period_reports", 900, PRIORITY_DEFAULT))
     # Daily bars change once a day; every six hours tells a parting within the owner's day.
     registry.every(Periodic("rehearsal.replay_watch", 6 * 3600, PRIORITY_BACKGROUND))

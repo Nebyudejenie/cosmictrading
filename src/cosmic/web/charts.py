@@ -298,3 +298,63 @@ def spark(
     line = " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(pts))
     parts += [f'<polyline class="series" points="{line}"/>', "</svg>"]
     return Markup("".join(parts))  # noqa: S704 - numbers + escaped title  # nosec B704
+
+
+@dataclass(frozen=True)
+class Mark:
+    """A level on a trade's track: where it is (in R), its name and its price."""
+
+    at: float
+    name: str
+    price: str
+
+
+def track(
+    marks: Sequence[Mark],
+    *,
+    now: float | None,
+    worst: float | None = None,
+    best: float | None = None,
+    label: str = "",
+    width: int = 460,
+) -> Markup:
+    """An open trade between its stop and its target (TM-1): its levels, the stretch its result
+    has been through so far, and where it stands now, on one line in R. A result past an end is
+    drawn at that end; every figure is also on the page in words."""
+    pad, line, height = 44, 46, 92
+    lo, hi = marks[0].at, marks[-1].at
+    w = width - 2 * pad
+
+    def x(r: float) -> float:
+        return pad + w * (min(max(r, lo), hi) - lo) / ((hi - lo) or 1.0)
+
+    title = escape(label)
+    parts = [
+        f'<svg class="chart chart-track" viewBox="0 0 {width} {height}" role="img" '
+        f'aria-label="{title}">',
+        f"<title>{title}</title>",
+        f'<line x1="{x(lo):.1f}" y1="{line}" x2="{x(hi):.1f}" y2="{line}" {AXIS}/>',
+    ]
+    if worst is not None and best is not None:
+        parts.append(
+            f'<line class="been" x1="{x(worst):.1f}" y1="{line}" x2="{x(best):.1f}" y2="{line}">'
+            f"<title>So far between {worst:+.2f} R and {best:+.2f} R</title></line>"
+        )
+    for m in marks:
+        parts += [
+            f'<line x1="{x(m.at):.1f}" y1="{line - 7}" x2="{x(m.at):.1f}" y2="{line + 7}" '
+            f'class="tick"/>',
+            f'<text x="{x(m.at):.1f}" y="{line + 24}" text-anchor="middle" class="axis-text" '
+            f'font-size="12">{escape(m.name)}</text>',
+            f'<text x="{x(m.at):.1f}" y="{line + 39}" text-anchor="middle" class="axis-text" '
+            f'font-size="12">{escape(m.price)}</text>',
+        ]
+    if now is not None:
+        parts += [
+            f'<circle class="end-dot" cx="{x(now):.1f}" cy="{line}" r="7">'
+            f"<title>Now {now:+.2f} R</title></circle>",
+            f'<text class="end-label" x="{x(now):.1f}" y="{line - 18}" text-anchor="middle" '
+            f'font-size="14">{now:+.2f} R now</text>',
+        ]
+    parts.append("</svg>")
+    return Markup("".join(parts))  # noqa: S704 - numbers + escaped text  # nosec B704

@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% from "_macros.html" import label %}
+{% block title %}Trade monitor · COSMICTRADING QUANT{% endblock %}
+{% block head %}<meta http-equiv="refresh" content="60">{% endblock %}
+{% macro usd(v) %}{% if v is none %}not known{% else %}<span class="{{ 'neg' if v < 0 else ('pos' if v > 0 else '') }}">{{ v|signed }} USD</span>{% endif %}{% endmacro %}
+{% macro away(v) %}{% if v is none %}not known{% elif v <= 0 %}reached{% else %}{{ v|dec(2) }} USD{% endif %}{% endmacro %}
+{% block content %}
+<h1>Trade monitor <span class="tag tag-sim">DEMO · virtual money</span></h1>
+<p>Every open trade of your robots, read again every minute. It only watches: nothing here changes a trade. Each card says whether the broker holds its stop and its target now. A trade you opened by hand is not here.</p>
+<p>{{ news }}</p>
+{% for name in unread %}<p class="notice" role="status">{{ name }} could not be read just now (the error is logged): whether it holds a trade is NOT KNOWN here.</p>{% endfor %}
+
+{% for w, drawing, lines in cards %}{% set t = w.trade %}{% set chance = w.chance %}
+<section class="card" aria-labelledby="trade-{{ loop.index }}">
+  <h2 id="trade-{{ loop.index }}">{{ w.robot }}: {{ t.side }} {{ t.ounces|plain }} oz of gold</h2>
+  <div class="hero-grid">
+    <div><span class="k">Result now</span><span class="v">{{ usd(t.floating if w.price is not none else none) }}</span><span class="s">{% if w.now_r is not none %}{{ w.now_r|signed }} R · {{ w.pips|signed(0) }} pips {{ label("DELAYED") }}{% else %}no fresh price{% endif %}</span></div>
+    <div><span class="k">To its stop</span><span class="v">{{ away(w.to_stop) }}</span><span class="s">of gold's price{% if t.stop is not none %}, at {{ t.stop|dec(2) }}{% endif %}</span></div>
+    <div><span class="k">To its target</span><span class="v">{{ away(w.to_target) }}</span><span class="s">of gold's price{% if t.take_profit is not none %}, at {{ t.take_profit|dec(2) }}{% endif %}</span></div>
+    <div><span class="k">Target before stop</span>{% if chance is string %}<span class="v wrap">Not calibrated</span><span class="s">{{ chance }}</span>{% else %}<span class="v">{{ chance.target }} %</span><span class="s">stop first {{ chance.stop }} %, closed by time {{ chance.time }} %</span>{% endif %}</div>
+  </div>
+  {% if drawing %}{{ drawing }}{% endif %}
+  <div class="scroll"><table>
+    <tbody>{% for name, text in lines %}<tr><th scope="row">{{ name }}</th><td>{{ text }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="muted">Trade {{ w.code }}: <a href="/approvals/{{ w.entry_id }}">its full record</a>.</p>
+</section>
+{% else %}
+{% if not unread %}<section class="card"><p>No robot holds a trade now. When one does, it is here within a minute, and its closed trades are on <a href="/gold/autopsy">Trade autopsy</a>.</p></section>{% endif %}
+{% endfor %}
+
+<section class="card" aria-labelledby="words-h">
+  <h2 id="words-h">What the words mean</h2>
+  <dl>
+    <dt>1 R</dt><dd>What the trade loses if the stop it planned is hit. Its target stands about 2 R away.</dd>
+    <dt>Pip</dt><dd>{{ pip }} USD of gold's price, as it is usually counted: 1 USD of price is 100 pips.</dd>
+    <dt>Target before stop</dt><dd>What became of the past trades of the same rule that stood at the same place after the same time: 2,096 trades from August 2021 to August 2026. Tested on years it had not seen, it was 3 to 7 points off on average: a guide, not a promise. Robot B's rule was not measured for an open trade, so its trades say "not calibrated" instead of a guess.</dd>
+    <dt>Best and worst so far</dt><dd>From the broker's stored prices since it opened.</dd>
+    <dt>Result now</dt><dd>If it closed at the last price, before any fee or swap. The price is a few seconds old {{ label("DELAYED") }}.</dd>
+  </dl>
+</section>
+{% endblock %}

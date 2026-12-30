@@ -5,20 +5,20 @@ The robots' own open trades on their own demos: never a trade the owner opened b
 the real account. The price is Exness's as the robot's terminal last reported it, a few seconds old:
 it is called DELAYED, never live. "Exness holds its stop and its target" is the broker's own record
 of that very trade in a fresh report (``morning.protection``); without one it is not confirmed,
-never assumed."""
+never assumed. Its best and worst so far, the chance that its target comes before its stop, and the
+price gap are the Trade Monitor's (TM-1, ``reporting.monitor``)."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.core.money import ZERO
-from cosmic.db.schema_execution import fills, orders, trade_intents
 from cosmic.gold import learning, sim
 from cosmic.notify.telegram.robots import num, ounces, usd
 from cosmic.notify.telegram.screens import facts
@@ -32,7 +32,7 @@ from cosmic.notify.telegram.screens.common import (
     signed,
     your_time,
 )
-from cosmic.reporting import morning, robot_panel
+from cosmic.reporting import monitor, morning
 from cosmic.reporting.robot_panel import OpenTrade
 from cosmic.trading.brokers.hfm_trade_check import session_closed
 
@@ -42,22 +42,7 @@ class Shape:
     """What the trade planned, and when its entry filled."""
 
     opened: datetime
-    plan: dict[str, Any]
-
-
-async def _shapes(conn: AsyncConnection, n: facts.Now) -> dict[Any, Shape]:
-    rows = await conn.execute(
-        select(
-            trade_intents.c.id,
-            trade_intents.c.management_plan,
-            func.min(fills.c.filled_at).label("opened"),
-        )
-        .join(orders, (orders.c.intent_id == trade_intents.c.id) & (orders.c.purpose == "ENTRY"))
-        .join(fills, fills.c.order_id == orders.c.id)
-        .where(trade_intents.c.id.in_([h.intent_id for h in n.held]))
-        .group_by(trade_intents.c.id, trade_intents.c.management_plan)
-    )
-    return {r.id: Shape(r.opened, r.management_plan or {}) for r in rows}
+    plan: Mapping[str, Any]
 
 
 def level(name: str, at: Decimal | None, t: OpenTrade, price: sim.Price | None) -> str:
@@ -103,35 +88,34 @@ async def held_at_broker(conn: AsyncConnection, n: facts.Now, h: morning.Held) -
     """Whether the broker itself holds this trade's stop and target now, in words, and whether that
     is a warning: only its own record in a fresh report confirms it."""
     assert n.term is not None and n.home is not None
-    fresh = n.term.at is not None and n.at - n.term.at <= sim.FRESH
-    linked = n.term.snap is not None and (n.term.snap.get("terminal") or {}).get("connected")
-    return await morning.protection(
-        conn,
-        h,
-        n.spec.broker,
-        n.term.snap if fresh and linked else None,  # a cached position confirms nothing
-        n.home.symbol,
-        facts.terminal_trouble(n) or f"{n.spec.terminal} has no fresh report of it now",
-    )
+    return await morning.guarded(conn, n.at, n.spec, n.home, n.term, h, lambda at: clock(at, n.at))
 
 
-async def held_line(conn: AsyncConnection, n: facts.Now, h: morning.Held) -> str:
-    words, bad = await held_at_broker(conn, n, h)
+def _held(n: facts.Now, words: str, bad: bool) -> str:
     if bad:
         return f"⚠️ {words[0].upper()}{words[1:]}"
     return f"✅ {n.spec.broker} holds its stop and its target"
 
 
+async def held_line(conn: AsyncConnection, n: facts.Now, h: morning.Held) -> str:
+    return _held(n, *await held_at_broker(conn, n, h))
+
+
 async def robot_lines(conn: AsyncConnection, n: facts.Now) -> list[str]:
-    bid, ask = (n.price.bid, n.price.ask) if n.price is not None else (ZERO, ZERO)
-    trades = await robot_panel.open_trades(
-        conn, [(h.intent_id, h.quantity) for h in n.held], bid, ask
-    )
-    shapes = await _shapes(conn, n)
+    guards = {h.intent_id: await held_at_broker(conn, n, h) for h in n.held}
     out: list[str] = []
-    for h, t in zip(n.held, trades, strict=True):
-        first, *rest = lines_of(t, shapes.get(h.intent_id), n.price, n.at)
-        out += ["", f"{n.name} · {first}", *rest, await held_line(conn, n, h)]
+    for w in await monitor.of(conn, n.at, n.spec, n.held, n.price, guards):
+        first, *rest = lines_of(w.trade, Shape(w.opened, w.plan), n.price, n.at)
+        out += [
+            "",
+            f"{n.name} · {first}",
+            *rest,
+            _held(n, *guards[w.entry_id]),
+            f"So far: {monitor.so_far(w)}",  # TM-1
+            f"Chance now: {monitor.chance(w)}",
+        ]
+        if n.price is not None:
+            out.append(f"Price gap now: {monitor.gap(w)}")
     if n.price is None:
         out.append(_no_price(n.at))
     else:
@@ -161,6 +145,7 @@ async def build(ask: Ask) -> Shown:
         lines += await robot_lines(conn, n)
     if not any_open:
         lines += ["", "No robot holds a trade now."]
+    lines += ["", monitor.news_line(ask.now, your_time)]
     lines += ["", "The robots' own trades, demo accounts, virtual money; results before any fee."]
     return Shown("\n".join(lines))
 

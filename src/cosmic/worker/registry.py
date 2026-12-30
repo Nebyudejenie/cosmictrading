@@ -18,6 +18,7 @@ class Periodic:
     priority: int
     payload: dict[str, Any] = field(default_factory=dict)
     enabled: Callable[[WorkerContext], bool] = lambda _ctx: True
+    offset_seconds: int | None = None  # its own second of the period; None: the schedule's
 
 
 class Registry:

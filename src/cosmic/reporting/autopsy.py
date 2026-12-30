@@ -140,6 +140,7 @@ class Facts:
     holes: bool = False  # prices missing for a part of it
     stalls: tuple[str, ...] = ()
     day: Day | None = None
+    sized: str = ""  # why it was that big, as its robot recorded it (TM-1)
 
     @property
     def closed(self) -> datetime:
@@ -561,6 +562,7 @@ def told(t: Facts, clock: Callable[[datetime], str] = utc) -> list[tuple[str, st
     )
     return [
         ("Decision", _decision(t)),
+        *([("Its size", t.sized)] if t.sized else []),
         ("Market at entry", market(t.bid, t.ask, t.session, t.trends, t.gap)),
         ("News", nearest(t.opened, t.closed, "it opened")),
         ("Execution", _sent(t)),

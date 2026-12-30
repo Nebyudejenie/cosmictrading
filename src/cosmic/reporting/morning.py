@@ -33,7 +33,7 @@ from __future__ import annotations
 import re
 import uuid
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -102,6 +102,7 @@ CENT = (
 )
 DETAILS = "Their closed trades, one by one:"
 NEWS = f"📰 News guard: {news.RULE}."
+REPORT_FRESH = timedelta(seconds=60)  # older: its terminal is said to have stopped reporting
 HELD_SINCE = timedelta(days=60)  # how far back the last window that held a signal is looked for
 # a risk refusal: at proposal "R08 …"; at execution "Blocked: R08 … | R03 …"
 RISK = re.compile(r"(?:Blocked:\s*)?(R\d\d)\b")
@@ -454,6 +455,50 @@ async def protection(
     if problem is None:
         return f"{what} with {broker} (protection check OK)", False
     return f"{what} not confirmed: {problem}", True
+
+
+def terminal_trouble(
+    spec: robot_setup.Spec,
+    term: Terminal | None,
+    now: datetime,
+    clock: Callable[[datetime], str],
+) -> str | None:
+    """Why no order can reach its terminal now, or its figures cannot be shown; None: no reason
+    known."""
+    where = spec.terminal
+    if term is None or term.at is None:
+        return f"{where} has never reported"
+    if now - term.at > REPORT_FRESH:
+        return f"{where} has not reported since {clock(term.at)}"
+    if term.off is not None:
+        return f"{where}: {short(term.off, 90)}"
+    if term.snap is None:
+        return f"{where} does not report its own demo ({short(term.problem or 'unknown', 90)})"
+    return None
+
+
+async def guarded(
+    conn: AsyncConnection,
+    now: datetime,
+    spec: robot_setup.Spec,
+    home: Home,
+    term: Terminal,
+    h: Held,
+    clock: Callable[[datetime], str],
+) -> tuple[str, bool]:
+    """Whether the broker itself holds this trade's stop and target now, in words, and whether that
+    is a warning: only its own record in a fresh report confirms it."""
+    fresh = term.at is not None and now - term.at <= sim.FRESH
+    linked = term.snap is not None and (term.snap.get("terminal") or {}).get("connected")
+    return await protection(
+        conn,
+        h,
+        spec.broker,
+        term.snap if fresh and linked else None,  # a cached position confirms nothing
+        home.symbol,
+        terminal_trouble(spec, term, now, clock)
+        or f"{spec.terminal} has no fresh report of it now",
+    )
 
 
 def _closed_lines(closed: list[Closed]) -> list[str]:

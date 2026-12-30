@@ -76,7 +76,7 @@ def test_every_button_of_the_screen_does_what_it_says() -> None:
         to = choices.asked(data.removeprefix("al:"))
         assert to is not None and f"al:{to.ref}" == data
     for line in (
-        "✅ Trades: sent, filled and closed",
+        "✅ Trades: sent, filled, closed, +1 R, near the stop",
         "🔕 Robot race (off): ",
         "🌙 Quiet hours: 22:00 to 07:00, your time (now).",
         "Always sent, in quiet hours too: every alarm, the emergency stop",

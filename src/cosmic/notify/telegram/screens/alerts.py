@@ -11,7 +11,10 @@ from cosmic.notify.telegram.screens.common import Ask, Button, Screen, Shown, yo
 
 PREFIX = "al"
 SWITCH = {  # its name on a button, and what it is
-    TRADES: ("Trades", "sent, filled and closed; and setups for your own trading"),
+    TRADES: (
+        "Trades",
+        "sent, filled, closed, +1 R, near the stop; and setups for your own trading",
+    ),
     REPORTS: ("Reports", "the daily one, the weekly and the monthly"),
     RACE: ("Robot race", "the daily table, and Monday's picture"),
     LESSONS: ("Lessons", "the lesson of the day, at 18:00"),

@@ -27,6 +27,7 @@ NAV: tuple[tuple[str, str, Capability], ...] = (
     ("/health", "System health", Capability.VIEW),  # S141e: green or red for each part
 )
 MORE: tuple[tuple[str, str, Capability], ...] = (
+    ("/gold/monitor", "Trade monitor", Capability.READ_ACCOUNT),  # TM-1
     ("/gold/autopsy", "Trade autopsy", Capability.READ_ACCOUNT),  # TA-1
     ("/ops", "Operations", Capability.VIEW),
     ("/alerts", "Alerts", Capability.VIEW),

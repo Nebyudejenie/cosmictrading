@@ -139,6 +139,7 @@ async def test_every_page_is_structurally_accessible(settings: Settings, db: Dat
             "/trader/competition",
             "/rehearsal",
             "/gold",
+            "/gold/monitor",  # TM-1; with open trades: tests/trading/test_monitor.py
             "/gold/autopsy",  # TA-1; with their cards: tests/trading/test_autopsy*.py
             "/gold/autopsy/signals",
             "/gold/autopsy/week",

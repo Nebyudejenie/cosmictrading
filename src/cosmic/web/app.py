@@ -33,6 +33,7 @@ from cosmic.web.routes import (
     library,
     manual,
     market,
+    monitor,
     portal,
     rehearsal,
     research,
@@ -106,6 +107,7 @@ def create_app(
     app.include_router(gold.router)
     app.include_router(gold_sim.router)
     app.include_router(autopsy.router)
+    app.include_router(monitor.router)
     app.include_router(manual.router)
     app.include_router(rehearsal.router)
     app.include_router(api.router)

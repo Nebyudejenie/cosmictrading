@@ -65,7 +65,7 @@ from cosmic.db.schema_trading import (
     risk_check_runs,
     risk_policies,
 )
-from cosmic.gold import trend_cd
+from cosmic.gold import odds, trend_cd
 from cosmic.market import data as md
 from cosmic.ops.offsite import closed_until
 from cosmic.reporting.autopsy import (
@@ -80,6 +80,7 @@ from cosmic.reporting.autopsy import (
     Facts,
 )
 from cosmic.reporting.gold_training import SOURCES, session_of
+from cosmic.reporting.size import line as size_line
 from cosmic.trading import mandates
 from cosmic.trading.brokers.mt5_bridge import BY_ADAPTER
 from cosmic.trading.execution.protection import GAP_CREATED_BY
@@ -379,7 +380,7 @@ def open_minutes(a: datetime, b: datetime) -> int:
 
 
 @dataclass(frozen=True)
-class _Part:
+class Part:
     """A part of a trade's life: from its opening, or from an exit, to its next exit."""
 
     inst: Any
@@ -390,7 +391,7 @@ class _Part:
 
 
 @dataclass(frozen=True)
-class _Range:
+class Range:
     """The lowest and highest price a trade could have closed at in one part of its life, and how
     many whole minutes of it have a candle."""
 
@@ -399,7 +400,7 @@ class _Range:
     minutes: int = 0
 
 
-async def _ranges(conn: AsyncConnection, parts: Sequence[_Part]) -> list[_Range]:
+async def ranges(conn: AsyncConnection, parts: Sequence[Part]) -> list[Range]:
     """Each part's, all in one question, however many trades there are."""
     if not parts:
         return []
@@ -458,7 +459,7 @@ async def _ranges(conn: AsyncConnection, parts: Sequence[_Part]) -> list[_Range]
     rows = await conn.execute(
         select(asked.c.n, candle, quote).select_from(asked.join(candle, true()).join(quote, true()))
     )
-    out = [_Range()] * len(parts)
+    out = [Range()] * len(parts)
     for r in rows:
         p = parts[r.n]
         if p.side == "BUY":
@@ -469,7 +470,7 @@ async def _ranges(conn: AsyncConnection, parts: Sequence[_Part]) -> list[_Range]
                 seen.append((r.low + p.spread, r.high + p.spread))
         whole = [x for x in seen if x[0] is not None]
         if whole:
-            out[r.n] = _Range(min(x for x, _ in whole), max(x for _, x in whole), int(r.minutes))
+            out[r.n] = Range(min(x for x, _ in whole), max(x for _, x in whole), int(r.minutes))
     return out
 
 
@@ -485,7 +486,7 @@ def _went(
     entry: Decimal,
     filled: Decimal,
     opened: datetime,
-    exits: Sequence[tuple[Exit, _Range]],
+    exits: Sequence[tuple[Exit, Range]],
 ) -> _Went:
     """The trade's worst and best moment in USD, before costs: what was still open at that
     moment's price, with what had been closed before it."""
@@ -692,7 +693,7 @@ def _risk_limit(t: Any) -> Decimal | None:
     return _d(share) or _d(t.max_loss_per_trade)
 
 
-def _spread(decision: Any | None) -> Decimal | None:
+def spread_of(decision: Any | None) -> Decimal | None:
     if decision is None or decision.bid is None or decision.ask is None:
         return None
     return _d(decision.ask - decision.bid)
@@ -720,11 +721,11 @@ async def _read(conn: AsyncConnection, trades: Sequence[Any]) -> list[Facts]:
     stalls = await _stalls(
         conn, [(t.broker_adapter, at, exits[-1].at) for t, _, _, _, at, exits, _ in found]
     )
-    ranges = iter(
-        await _ranges(
+    went_to = iter(
+        await ranges(
             conn,
             [
-                _Part(inst, t.side, _spread(rec.decisions.get(t.id)), start, x.at)
+                Part(inst, t.side, spread_of(rec.decisions.get(t.id)), start, x.at)
                 for t, inst, _, _, at, exits, _ in found
                 for start, x in zip([at, *(x.at for x in exits)], exits, strict=False)
             ],
@@ -742,7 +743,7 @@ async def _read(conn: AsyncConnection, trades: Sequence[Any]) -> list[Facts]:
         price = sum((f.quantity * f.price for f in opened), ZERO) / size
         of_trade = sorted((f for found in filled.values() for f in found), key=lambda f: f.id)
         own = own_result(of_trade, base=inst.base, quote=inst.quote)
-        went = _went(t.side, price, size, at, [(x, next(ranges)) for x in exits])
+        went = _went(t.side, price, size, at, [(x, next(went_to)) for x in exits])
         runs = rec.runs.get(t.id) or []
         proposed = next((r for r in runs if r.stage == "PRE_APPROVAL"), None)
         sent_run = next(
@@ -811,6 +812,12 @@ async def _read(conn: AsyncConnection, trades: Sequence[Any]) -> list[Facts]:
                 holes=went.holes,
                 stalls=stalled,
                 day=days.get(t.id),
+                sized=size_line(
+                    t.details or {},
+                    t.quantity,
+                    t.strategy_key in odds.RULES,
+                    None if stop is None else t.limit_price - stop,
+                ),
             )
         )
     return out
