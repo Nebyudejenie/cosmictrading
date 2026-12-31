@@ -31,9 +31,10 @@ This file is public: never a secret, an account number or a private detail in it
 | 2026-12-30 | TA-3, the week by cause | 0.5 | 0 | 0 | none asked | |
 | 2026-12-30 | RQ-1, requoted closes | 0.2 | 0 | 0 | none asked | |
 | 2026-12-30 | CE-1, combined exposure | 0.6 | 0 | 0 | none asked | |
-| 2026-12-30 | TM-1, Trade Monitor part 1 | 0.9 | running | | none asked | |
-| 2026-12-30 | SH-1, gold's holidays | 0.3 | running | | none asked | |
-| 2026-12-30 | HN-1, this harness | 0.4 | running | | none asked | |
+| 2026-12-30 | TM-1, Trade Monitor part 1 | 0.9 | 0 | 0 | none asked | |
+| 2026-12-30 | SH-1, gold's holidays | 0.3 | 0 | 0 | none asked | |
+| 2026-12-30 | HN-1, this harness | 0.4 | 0 | 0 | none asked | |
+| 2026-12-31 | MR-1, added money in the reports | 0.5 | running | | none asked | |
 
 ## Each week: what to improve
 

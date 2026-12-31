@@ -4553,3 +4553,13 @@ The owner's request of 2026-12-13, items 5 to 10: the work must survive a change
 - **`docs/HARNESS-LOG.md`:** one line per slice since S141e, and a sentence a week.
 - **Tests:** `tests/unit/test_guard_tests.py`: 22 ways to make the tests weaker, each on a small repository of its own; what only moved passes; a note allows only what it names; a real commit is stopped by the hook. Ten faults put into the guard and the hook on purpose were all noticed.
 
+## MR-1 — Added money is no profit in the weekly and monthly report (2026-12-31)
+
+Robot A's demo went from 100 to 10,000 USD on 2026-12-06, and its trades have made 89.91 USD since. The report on December would have read "+9,989.91 %": its change was the last equity against the first. Found while the release's pages and messages were tried with the clock set to the New Year; the owner's yes of 2026-12-31.
+
+- **`reporting/periodic.measured`:** each stretch from one move of money to the next counts from the money it began with, and the stretches multiply. The largest fall starts again from the new money, as R08's best does (S100). A sample within a minute of a move may hold the money of before or after it, so it is not used.
+- **The report names each such move** under its account: "9,900.00 USD added on 06 Dec: not counted as profit or loss". Its definitions say the same.
+- **`trading/queries.money_moves`:** one place reads when money was added or taken out; the Robot race had its own copy.
+- **An account without such a move** reads exactly as before. Words only: no trading, no page, no migration.
+- **Tests:** `tests/trading/test_period_reports.py`: December's own story and a month in which money is taken out, through the whole report (the first read "+9989.91 %" on the old code); ten series worked out by hand.
+- **Tried on production's own data**, read only, with the clock on 1 January 2027: December's line for Robot A's demo goes from "+9989.91 %" to "+0.90 %", with the 9,900 USD named under it. But for the definitions, every other line of the monthly and the weekly report is the same.

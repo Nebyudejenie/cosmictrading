@@ -37,11 +37,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from cosmic.core.money import ZERO
 from cosmic.db.schema import notifications
 from cosmic.db.schema_execution import fills, orders, post_trade_reviews, trading_mandates
-from cosmic.db.schema_trading import equity_snapshots, ledger_entries, ledger_txns
+from cosmic.db.schema_trading import equity_snapshots
 from cosmic.gold import controls, hfm_demo, loss_lock, robot_setup, sim, trend_cd
 from cosmic.notify.telegram.robots import short
 from cosmic.reporting import morning
-from cosmic.trading import ledger
+from cosmic.trading import queries
 from cosmic.trading.accounts import Account, get_account
 from cosmic.trading.brokers import mt5_bridge
 from cosmic.trading.context_builder import RESTART_SETTLE, books_now
@@ -124,23 +124,9 @@ async def starts(
 
 
 async def _moves(conn: AsyncConnection, account_id: uuid.UUID, since: datetime) -> list[Move]:
-    """When the money it trades with was set anew since then, and by how much (``venue_balance``:
-    a withdrawal the owner accepted, or money a new START gave it), as R08 counts it
-    (``context_builder.money_restarted_at``: CASH alone). Money kept apart as the owner's
-    (UNMANAGED) is no part of what it trades with."""
-    rows = await conn.execute(
-        select(ledger_txns.c.created_at, func.sum(ledger_entries.c.amount).label("moved"))
-        .join(ledger_entries, ledger_entries.c.txn_id == ledger_txns.c.id)
-        .where(
-            ledger_txns.c.account_id == account_id,
-            ledger_txns.c.ref_type == ledger.BALANCE_ACCEPTED,
-            ledger_txns.c.created_at > since + RESTART_SETTLE,  # a START's own: before it
-            ledger_entries.c.book == "CASH",
-        )
-        .group_by(ledger_txns.c.id, ledger_txns.c.created_at)
-        .order_by(ledger_txns.c.created_at)
-    )
-    return [(r.created_at, Decimal(r.moved)) for r in rows]
+    """When the money it trades with was set anew since then, and by how much: a withdrawal the
+    owner accepted, or money a new START gave it. A START's own setting is before it."""
+    return await queries.money_moves(conn, account_id, since + RESTART_SETTLE)
 
 
 async def _money(conn: AsyncConnection, now: datetime, account: Account) -> Money | None:

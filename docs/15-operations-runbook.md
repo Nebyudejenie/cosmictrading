@@ -27,7 +27,7 @@ make hooks          # once per clone: the commit hook (secret scan and test guar
   - strategy status.
 - **`/status` in Telegram** gives the same health lines at any time.
 - **Weekly report** (Mondays) and **monthly report** (the 1st), at the same hour, for the last complete ISO week or calendar month in UTC:
-  - each account's equity change against the period before, and its largest drawdown in the period;
+  - each account's equity change against the period before, and its largest drawdown in the period, both without money added or taken out (named on a line of its own, MR-1);
   - trades closed (won and lost), realised P&L and fees per currency;
   - incidents (the longest named);
   - backups and strategies;

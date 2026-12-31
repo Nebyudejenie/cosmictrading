@@ -27,7 +27,14 @@ from cosmic.db.schema_execution import (
     trade_intents,
 )
 from cosmic.db.schema_market import instruments
-from cosmic.db.schema_trading import accounts, equity_snapshots, positions, risk_check_runs
+from cosmic.db.schema_trading import (
+    accounts,
+    equity_snapshots,
+    ledger_entries,
+    ledger_txns,
+    positions,
+    risk_check_runs,
+)
 from cosmic.market import data as md
 from cosmic.trading import ledger
 from cosmic.trading.accounts import Account, list_accounts
@@ -433,6 +440,31 @@ async def equity_history(
     step = len(rows) / points
     thinned = [rows[int(i * step)] for i in range(points - 1)]
     return [*thinned, rows[-1]]
+
+
+async def money_moves(
+    conn: AsyncConnection, account_id: uuid.UUID, since: datetime, until: datetime | None = None
+) -> list[tuple[datetime, Decimal]]:
+    """When the money the account trades with was set anew from outside its trades, after ``since``
+    (and before ``until``), and by how much: below zero, taken out. The owner accepted another
+    balance or gave it more of the account's money (``venue_balance``), as R08 counts it
+    (``context_builder.money_restarted_at``: CASH alone). Money kept apart as the owner's
+    (UNMANAGED) is no part of what it trades with. Oldest first."""
+    q = (
+        select(ledger_txns.c.created_at, func.sum(ledger_entries.c.amount).label("moved"))
+        .join(ledger_entries, ledger_entries.c.txn_id == ledger_txns.c.id)
+        .where(
+            ledger_txns.c.account_id == account_id,
+            ledger_txns.c.ref_type == ledger.BALANCE_ACCEPTED,
+            ledger_txns.c.created_at > since,
+            ledger_entries.c.book == "CASH",
+        )
+        .group_by(ledger_txns.c.id, ledger_txns.c.created_at)
+        .order_by(ledger_txns.c.created_at)
+    )
+    if until is not None:
+        q = q.where(ledger_txns.c.created_at < until)
+    return [(r.created_at, Decimal(r.moved)) for r in await conn.execute(q)]
 
 
 async def cash_of(conn: AsyncConnection, account: Account) -> Decimal:
