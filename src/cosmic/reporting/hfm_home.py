@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from cosmic.core.clock import ADDIS
 from cosmic.core.errors import ConflictError, NotFoundError
 from cosmic.core.labels import DataLabel
 from cosmic.core.money import ZERO
@@ -59,7 +60,6 @@ PRICE_FRESH = timedelta(seconds=60)  # HFM's price, for MARKET DATA RECEIVING
 CANDLE_FRESH = timedelta(minutes=3)  # the last 1-minute candle
 AI_RECENT = timedelta(days=1)  # AI ANALYSIS WORKING: an analysis within a day
 NEW_YORK = ZoneInfo("America/New_York")
-ADDIS = ZoneInfo("Africa/Addis_Ababa")
 DEAL_TRADES = (0, 1)  # MT5 deal types BUY and SELL; others are deposits, credits and the like
 WAITING = ("PROPOSED", "REQUIRES_REAPPROVAL")  # a trade the owner has to decide on
 

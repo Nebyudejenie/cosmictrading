@@ -160,6 +160,16 @@ def counted(
     return and_(its_own, or_(first.is_(None), trade_intents.c.created_at >= first))
 
 
+async def counts_afresh(conn: AsyncConnection, account_id: uuid.UUID, rule: str) -> bool:
+    """Whether a START of ``rule`` on this account now would begin its count of losing trades in a
+    row again (``counted``): only Gold's Clock's, and only its first."""
+    if rule != FRESH_COUNT_RULE:
+        return False
+    m = trading_mandates.c
+    q = select(m.id).where(m.account_id == account_id, m.strategy_key == rule).limit(1)
+    return await conn.scalar(q) is None
+
+
 async def loss_history(
     conn: AsyncConnection,
     account_id: uuid.UUID,

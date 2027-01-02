@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
+from zoneinfo import ZoneInfo
+
+ADDIS = ZoneInfo("Africa/Addis_Ababa")  # the owner's own time, for their words only
 
 
 class Clock(Protocol):
