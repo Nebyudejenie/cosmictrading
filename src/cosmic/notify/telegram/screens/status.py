@@ -46,9 +46,10 @@ async def mode_line(conn: AsyncConnection) -> str:
 
 
 async def today(conn: AsyncConnection, n: facts.Now) -> tuple[list[morning.Closed], Decimal]:
-    """Its trades closed today (its own day, from 00:00 UTC) and their result after costs."""
+    """Its trades closed today (its own day, from 00:00 UTC) and their result after costs; none
+    from before its rule's first START (GC-3: Robot B's old rule traded on the same demo)."""
     assert n.account is not None
-    start = mandates.day_start(n.at)
+    start = max(mandates.day_start(n.at), n.first or n.at)
     closed = [t for t in await morning.closed_trades(conn, n.account.id, start) if t.at >= start]
     return closed, sum((t.net for t in closed), ZERO)
 
@@ -107,6 +108,9 @@ async def robot_lines(
         seen = await decisions.last(conn, (n.run.id,))
         held = {h.intent_id for h in n.held}
         lines.append(f"   {decisions.decided(seen, n.at, held)}")
+        coming = facts.coming(n)
+        if coming is not None:
+            lines.append(f"   {coming}")
     return lines
 
 

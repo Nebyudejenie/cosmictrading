@@ -21,11 +21,22 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from cosmic.core.logs import get_logger
 from cosmic.core.money import ZERO
 from cosmic.db.schema_execution import trading_mandates
-from cosmic.gold import controls, hfm_demo, learning, loss_lock, robot_setup, sim, trend_cd
+from cosmic.gold import (
+    controls,
+    golds_clock,
+    golds_clock_view,
+    hfm_demo,
+    learning,
+    loss_lock,
+    robot_setup,
+    sim,
+    trend_cd,
+    trend_cd_start,
+)
 from cosmic.gold.home import Home
 from cosmic.notify.telegram.robots import short, usd
 from cosmic.notify.telegram.screens import words
-from cosmic.notify.telegram.screens.common import OWNER_ZONE, clock
+from cosmic.notify.telegram.screens.common import OWNER_ZONE, clock, your_time
 from cosmic.reporting import morning
 from cosmic.trading import mandates, news
 from cosmic.trading.accounts import Account, get_account
@@ -48,15 +59,23 @@ class Now:
     home: Home | None = None
     runs: tuple[uuid.UUID, ...] = ()  # every run it had on its own demo
     started: datetime | None = None  # its START: the run that runs now, else its last one
+    first: datetime | None = None  # its first one: another rule's trades on its demo came before
     run: mandates.Mandate | None = None  # the one that runs now
     ctl: controls.Controls | None = None
     term: morning.Terminal | None = None
     price: sim.Price | None = None
     res: controls.Results | None = None  # realized results only: its open trades apart
-    standing: trend_cd.Standing | None = None  # Robots C and D
-    lock: loss_lock.Locked | None = None  # its account's (C's and D's while they run: standing)
+    standing: trend_cd.Standing | None = None  # the share robots: B with Gold's Clock, C and D
+    lock: loss_lock.Locked | None = None  # its account's (a share robot's run: standing)
+    refused: str | None = None  # a share robot without a run: why its START would be refused
     still: str | None = None  # Robot B: its money is too small for its smallest trade
     held: tuple[morning.Held, ...] = ()
+    closes: datetime | None = None  # Gold's Clock: when its open trade's time is out
+
+    @property
+    def clock(self) -> bool:
+        """Robot B with Gold's Clock."""
+        return self.spec.profile is not None and self.spec.profile.clock
 
     @property
     def letter(self) -> str:
@@ -81,8 +100,8 @@ def spec_of(said: str) -> robot_setup.Spec | None:
 
 async def _runs(
     conn: AsyncConnection, account_id: uuid.UUID, rule: str
-) -> tuple[tuple[uuid.UUID, ...], datetime | None]:
-    """Every run it had on its own demo, and the last one's START."""
+) -> tuple[tuple[uuid.UUID, ...], datetime | None, datetime | None]:
+    """Every run its rule had on its own demo, and the first and the last one's START."""
     rows = list(
         await conn.execute(
             select(trading_mandates.c.id, trading_mandates.c.granted_at)
@@ -93,7 +112,8 @@ async def _runs(
             .order_by(trading_mandates.c.granted_at)
         )
     )
-    return tuple(r.id for r in rows), rows[-1].granted_at if rows else None
+    first, last = (rows[0].granted_at, rows[-1].granted_at) if rows else (None, None)
+    return tuple(r.id for r in rows), first, last
 
 
 async def brief(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -> Now:
@@ -102,7 +122,7 @@ async def brief(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) ->
     if account_id is None:
         return Now(spec, now)
     account = await get_account(conn, account_id=account_id)
-    runs, started = await _runs(conn, account_id, spec.rule)
+    runs, first, started = await _runs(conn, account_id, spec.rule)
     return Now(
         spec,
         now,
@@ -110,6 +130,7 @@ async def brief(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) ->
         home=morning.home_for(spec, account),
         runs=runs,
         started=started,
+        first=first,
         term=await morning.terminal(conn, account),
         price=await morning.price_of(conn, spec, account, now),
         held=tuple(await morning.holding(conn, account_id, spec.rule)),
@@ -124,7 +145,10 @@ async def read(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -> 
         return replace(
             n,
             setup=await robot_setup.status(conn, now, spec),
-            lock=None if n.account is None else await loss_lock.of(conn, n.account.id),
+            lock=None if n.account is None else await loss_lock.of(conn, n.account.id, spec.rule),
+            refused=None
+            if n.account is None or spec.profile is None
+            else await trend_cd_start.refusal(conn, now, spec),
         )
     m = running[0]
     ctl = await controls.get(conn, m.id)
@@ -139,6 +163,9 @@ async def read(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -> 
         else None,
         lock=None if spec.profile is not None else await loss_lock.of(conn, n.account.id),
         still=await hfm_demo.stands_still(conn, m, n.account, now),
+        closes=await golds_clock_view.closes(conn, n.held[0].intent_id)
+        if n.clock and n.held
+        else None,
     )
 
 
@@ -206,6 +233,10 @@ def state(n: Now) -> tuple[str, str]:
             return OFF, f"not started: {short(why, STATE_WIDTH)}"
         if lock is not None:
             return OFF, f"switched off, and {lock}: a new START would open nothing{left}"
+        if n.refused is not None and not n.held:  # as on its card; an open trade is said itself
+            why = short(_ASIDE.sub("", n.refused), STATE_WIDTH)
+            was = "switched off" if n.runs else "not started"
+            return OFF, f"{was}; START is refused now: {why}"
         if len(n.runs) > 0:
             return OFF, f"switched off: it waits for a new START{left}"
         return OFF, f"ready: it waits for your START{left}"
@@ -243,6 +274,18 @@ def state(n: Now) -> tuple[str, str]:
         until = f"{window.end.astimezone(OWNER_ZONE):%H:%M}"
         return GREEN, f"running; no new trade until {until} (news)"
     return GREEN, "running"
+
+
+def coming(n: Now) -> str | None:
+    """Gold's Clock: what it does next and when, while it runs. None for a robot that decides at
+    each candle, and for one that is paused or stopped."""
+    if not n.clock or n.run is None or state(n)[0] not in (GREEN, WAITS):
+        return None
+    if n.held:
+        if n.closes is None:
+            return None
+        return f"its time is out {your_time(n.closes)}, unless its stop or target comes first"
+    return f"its next BUY: {your_time(golds_clock.next_buy(n.at))}"
 
 
 def balance(n: Now) -> Decimal | None:

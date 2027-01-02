@@ -75,9 +75,15 @@ def began(
     return found
 
 
-async def of(conn: AsyncConnection, account_id: uuid.UUID) -> Locked | None:
+async def of(
+    conn: AsyncConnection, account_id: uuid.UUID, rule: str | None = None
+) -> Locked | None:
     """The account's lock now, by R08's own count and limit; None when it is open, or without a
-    readable risk policy (every check then refuses, and says so itself)."""
+    readable risk policy (every check then refuses, and says so itself). ``rule``: the rule its
+    robot trades; None too while that rule's first START would begin the count again (GC-3: Gold's
+    Clock on the demo the 1-minute rule's ten losses locked)."""
+    if rule is not None and await context_builder.counts_afresh(conn, account_id, rule):
+        return None
     try:
         _, policy = await active_policy(conn)
     except ConflictError:

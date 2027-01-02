@@ -58,6 +58,7 @@ from cosmic.db.schema_trading import bridge_state
 from cosmic.gold import (
     cent_book,
     controls,
+    golds_clock_view,
     hfm_demo,
     learning,
     loss_lock,
@@ -337,7 +338,7 @@ async def holding(conn: AsyncConnection, account_id: uuid.UUID, rule: str) -> li
 def home_for(spec: robot_setup.Spec, account: Account) -> Home:
     """This robot's own terminal and gold, and whose price it decides at (Robots C and D: Robot
     A's terminal's)."""
-    return home_of(account) if spec.profile is None else trend_cd_step.home_of(account)
+    return trend_cd_step.home_of(account) if spec.follows_a else home_of(account)
 
 
 async def price_of(
@@ -345,7 +346,7 @@ async def price_of(
 ) -> sim.Price | None:
     """The price this robot decides at now; None without a fresh one."""
     at = home_for(spec, account)
-    if spec.profile is not None:
+    if spec.follows_a:
         return await trend_cd_step.price_of(conn, at, now)
     return await sim.price_now(conn, now, bridge=at.prices, symbol=at.symbol)
 
@@ -630,7 +631,7 @@ async def robot(
         warnings.append(f"  BLOCKED: no usable price now ({words}): it opens nothing until then")
     # its account's lock after losing trades in a row (Robot B, locked 2026-12-23 while its status
     # still said RUNNING); switched off too, as its START would open nothing
-    locked = await loss_lock.of(conn, account.id)
+    locked = await loss_lock.of(conn, account.id, spec.rule)
     if locked is not None:
         warnings.append(f"  BLOCKED: {locked.words}")
     if m is not None:  # an emergency stop or protection only: no new trade (S140, Qodo)
@@ -659,7 +660,7 @@ async def robot(
     elif ctl is not None and ctl.status != controls.RUNNING:
         why_now = f" ({ctl.status_reason})" if ctl.status_reason else ""
         state = ctl.status.replace("_", " ") + why_now
-    elif spec.profile is not None:  # Robots C and D: their own day, a share of their balance
+    elif spec.profile is not None:  # a share robot's own day, a share of its balance
         st = await trend_cd.standing(conn, spec.profile, account, m, now)
         state = share_state(st, ctl, held=bool(await held(conn, account.id, spec.rule)))
     else:
@@ -674,6 +675,9 @@ async def robot(
         elif stopped is not None:
             state += ", stopped for today: " + stopped.removeprefix(STOPPED_TODAY)
     lines = [f"{head} · {short(state, STATUS_WIDTH)}"]
+    if spec.profile is not None and spec.profile.clock:  # GC-3: always with its label
+        coming = "" if m is None else f"; its next BUY: {golds_clock_view.next_words(now)}"
+        lines.append(f"  {golds_clock_view.label()}{coming}")
     open_lines = []
     unusable = (
         f"its terminal's login cannot be verified ({UNVERIFIED})"
@@ -822,9 +826,9 @@ async def news_lines(conn: AsyncConnection, now: datetime) -> list[str]:
 
 def book_lines(books: list[cent_book.Book]) -> list[str]:
     """Each SIMULATED book's line, and its governor's halt now, if one holds (S140, Qodo: a
-    halt with no refusal yet was not said)."""
+    halt with no refusal yet was not said). Not a closed rule's: that never changes (GC-3)."""
     out = []
-    for b in books:
+    for b in cent_book.living(books):
         out.append(f"  • {cent_book.line(b)}")
         if b.halted:
             out.append(f"    HALTED (SIMULATED): {short(b.halted, STATUS_WIDTH)}")

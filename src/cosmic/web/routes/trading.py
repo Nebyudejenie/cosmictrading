@@ -964,7 +964,7 @@ async def ops_auto_trader_revoke(request: Request, mandate_id: str) -> Response:
         ended = await mandates.revoke(
             conn, principal=principal, mandate_id=wanted, reason=why, now=now
         )
-        if not ended and any(m.strategy_key in mandates.ROBOTS_CD for m in runs):
+        if not ended and any(m.strategy_key in mandates.SHARE_ROBOTS for m in runs):
             raise ConflictError(
                 "this run ended at this moment, and a new one may have started: "
                 "look at this page again, and press Stop on what still runs"

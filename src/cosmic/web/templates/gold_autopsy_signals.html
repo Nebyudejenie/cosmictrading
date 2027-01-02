@@ -35,7 +35,7 @@
   <div class="scroll"><table>
     <tbody>{% for x, meaning in means.items() %}<tr><th scope="row">{{ x }}</th><td>{{ meaning }}.</td></tr>{% endfor %}
     <tr><th scope="row">No card</th><td>only counted: the robot was paused or off, a trade was already open or on its way, its rule's own filters said no, it had stopped for good before, or it wrote no decision on a candle.</td></tr>
-    <tr><th scope="row">SIMULATED</th><td>which came first after it, its target or its stop, by Exness's own 1-minute prices and at most 24 hours: no order was sent, and a real one could have filled worse or not at all. Signals close together often end the same way, so their results do not add up to what the robot would have made.</td></tr></tbody>
+    <tr><th scope="row">SIMULATED</th><td>which came first after it, its target or its stop, by Exness's own 1-minute prices and at most 24 hours (Gold's Clock: until its time out, 02:00 New York): no order was sent, and a real one could have filled worse or not at all. Signals close together often end the same way, so their results do not add up to what the robot would have made.</td></tr></tbody>
   </table></div>
 </section>
 {% endblock %}

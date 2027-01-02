@@ -104,10 +104,31 @@ def _below_best(m: re.Match[str], _: datetime) -> str:
     return f"stopped for good: its money fell {m.group(1)} % below its best"
 
 
+def _whole_minute(m: re.Match[str], at: datetime) -> str:
+    return f"in its whole first minute {plain(m.group(1), at)}"
+
+
 # Each reason a robot can write, by words found only in it; the first that matches says it.
 _RULES: tuple[tuple[re.Pattern[str], Words], ...] = tuple(
     (re.compile(pattern), words)
     for pattern, words in (
+        # Robot B's Gold's Clock (GC-3): its one BUY of the day, and its close
+        (r"in the whole first minute after 11:00 New York (.*)", _whole_minute),
+        (
+            r"(?:its one try|none of its \d+ tries) in the first minute after 11:00 New York",
+            "its BUY did not go through in its first minute, so there is none that day",
+        ),
+        (r"gold was closed at 11:00 New York \((.*)\)", "gold was closed at its hour ({0})"),
+        (
+            r"the program did not look in the first minute",
+            "the system did not look in its first minute (it was stopped, or busy)",
+        ),
+        (
+            r"its time is out, and .* shows no fresh gold price",
+            "its time is out, but its terminal shows no fresh price to close at: it tries again "
+            "every minute",
+        ),
+        (r"stored gold price the risk checks read", "the price its checks read was not fresh"),
         # What stops it whatever the market does
         (r"news window", _news),
         (r"news calendar ends", "the news calendar has ended: next year's dates are needed"),
@@ -148,7 +169,7 @@ _RULES: tuple[tuple[re.Pattern[str], Words], ...] = tuple(
         (r"no current \S+ price|no fresh gold price", "no fresh price from the broker"),
         # Its open trades
         (
-            r"holds one trade at a time, and one is open",
+            r"holds one trade at a time, and one is (?:still )?open",
             "it has a trade open, and it holds one at a time",
         ),
         (

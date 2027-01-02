@@ -32,12 +32,21 @@ from cosmic.core.logs import get_logger
 from cosmic.core.money import ZERO
 from cosmic.db.schema_execution import approval_packets, fills, orders, trade_intents
 from cosmic.db.schema_gold import gold_hfm_decisions
-from cosmic.gold import odds, robot_setup, sim, trend_buy, trend_cd, trend_test
+from cosmic.gold import (
+    golds_clock,
+    golds_clock_view,
+    odds,
+    robot_setup,
+    sim,
+    trend_buy,
+    trend_cd,
+    trend_test,
+)
 from cosmic.market import data as md
 from cosmic.reporting import autopsy_facts, morning, size
 from cosmic.reporting.autopsy import HOLES, in_r, lasted, ounces, signed, usd, utc
 from cosmic.reporting.robot_panel import OpenTrade, open_trades
-from cosmic.trading import news
+from cosmic.trading import mandates, news
 from cosmic.trading.accounts import Account, get_account
 
 log = get_logger(__name__)
@@ -75,6 +84,16 @@ class Watched:
     @property
     def buy(self) -> bool:
         return self.trade.side == "BUY"
+
+    @property
+    def tag(self) -> str:
+        """Beside its heading: its rule's label in short; "" for a rule without one."""
+        return golds_clock_view.tag_of(self.rule)
+
+    @property
+    def label(self) -> str:
+        """What its rule is called wherever it is shown; "" for a rule without a label."""
+        return golds_clock_view.label_of(self.rule)
 
     @property
     def planned_stop(self) -> Decimal | None:
@@ -147,6 +166,8 @@ class Watched:
     @property
     def chance(self) -> odds.Odds | str:
         """What became of its rule's past trades that stood here, or why that is not known."""
+        if self.rule == mandates.GOLD_CLOCK:
+            return f"{golds_clock.NO_EVIDENCE}, and no record of its trades once they are open"
         if self.rule not in odds.RULES:
             return "its rule has a record for a new trade only, not for one already open"
         if self.trade.stop is None or self.trade.stop != self.planned_stop:
@@ -280,7 +301,7 @@ async def of(
                 low=went.low,
                 high=went.high,
                 holes=Decimal(went.minutes) < whole * autopsy_facts.WHOLE,
-                why=autopsy_facts.why(r if r.bar is not None else None, r),
+                why=autopsy_facts.why(spec.rule, r if r.bar is not None else None, r),
                 details=r.details or {},
                 risk_pct=size.number((r.risk or {}).get("estimated_max_loss_pct_of_equity")),
                 guard=(guards or {}).get(h.intent_id),
@@ -380,9 +401,11 @@ def gap(w: Watched) -> str:
     return f"{w.price.spread:,.2f} USD{then}"
 
 
-def _ends(w: Watched, clock: Callable[[datetime], str]) -> str:
-    """When its rule closes it whatever its result (Robots A, C and D: after 24 hours; Robot B's
-    rule has no such limit)."""
+def ends(w: Watched, clock: Callable[[datetime], str]) -> str:
+    """When its rule closes it whatever its result (Robots A, C and D: after 24 hours; Gold's
+    Clock: at 02:00 New York; Robot B's old rule has no such limit)."""
+    if w.rule == mandates.GOLD_CLOCK:
+        return f"; its robot closes it at {clock(golds_clock.close_time(w.opened))} at the latest"
     if w.rule not in odds.RULES:
         return ""
     at = w.opened + trend_buy.HOLD
@@ -405,6 +428,7 @@ def told(w: Watched, clock: Callable[[datetime], str]) -> list[tuple[str, str]]:
     if risk is not None:
         sized.append(f"{usd(risk)} to lose at its stop (1 R{share})")
     lines = [
+        *([("Its rule", w.label)] if w.label else []),
         ("Entry and price now", f"{entry}, {out}"),
         ("Its stop", level(w, w.trade.stop, w.to_stop)),
         ("Its target", level(w, w.trade.take_profit, w.to_target)),
@@ -413,7 +437,7 @@ def told(w: Watched, clock: Callable[[datetime], str]) -> list[tuple[str, str]]:
         ("Price gap (spread) now", gap(w)),
         (
             "Open since",
-            f"{clock(w.opened)}, {lasted(w.open_for)}{_ends(w, clock)}",
+            f"{clock(w.opened)}, {lasted(w.open_for)}{ends(w, clock)}",
         ),
         ("Why it opened", w.why),
         ("Its size", "; ".join(sized)),
@@ -424,7 +448,7 @@ def told(w: Watched, clock: Callable[[datetime], str]) -> list[tuple[str, str]]:
         ("Chance when it opened", size.chance(w.details) or "none on record"),
         (
             "Volatility when it opened",
-            size.volatility(w.rule in odds.RULES, w.one_r) or UNSAID,
+            size.volatility(w.rule in odds.RULES, w.one_r, w.details) or UNSAID,
         ),
         (
             "Its demo's money",
@@ -435,7 +459,8 @@ def told(w: Watched, clock: Callable[[datetime], str]) -> list[tuple[str, str]]:
         ),
     ]
     if w.guard is not None:
-        lines.insert(3, ("At the broker", ("WARNING: " if w.guard[1] else "") + w.guard[0]))
+        at = [name for name, _ in lines].index("So far")
+        lines.insert(at, ("At the broker", ("WARNING: " if w.guard[1] else "") + w.guard[0]))
     return lines
 
 

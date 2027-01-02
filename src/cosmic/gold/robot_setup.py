@@ -150,6 +150,12 @@ class Spec:
     profile: trend_cd.RobotProfile | None = None  # Robots C and D (S151d), Gold's Clock (GC-2)
 
     @property
+    def follows_a(self) -> bool:
+        """Robot A's rule at its own shares (Robots C and D): it decides at Robot A's price, and
+        closes as Robot A does. Gold's Clock has a rule and a price of its own."""
+        return self.profile is not None and not self.profile.clock
+
+    @property
     def gold(self) -> str:
         return homes.EXNESS_GOLD if self.broker == "Exness" else homes.HFM_GOLD
 

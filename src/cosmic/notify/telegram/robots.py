@@ -40,6 +40,7 @@ from cosmic.gold import (
     cent_book,
     controls,
     edge,
+    golds_clock_view,
     hfm_demo,
     learning,
     loss_lock,
@@ -350,7 +351,7 @@ async def _last_size(conn: AsyncConnection, m: mandates.Mandate) -> dict[str, An
 
 
 def share_state(st: trend_cd.Standing, ctl: controls.Controls | None, *, held: bool = False) -> str:
-    """Robot C's or D's state while its status is RUNNING, with all that stops it now. ``held``:
+    """A share robot's state while its status is RUNNING, with all that stops it now. ``held``:
     it holds a trade (its result still decides what is left of the day)."""
     if ctl is None:
         return "RUNNING, but its controls are missing: it opens nothing"
@@ -376,13 +377,15 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
     if not running:
         setup = await robot_setup.status(conn, now, spec)
         said = f"🤖 {spec.name} · {spec.broker} demo · {setup.stage}\n{setup.text}."
+        if spec.profile is not None and spec.profile.clock:
+            said += f"\n{golds_clock_view.label()}."
         if spec.profile is not None and setup.stage == "READY":  # as on its card
             refused = await trend_cd_start.refusal(conn, now, spec)
             if refused is not None:  # e.g. a trade still open after OFF
                 said += f"\nSTART is refused now: {refused}."
         own = await robot_setup.own_account(conn, spec) if spec.profile is None else None
         lock = await loss_lock.of(conn, own) if own is not None else None
-        if lock is not None:  # Robots A and B: their START does not look at it
+        if lock is not None:  # Robot A: its START does not look at it
             said += f"\nA START would open nothing: {lock.words}."
         return said
     m = running[0]
@@ -391,7 +394,7 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
     st = await trend_cd.standing(conn, p, account, m, now) if p is not None else None
     home = home_of(account)
     inst = await md.instrument_by_key(conn, home.gold)
-    if p is not None:  # Robots C and D: at the price they decide at
+    if spec.follows_a:  # Robots C and D: at the price they decide at
         price = await trend_cd_step.price_of(conn, trend_cd_step.home_of(account), now)
     else:
         price = await sim.price_now(conn, now, bridge=home.prices, symbol=home.symbol)
@@ -402,7 +405,7 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
     status = ctl.status if ctl is not None else controls.RUNNING
     why_status = f" ({ctl.status_reason})" if ctl is not None and status != controls.RUNNING else ""
     balance, equity, fresh = await _balance(conn, account.broker_adapter, now)
-    # Robots A and B: their account's lock (R08); C's and D's is in ``share_state``
+    # Robot A: its account's lock (R08); a share robot's is in ``share_state``
     lock = await loss_lock.of(conn, account.id) if st is None else None
     if lock is not None:  # before a reason, so that a long one never cuts it off
         status = f"{status}, {lock.state}"
@@ -412,6 +415,8 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
         if status == controls.RUNNING:
             status = short(share_state(st, ctl, held=bool(held)), LINE_WIDTH)
     lines = [f"🤖 {spec.name} · {spec.broker} demo · {status}{why_status}"]
+    if p is not None and p.clock:
+        lines.append(f"{golds_clock_view.label()}. Next BUY {golds_clock_view.next_words(now)}")
     money = f"Balance {usd(balance)} USD" if balance is not None else "Balance not reported"
     if equity is not None and balance is not None and _dec(equity) != _dec(balance):
         money += f" · equity {usd(equity)}"

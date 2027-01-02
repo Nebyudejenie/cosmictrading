@@ -244,11 +244,9 @@ class Board:
 
     @property
     def share(self) -> mandates.ShareRobot | None:
-        """Robot C's or D's settings when this is its own demo, running or not; else None."""
-        key = mandates.ROBOT_CD_BY_ADAPTER.get(
-            (self.account.broker_adapter if self.account is not None else None) or ""
-        )
-        return mandates.ROBOTS_CD[key] if key is not None else None
+        """A share robot's settings when this is its own demo, running or not; else None."""
+        key = mandates.own_rule(self.account.broker_adapter if self.account is not None else None)
+        return mandates.SHARE_ROBOTS[key] if key is not None else None
 
     @property
     def lost_total(self) -> Decimal:
@@ -257,7 +255,7 @@ class Board:
 
     @property
     def rule_on(self) -> str:
-        """Its rule and the bars it runs on, in words; Robots C's and D's rule names its own."""
+        """Its rule and the bars it runs on, in words; a share robot's rule names its own."""
         return self.rule if self.share is not None else f"{self.rule} on {self.bars}"
 
     @property
@@ -355,10 +353,10 @@ async def build(conn: AsyncConnection, now: datetime, account: str | None = None
     )
     await _trades(conn, board, acct, now)
     if m is not None:
-        if board.share is None:  # Robots C and D never trade at half size, and have no care level
+        if board.share is None:  # a share robot never trades at half size, and has no care level
             board.sizing = await mandates.sizing_now(conn, m)
             board.watch = await watch_list(conn, m, acct, now, board.open)
-        else:  # nor is there a level to watch: they read their own candles
+        else:  # nor is there a level to watch: it reads its own candles, or the clock
             board.care = None
     else:
         board.ended = latest[0] if latest else None
@@ -376,7 +374,9 @@ async def running(conn: AsyncConnection, now: datetime) -> list[dict[str, str]]:
                 "alias": a.alias,
                 "account_ref": account_ref(a.alias, a.kind, a.broker_adapter),
                 # as ``Board.rule_on``
-                "rule_on": rule if m.strategy_key in mandates.ROBOTS_CD else f"{rule} on {m.bars}",
+                "rule_on": rule
+                if m.strategy_key in mandates.SHARE_ROBOTS
+                else f"{rule} on {m.bars}",
             }
         )
     return out

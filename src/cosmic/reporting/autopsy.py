@@ -141,6 +141,7 @@ class Facts:
     stalls: tuple[str, ...] = ()
     day: Day | None = None
     sized: str = ""  # why it was that big, as its robot recorded it (TM-1)
+    rule: str = ""  # which of its robot's rules, for the robot that has had two (GC-3)
 
     @property
     def closed(self) -> datetime:
@@ -561,6 +562,7 @@ def told(t: Facts, clock: Callable[[datetime], str] = utc) -> list[tuple[str, st
         else "; no commission or swap"
     )
     return [
+        *([("Its rule", t.rule)] if t.rule else []),
         ("Decision", _decision(t)),
         *([("Its size", t.sized)] if t.sized else []),
         ("Market at entry", market(t.bid, t.ask, t.session, t.trends, t.gap)),

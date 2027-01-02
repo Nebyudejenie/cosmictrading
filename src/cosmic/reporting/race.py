@@ -38,10 +38,18 @@ from cosmic.core.money import ZERO
 from cosmic.db.schema import notifications
 from cosmic.db.schema_execution import fills, orders, post_trade_reviews, trading_mandates
 from cosmic.db.schema_trading import equity_snapshots
-from cosmic.gold import controls, hfm_demo, loss_lock, robot_setup, sim, trend_cd
+from cosmic.gold import (
+    controls,
+    golds_clock,
+    hfm_demo,
+    loss_lock,
+    robot_setup,
+    sim,
+    trend_cd,
+)
 from cosmic.notify.telegram.robots import short
 from cosmic.reporting import morning
-from cosmic.trading import queries
+from cosmic.trading import mandates, queries
 from cosmic.trading.accounts import Account, get_account
 from cosmic.trading.brokers import mt5_bridge
 from cosmic.trading.context_builder import RESTART_SETTLE, books_now
@@ -257,7 +265,7 @@ async def _not_trading(
     """Why it is not trading now; None when it runs."""
     runs = await robot_setup.running(conn, now, spec)
     ctl = await controls.get(conn, runs[0].id) if runs else None
-    locked = await loss_lock.of(conn, account.id)
+    locked = await loss_lock.of(conn, account.id, spec.rule)
     if ctl is None:
         return "switched off" if locked is None else f"switched off; {locked.words}"
     if ctl.status == controls.LOSS_LIMIT:
@@ -450,18 +458,26 @@ def message(
     risks = " and ".join(
         f"{p.robot[-1]} {p.risk_pct.normalize():f} %" for p in (trend_cd.ROBOT_C, trend_cd.ROBOT_D)
     )
+    b = "B has its own rule."
+    clock_rule = mandates.GOLD_M1 in mandates.ENDED_RULES  # GC-3
+    if clock_rule:
+        b = (
+            f"B buys once a day by the clock and risks {trend_cd.ROBOT_B_CLOCK.risk_pct} % "
+            f"({golds_clock.NO_EVIDENCE})."
+        )
     tail += [
         "Change: what the closed trades made of the money it started with. Fall: the deepest fall "
         "below its best so far. Amounts in USD.",
         *(
             (
                 f"A, C and D follow the same signals: A risks the least on a trade, {risks} of "
-                "the balance. B has its own rule.",
+                f"the balance. {b}",
                 "Demo accounts, virtual money: the race shows what more risk does, not that a "
                 "rule earns.",
             )
             if racing
             else (
+                *((b,) if clock_rule and any(r.robot == "B" for r in rows) else ()),
                 "Robots C and D join when you press their START: every robot is then counted from "
                 "the first of the two.",
                 "Demo accounts, virtual money: it shows what each has done, not that a rule earns.",

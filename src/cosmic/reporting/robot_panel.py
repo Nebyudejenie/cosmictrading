@@ -342,8 +342,15 @@ class Panel:
     news_next: str | None = None
     news_rule: str = news.RULE
     # S151e: the robots with a run that this cockpit does not show (their name, their card's
-    # anchor): Robots A, C and D. Its tiles are Robot B's; it only points to their cards
+    # anchor): Robots A, C and D, and since GC-3 Robot B with Gold's Clock. Its tiles are the
+    # 1-minute rule's; it only points to their cards
     others: list[tuple[str, str]] = field(default_factory=list)
+
+    @property
+    def one_minute(self) -> bool:
+        """Whether Robot B's 1-minute rule can still trade (GC-3): closed, its model says nothing
+        of any robot, and only its record stays."""
+        return mandates.GOLD_M1 not in mandates.ENDED_RULES
 
 
 async def open_trades(
