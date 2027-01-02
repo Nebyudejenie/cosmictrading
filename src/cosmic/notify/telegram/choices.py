@@ -20,12 +20,12 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.audit.service import record
+from cosmic.core.clock import ADDIS
 from cosmic.core.ids import uuid7
 from cosmic.db.schema import notifications, telegram_alert_prefs
 from cosmic.identity.service import Principal
 from cosmic.notify import categories
 from cosmic.notify.categories import LESSONS, MUTED, QUIET, RACE, REPORTS, SWITCHES, TRADES
-from cosmic.reporting.hfm_home import ADDIS
 
 SUMMARY = "quiet_summary"
 OFF = "off"

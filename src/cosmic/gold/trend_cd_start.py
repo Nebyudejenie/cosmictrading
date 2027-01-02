@@ -1,5 +1,6 @@
-"""The owner's START, OFF, PAUSE and RESUME for Robots C and D (S151e, ADR-061), each in its
-caller's one transaction: a refusal anywhere undoes all of it.
+"""The owner's START, OFF, PAUSE and RESUME for Robots C and D (S151e, ADR-061) and for Robot B's
+Gold's Clock (GC-2, ADR-065), each in its caller's one transaction: a refusal anywhere undoes all of
+it.
 
 - **START** (their code, the route's) takes its demo's whole balance, writes that demo's own limits,
   its mandate and its rules (``trend_cd.start``), and counts its best from now. It is refused while
@@ -9,9 +10,11 @@ caller's one transaction: a refusal anywhere undoes all of it.
   switched OFF first: a repeated START would restart the best its stop for good counts from.
 - **PAUSE and OFF** (no code: they only take risk away) withdraw an entry not sent yet before
   anything audited is written, the order a send takes its locks in (``trend_test.latch``).
+- **Gold's Clock** is refused a START while its demo is too small for its smallest trade, and its
+  first START begins the count of losing trades in a row again (``context_builder.counted``).
 
 ``refusal`` says why START would be refused now: its card shows it, START asks it again under its
-locks. Robots A and B are never read or touched here."""
+locks. Robot A, and Robot B's 1-minute rule, are never read or touched here."""
 
 from __future__ import annotations
 
@@ -29,7 +32,7 @@ from cosmic.core.errors import ConflictError
 from cosmic.core.money import ZERO
 from cosmic.db.schema_execution import trade_intents
 from cosmic.db.schema_trading import accounts, bridge_state
-from cosmic.gold import controls, hfm_demo, robot_setup, trend_cd
+from cosmic.gold import controls, golds_clock_step, hfm_demo, robot_setup, trend_cd
 from cosmic.gold.robot_setup import Spec
 from cosmic.identity.service import Principal
 from cosmic.market import data as md
@@ -56,13 +59,13 @@ def near_a_close(now: datetime) -> bool:
 
 def _profile(spec: Spec) -> trend_cd.RobotProfile:
     if spec.profile is None:
-        raise ConflictError(f"{spec.name} is not Robot C or Robot D")
+        raise ConflictError(f"{spec.name} has no START of its own card")
     return spec.profile
 
 
 async def refusal(conn: AsyncConnection, now: datetime, spec: Spec) -> str | None:
     """Why START would be refused now, in the owner's words, or None. Read only, no locks. What
-    START alone can judge (the books against Exness's balance, ``near_a_close``) is not here."""
+    START alone can judge (``near_a_close``) is not here."""
     p, name = _profile(spec), spec.name
     if spec not in robot_setup.robots():
         return f"{name} starts only while the gold prices are Exness's"
@@ -87,7 +90,7 @@ async def refusal(conn: AsyncConnection, now: datetime, spec: Spec) -> str | Non
         return (
             f"a trade of {name} is still open: it keeps the stop-loss and target Exness holds, "
             "and START works once it is closed"
-            + ("" if runs else " (after OFF its 24-hour exit no longer runs)")
+            + ("" if runs else f" (after OFF its {p.way_out} no longer runs)")
         )
     problem = await connections.entry_problem(conn, spec.bridge, now)
     if problem is not None:
@@ -104,16 +107,30 @@ async def refusal(conn: AsyncConnection, now: datetime, spec: Spec) -> str | Non
     at_broker = (snap or {}).get("account") or {}
     if at_broker.get("positions_total") or at_broker.get("orders_total"):
         return f"a trade or an order is open on {name}'s demo at Exness: wait until it closes"
+    if p.clock:  # first: it names the balance to set
+        small = await golds_clock_step.too_small(conn, inst, balance, now)
+        if small is not None:
+            return small
     try:
         trend_cd.terms_for(p, balance)
         _, policy = await active_policy(conn)
     except ConflictError as exc:
         return str(exc)
-    _, streak = await context_builder.loss_history(conn, account.id)
+    fresh = context_builder.fresh_count(account)
+    _, streak = await context_builder.loss_history(conn, account.id, fresh=fresh)
+    if await context_builder.counts_afresh(conn, account.id, p.key):
+        streak = 0  # this START begins the count again
     if streak >= policy.max_loss_streak:
         return (
             f"{streak} losing trades in a row: the account's lock (your limit is "
             f"{policy.max_loss_streak}) stays on this demo, so a new START could not trade"
+        )
+    quote = account.base_currency
+    held = books.get(("CASH", quote), ZERO) + books.get(("UNMANAGED", quote), ZERO)
+    if balance != held and await venue_balance.gap(conn, account) is None:
+        return (  # START takes over a balance the owner changed once that check has seen it
+            f"{name}'s demo holds {balance:,.2f} {quote} at Exness and {held:,.2f} in the books: "
+            "they are compared every 5 minutes, and START works after the next comparison"
         )
     return None
 
@@ -121,11 +138,11 @@ async def refusal(conn: AsyncConnection, now: datetime, spec: Spec) -> str | Non
 async def withdraw_first(
     conn: AsyncConnection, ms: Sequence[mandates.Mandate], why: str, now: datetime
 ) -> None:
-    """Every OFF's first step, before anything audited is written: the entries of Robots C and D
-    among these runs that are not sent yet are withdrawn. Other robots' runs are left as they are.
+    """Every OFF's first step, before anything audited is written: the entries of the robots started
+    here among these runs that are not sent yet are withdrawn. Other runs are left as they are.
     All of them before the first run ends: an audit record written in between would be held while
     waiting for an entry being sent, which waits for the audit chain (a deadlock)."""
-    mine = [m for m in ms if m.strategy_key in mandates.ROBOTS_CD]
+    mine = [m for m in ms if m.strategy_key in mandates.SHARE_ROBOTS]
     for m in mine:
         await controls.decision_locks(conn, m.id)
     if len(mine) > 1:  # both robots' entries in one pass by id, as the expiry sweep locks them
@@ -198,7 +215,7 @@ async def _start(
         actor=principal.actor,
         now=now,
         clock=clock,
-        why=f"{spec.name}'s START, the owner's request of 2026-12-22",
+        why=f"{spec.name}'s START, {p.decided}",
     )
     for m in runs:  # stopped for good (``refusal``): it ends, so its successor counts afresh
         ctl = await controls.get(conn, m.id)
@@ -231,8 +248,8 @@ async def _to_end(
     now: datetime,
     again: str,
 ) -> list[mandates.Mandate]:
-    """The runs a stop ends, read again under their locks until those of Robots C and D no longer
-    change (their entries not sent yet withdrawn): a START committing meanwhile is waited for, by
+    """The runs a stop ends, read again under their locks until those of the robots started here no
+    longer change (their entries not sent yet withdrawn): a START committing meanwhile is waited, by
     its old run's locks or, with no run on that account (``homes``), by the account's row. So no
     stop answers as done while the robot runs on in a new run.
 
@@ -245,7 +262,7 @@ async def _to_end(
     before: list[uuid.UUID] | None = None
     for _ in range(3):
         runs = await read()
-        mine = [m for m in runs if m.strategy_key in mandates.ROBOTS_CD]
+        mine = [m for m in runs if m.strategy_key in mandates.SHARE_ROBOTS]
         if [m.id for m in mine] == before:
             return runs
         before = [m.id for m in mine]
@@ -259,7 +276,7 @@ async def _to_end(
 
 async def off(conn: AsyncConnection, *, spec: Spec, principal: Principal, now: datetime) -> None:
     """OFF: its run ends, an entry not sent yet is withdrawn. An open trade keeps the stop-loss and
-    target Exness holds; its 24-hour exit no longer runs."""
+    target Exness holds; its rule's own close (``RobotProfile.way_out``) no longer runs."""
     _profile(spec)
     home = await robot_setup.own_account(conn, spec)
     again = f"{spec.name}'s run changed at this moment: press OFF again"
@@ -280,7 +297,7 @@ async def runs_to_stop(
     conn: AsyncConnection, now: datetime, why: str, account_id: uuid.UUID | None = None
 ) -> list[mandates.Mandate]:
     """For the auto-trader page's "Stop" of one account, or of every one: the active runs to end,
-    every robot's; those of Robots C and D as OFF finds them. Robots A's and B's are only read."""
+    every robot's; those of the robots started here as OFF finds them. The others are only read."""
     homes = [
         home
         for s in robot_setup.robots()
@@ -296,7 +313,7 @@ async def runs_to_stop(
             if account_id in (None, m.account_id)
         ]
 
-    again = "Robot C's or D's run changed at this moment: press Stop again"
+    again = "a robot's run changed at this moment: press Stop again"
     return await _to_end(conn, read, homes, why, now, again)
 
 
@@ -314,7 +331,7 @@ async def _locked_run(
 
 
 async def pause(conn: AsyncConnection, *, spec: Spec, principal: Principal, now: datetime) -> None:
-    """PAUSE: no new entry, and one not sent yet is withdrawn; its 24-hour exit still runs. One
+    """PAUSE: no new entry, and one not sent yet is withdrawn; its rule's own close still runs. One
     paused or stopped for good already keeps its status and its reason."""
     m, ctl = await _locked_run(conn, now, spec)
     if ctl.status != controls.RUNNING:

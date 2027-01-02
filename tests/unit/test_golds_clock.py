@@ -176,12 +176,40 @@ def test_its_looks_are_in_the_first_minute_after_11_only() -> None:
     assert {looks[s] for s in range(35, 50)} == {eleven + timedelta(seconds=35)}
     assert {looks[s] for s in range(50, 60)} == {eleven + timedelta(seconds=50)}
     assert all(looks[s] is None for s in range(60, 75))
-    found = [x for x in looks.values() if x is not None]
-    assert [clock.last_look(x) for x in sorted(set(found))] == [False, False, False, True]
+    found = sorted({x for x in looks.values() if x is not None})
+    assert found == [eleven + timedelta(seconds=s) for s in clock.LOOKS] and len(found) == 4
     assert clock.buy_look(_utc("2027-01-02 16:00:05")) is None  # a Saturday
     assert clock.buy_look(_utc("2027-01-03 16:00:05")) is None  # a Sunday
     assert clock.buy_look(_utc("2027-07-05 15:00:05")) is not None  # a holiday: its price tells
     assert clock.buy_look(_utc("2027-07-06 16:00:05")) is None  # noon in summer
+
+
+def test_it_closes_at_each_look_of_02_00_then_once_a_minute() -> None:
+    for two in (_utc("2027-01-05 07:00"), _utc("2027-07-06 06:00")):  # winter and summer
+        its = {s: clock.close_look(two + timedelta(seconds=s)) for s in range(60)}
+        assert all(its[s] is None for s in range(5))
+        assert {s: x for s, x in its.items() if s >= 5} == {
+            s: two + timedelta(seconds=max(x for x in clock.LOOKS if x <= s)) for s in range(5, 60)
+        }
+        for minutes in (-1, 1, 9, 539, 540, 541, 600):  # 11:00 New York is one of them
+            at = two + timedelta(minutes=minutes)
+            once = {s: clock.close_look(at + timedelta(seconds=s)) for s in range(60)}
+            assert all(once[s] is None for s in range(20)), minutes
+            assert {once[s] for s in range(20, 60)} == {at + timedelta(seconds=20)}
+
+
+def test_a_day_is_settled_from_11_01_until_it_ends() -> None:
+    for day, eleven, ends in (
+        (date(2027, 1, 4), _utc("2027-01-04 16:00"), _utc("2027-01-04 22:00")),
+        (date(2027, 7, 6), _utc("2027-07-06 15:00"), _utc("2027-07-06 21:00")),
+        (date(2027, 1, 8), _utc("2027-01-08 16:00"), _utc("2027-01-08 22:00")),  # a Friday
+    ):
+        assert clock.day_to_settle(eleven + timedelta(seconds=59)) is None
+        assert clock.day_to_settle(eleven + clock.TRY_FOR) == day
+        assert clock.day_to_settle(ends - timedelta(seconds=1)) == day
+        assert clock.day_to_settle(ends) is None  # the next day's, or the weekend's
+    for weekend in ("2027-01-02 18:00", "2027-01-03 18:00"):
+        assert clock.day_to_settle(_utc(weekend)) is None
 
 
 # --- its stop -------------------------------------------------------------------------------

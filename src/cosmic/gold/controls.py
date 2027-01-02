@@ -650,11 +650,17 @@ async def decision_locks(conn: AsyncConnection, mandate_id: uuid.UUID) -> None:
 
 
 async def withdraw_entries(
-    conn: AsyncConnection, m: mandates.Mandate, why: str, now: datetime
+    conn: AsyncConnection,
+    m: mandates.Mandate,
+    why: str,
+    now: datetime,
+    *,
+    effects: tuple[str, ...] = ("OPEN", "INCREASE"),
 ) -> int:
     """This robot's entries not yet sent to HFM are withdrawn (their approval revoked, the
     proposal blocked); an entry already on its way finishes as HFM answers (immediate or
-    cancel), and its position is then closed like the others.
+    cancel), and its position is then closed like the others. ``effects``: its own closes instead
+    (GC-2, Gold's Clock, which decides a close anew at a fresh price).
 
     The locks follow the one order every writer of an entry and its approval keeps (S139a,
     Qodo's second and third reviews): the authority state shared (the emergency stop holds it
@@ -668,7 +674,7 @@ async def withdraw_entries(
             select(trade_intents.c.id)
             .where(
                 trade_intents.c.account_id == m.account_id,
-                trade_intents.c.effect.in_(["OPEN", "INCREASE"]),
+                trade_intents.c.effect.in_(effects),
                 trade_intents.c.status.in_(WAITING),
                 trade_intents.c.details["mandate_id"].astext == str(m.id),
             )

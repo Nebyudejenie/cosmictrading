@@ -16,8 +16,8 @@ from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from cosmic.core.clock import ADDIS
 from cosmic.core.config import Settings
-from cosmic.reporting.hfm_home import ADDIS
 
 Button = tuple[str, str]  # (label, callback_data)
 
