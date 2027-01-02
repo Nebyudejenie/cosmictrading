@@ -65,6 +65,7 @@ ROBOT_NAMES = {
     mandates.GOLD_M1: "Robot B (demo)",
     mandates.GOLD_TREND_C: "Robot C (demo 4)",  # S151c: Robots C and D, Exness only
     mandates.GOLD_TREND_D: "Robot D (demo 5)",
+    mandates.GOLD_CLOCK: "Robot B (demo)",  # GC-1: its new rule, Gold's Clock, Exness only
 }
 
 
@@ -75,6 +76,7 @@ EXNESS_NAMES = {
     # S151c: Robots C and D on their own Exness Pro demos, terminals 4 and 5.
     mandates.GOLD_TREND_C: "Robot C (Exness demo 4)",
     mandates.GOLD_TREND_D: "Robot D (Exness demo 5)",
+    mandates.GOLD_CLOCK: "Robot B (Exness demo 1)",  # GC-1, on the demo its 1-minute rule had
 }
 
 

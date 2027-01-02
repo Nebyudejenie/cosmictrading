@@ -128,6 +128,21 @@ def test_each_year_has_its_holidays_in_order() -> None:
             assert a.end <= b.start
 
 
+def test_the_days_gold_does_not_trade_at_all() -> None:
+    """GC-1, for Robot B's clock: of every day of these years, only the weekends and the days a
+    closing covered from the evening before to 17:00 have no trading; a day it stopped early has."""
+    day, last = date(2021, 9, 1), date(2026, 12, 28)
+    closed = 0
+    while day <= last:
+        evening, end = ny(f"{day - timedelta(days=1)} 18:00"), ny(f"{day} 17:00")
+        covered = any(stopped <= evening and end <= opened for _, stopped, opened in _closings())
+        assert holidays.trades_on(day) == (day.weekday() < 5 and not covered), day
+        closed += day.weekday() < 5 and covered
+        day += timedelta(days=1)
+    assert closed == 15  # Christmas 6, New Year's Day 4, Good Friday 5
+    assert not holidays.trades_on(date(2027, 1, 1)) and holidays.trades_on(date(2027, 1, 4))
+
+
 def test_the_next_ones() -> None:
     """New Year 2027: from Thursday 22:00 UTC to Sunday 23:00 UTC."""
     found = holidays.at(datetime(2027, 1, 1, 12, 0, tzinfo=UTC))

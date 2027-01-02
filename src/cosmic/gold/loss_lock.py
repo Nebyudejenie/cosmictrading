@@ -87,7 +87,7 @@ async def of(conn: AsyncConnection, account_id: uuid.UUID) -> Locked | None:
         return None
     r, p = post_trade_reviews.c, risk_policies.c
     reviews = post_trade_reviews.join(trade_intents, trade_intents.c.id == r.intent_id)
-    own = trade_intents.c.account_id == account_id
+    own = context_builder.counted(account_id)  # the trades R08 counts
     not_lost = (
         select(func.max(r.created_at))
         .select_from(reviews)

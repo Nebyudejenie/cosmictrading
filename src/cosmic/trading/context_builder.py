@@ -9,17 +9,28 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import desc, func, select
+from sqlalchemy import ColumnElement, and_, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.core.errors import ConflictError
 from cosmic.core.labels import DataLabel
 from cosmic.core.money import ZERO
 from cosmic.db.schema import incidents
-from cosmic.db.schema_execution import fills, post_trade_reviews, trade_intents
+from cosmic.db.schema_execution import (
+    fills,
+    post_trade_reviews,
+    trade_intents,
+    trading_mandates,
+)
 from cosmic.db.schema_execution import orders as orders_t
 from cosmic.db.schema_market import instruments
-from cosmic.db.schema_trading import equity_snapshots, ledger_entries, ledger_txns, positions
+from cosmic.db.schema_trading import (
+    accounts,
+    equity_snapshots,
+    ledger_entries,
+    ledger_txns,
+    positions,
+)
 from cosmic.market import data as md
 from cosmic.trading import ledger, live
 from cosmic.trading.accounts import Account
@@ -43,6 +54,9 @@ from cosmic.trading.risk.context import (
 NON_TERMINAL = frozenset(OrderStatus) - TERMINAL
 MARK_MAX_AGE_SECONDS = 300
 LIVE_QUOTE_MAX_ROUND_TRIP = timedelta(seconds=2)  # ADR-034: the venue answered quickly
+# The rule whose first START on a demo begins that demo's count of losing trades in a row again
+# (``counted``): Robot B's Gold's Clock (``mandates.GOLD_CLOCK``, which imports this module).
+FRESH_COUNT_RULE = "gold_clock"
 
 
 def venue_market(base: MarketState, quote: VenueQuote | None) -> MarketState:
@@ -118,6 +132,33 @@ async def money_restarted_at(
     return restarted
 
 
+def counted(account_id: uuid.UUID, before: datetime | None = None) -> ColumnElement[bool]:
+    """Which of an account's trades count in its losing trades in a row (R08, and the words of its
+    lock, ``gold.loss_lock``): all of them, of any rule; and on the demo where Gold's Clock has
+    started, only the trades entered from its FIRST start on (GC-1; the owner, 2027-01-01: "lock
+    count starts fresh with the new run").
+
+    Its first start, never a later one: OFF and a new START do not open a locked account. Never on
+    a real account: that rule is granted on Robot B's own demo only, and the kind is asked here
+    again. ``before``: as it stood then."""
+    start = (
+        select(func.min(trading_mandates.c.granted_at))
+        .join(accounts, accounts.c.id == trading_mandates.c.account_id)
+        .where(
+            trading_mandates.c.account_id == account_id,
+            trading_mandates.c.strategy_key == FRESH_COUNT_RULE,
+            accounts.c.kind == "SANDBOX",
+        )
+    )
+    if before is not None:
+        start = start.where(trading_mandates.c.granted_at <= before)
+    first = start.scalar_subquery()
+    return and_(
+        trade_intents.c.account_id == account_id,
+        or_(first.is_(None), trade_intents.c.created_at >= first),
+    )
+
+
 async def loss_history(
     conn: AsyncConnection,
     account_id: uuid.UUID,
@@ -133,7 +174,7 @@ async def loss_history(
     The highest snapshot counts from the money's latest restart (``money_restarted_at``, S100):
     the old money's best is no drawdown of the new money. Without it a demo set from 20,000 to
     100 read as 99.5 % below its best and refused every trade. The losing streak is the
-    trades' own and carries on."""
+    trades' own and carries on (``counted``: which trades)."""
     hwm_q = select(func.max(equity_snapshots.c.equity)).where(
         equity_snapshots.c.account_id == account_id
     )
@@ -145,7 +186,7 @@ async def loss_history(
     reviews_q = (
         select(post_trade_reviews.c.realized_pnl)
         .join(trade_intents, trade_intents.c.id == post_trade_reviews.c.intent_id)
-        .where(trade_intents.c.account_id == account_id)
+        .where(counted(account_id, before))
         .order_by(desc(post_trade_reviews.c.created_at))
         .limit(50)
     )

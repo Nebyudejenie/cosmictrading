@@ -12,8 +12,10 @@ New York, like after any daily break (on Sunday when the weekend followed):
 A holiday that falls on a Saturday is kept on the Friday before it, one on a Sunday on the Monday
 after. New Year's Day on a Saturday is not kept on the Friday: gold only stops earlier that day.
 
-For words and lights only: no robot, no check and no order asks it. They need a fresh price, and
-there is none while gold is closed. Pure."""
+For words and lights, and since GC-1 for one robot: Robot B's clock asks which days gold trades
+(``trades_on``), to know when its trade is due out and which day its stop was measured on; a fresh
+price always outweighs this calendar there (``golds_clock.must_close``). No check and no order asks
+it: they need a fresh price, and there is none while gold is closed. Pure."""
 
 from __future__ import annotations
 
@@ -105,3 +107,13 @@ def at(now: datetime) -> Holiday | None:
     year = now.astimezone(NEW_YORK).year
     near = (h for y in (year - 1, year, year + 1) for h in of(y))
     return next((h for h in near if h.start <= now < h.end), None)
+
+
+def trades_on(day: date) -> bool:
+    """Whether gold trades on that trading day (from 18:00 New York the evening before to 17:00):
+    a weekday that no holiday closes all of. On a day it stops early, it does."""
+    if day.weekday() > FRI:
+        return False
+    opens, ends = _at(day - DAY, OPENS), _at(day, STOPS)
+    near = (h for y in (day.year - 1, day.year, day.year + 1) for h in of(y))
+    return not any(h.start <= opens and ends <= h.end for h in near)

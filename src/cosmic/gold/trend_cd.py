@@ -9,10 +9,14 @@ balance a trade, never more than 200 USD; Robot D on terminal 5 risks 10 %, neve
 demo limits (80 %, 500,000 USD of gold an order, margin up to 100 x), never real money. The
 governor is off for both, and they stand apart from Robot A's pause and stops.
 
+Since GC-1 (ADR-065) Robot B's Gold's Clock has its limits here too: another rule
+(``golds_clock``), the same kind of limits, shares of its balance at each trade, at 00:00 UTC and
+below its best (``mandates.SHARE_ROBOTS``, the owner's plan of 2027-01-02).
+
 S151d's setup (``robot_setup``) reads the profiles, and ``terms_for`` to judge the money a demo
 opens with; their step (``trend_cd_step``, S151e) sizes and stops by it; the owner's START, OFF,
 PAUSE and RESUME are ``trend_cd_start``. What it holds, each piece pure and tested where it can be:
-- each robot's profile (``PROFILES``): its settings from ``mandates.ROBOTS_CD``, its demo's
+- each robot's profile (``PROFILES``): its settings from ``mandates.SHARE_ROBOTS``, its demo's
   name from the policy (``ROBOT_C_DEMO``, ``ROBOT_D_DEMO``) and its demo's own limits;
 - the terms its START grants (``terms_for``): its demo's whole balance as its money (as Robot
   A's START gives it all of its demo's, ``venue_balance.manage_all``), its USD cap as its loss a
@@ -40,6 +44,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -65,12 +70,15 @@ from cosmic.trading.policy import (
 CENT = Decimal("0.01")
 ZERO = Decimal(0)
 AMOUNT = Decimal(10_000)  # each demo's money when opened (the owner's request of 2026-12-22)
+CLOCK_AMOUNT = Decimal(50_000)  # Robot B's for Gold's Clock (their "yes to the plan", 2027-01-02)
+ROBOT_B_DEMO = "exness-demo-1"  # Robot B's own demo, open since December 2026
 MAX_MONEY = Decimal(1_000_000)  # the most a mandate's money may be (``MandateTerms.capital``)
 
 
 @dataclass(frozen=True)
 class RobotProfile:
-    """Everything that tells Robot C from Robot D (and both from Robot A)."""
+    """Everything that tells Robot C from Robot D (and both from Robot A), and the limits of
+    Robot B's Gold's Clock."""
 
     key: str  # its rule's key in the mandates
     robot: str  # its name in the robots' starts (migration 0045)
@@ -85,10 +93,18 @@ class RobotProfile:
     notional: Decimal  # its demo's gold an order, a position and in all, at most (R05 to R07)
     leverage: Decimal  # its demo's margin, x its equity (R06, R07)
     open_risk_pct: Decimal  # its demo's loss at once if every stop is hit, % of equity (R19)
+    a_day: int | None = None  # its trades a day at most; None: as many as its rule gives
+    amount: Decimal = AMOUNT  # what its demo should hold for its START
+    decided: str = "the owner's answers of 2026-12-22"  # whose limits these are, for the records
+
+    @property
+    def clock(self) -> bool:
+        """Gold's Clock: Robot B's own rule, not Robot A's."""
+        return self.key == mandates.GOLD_CLOCK
 
 
-def _profile(key: str, robot: str, alias: str, **own: Decimal) -> RobotProfile:
-    r = mandates.ROBOTS_CD[key]
+def _profile(key: str, robot: str, alias: str, **own: Any) -> RobotProfile:
+    r = mandates.SHARE_ROBOTS[key]
     return RobotProfile(
         key=key,
         robot=robot,
@@ -100,6 +116,7 @@ def _profile(key: str, robot: str, alias: str, **own: Decimal) -> RobotProfile:
         loss_cap=r.loss_cap,
         day_pct=r.day_pct,
         stop_pct=r.stop_pct,
+        a_day=r.a_day,
         **own,
     )
 
@@ -125,14 +142,28 @@ ROBOT_D = _profile(
     leverage=Decimal(100),
     open_risk_pct=Decimal(15),
 )
-PROFILES = {p.key: p for p in (ROBOT_C, ROBOT_D)}
+# Gold's Clock holds at most the gold its own balance can pay: its size sees to that at each trade
+# (``golds_clock_step``), and its demo's own limits stop it at START's 50,000 whatever its size
+# says. Its margin is the least the policy can write above none (2 x), never its limit.
+ROBOT_B_CLOCK = _profile(
+    mandates.GOLD_CLOCK,
+    "ROBOT_B",
+    ROBOT_B_DEMO,
+    notional=CLOCK_AMOUNT,
+    leverage=Decimal(2),
+    open_risk_pct=Decimal("0.75"),
+    amount=CLOCK_AMOUNT,
+    decided='the owner\'s "yes to the plan" of 2027-01-02',
+)
+PROFILES = {p.key: p for p in (ROBOT_C, ROBOT_D, ROBOT_B_CLOCK)}
 
 
 def profile_of(key: str) -> RobotProfile:
-    """Robot C's or Robot D's profile by its rule; any other rule is refused (fail closed)."""
+    """A share robot's profile by its rule (``mandates.SHARE_ROBOTS``); any other rule is refused
+    (fail closed)."""
     found = PROFILES.get(key)
     if found is None:
-        raise ConflictError(f"rule {key} is not Robot C's or Robot D's")
+        raise ConflictError(f"rule {key} has no limits of its own balance's shares")
     return found
 
 
@@ -142,24 +173,24 @@ def _share(money: Decimal, pct: Decimal) -> Decimal:
 
 def terms_for(p: RobotProfile, money: Decimal) -> mandates.MandateTerms:
     """What its START grants on its own demo: ``money``, its demo's whole balance (its grant
-    refuses any other amount), its USD cap as its loss a trade, one trade at a time, no daily
-    cap (its rule's own day), until stopped.
+    refuses any other amount), its USD cap as its loss a trade, one trade at a time, its rule's
+    own trades a day (Gold's Clock one, the others no cap), until stopped.
 
     - Its loss a trade is its cap, not its share of ``money``: its size takes its share of its
       balance at each trade (``size``), so a balance grown past START's risks up to its cap, as
       the owner's rule says (the review of S151c).
     - Its stored total is its whole money, a record of START only: the mandate's total stop does
-      not apply to Robots C and D (``Mandate.total_stops``), so only their own stop for good
-      (``breaker``, 50 % / 80 % below their best) ends them (the owner's answers of 2026-12-22).
-      Its money must still hold one full losing trade (the grant's own rule), so C starts with
-      200 or more and D with 1,000 or more.
+      not apply to these robots (``Mandate.total_stops``), so only their own stop for good
+      (``breaker``, 50 % / 80 % below their best, Gold's Clock's 15 %) ends them (the owner's
+      answers of 2026-12-22 and 2027-01-02). Its money must still hold one full losing trade (the
+      grant's own rule), so C starts with 200 or more and D with 1,000 or more.
     - Its daily term is a record of START only: its daily stop is its share of its balance at
       00:00 UTC (``day_room``, R08)."""
     per_trade = p.loss_cap
     if money > MAX_MONEY:
         raise ConflictError(
             f"{money:,.2f} is more than an auto-trader may manage ({MAX_MONEY:,.2f}): {p.label}'s "
-            "demo should hold about 10,000"
+            f"demo should hold about {p.amount:,.0f}"
         )
     if money < per_trade:
         raise ConflictError(
@@ -174,7 +205,8 @@ def terms_for(p: RobotProfile, money: Decimal) -> mandates.MandateTerms:
         strategy_key=p.key,
         instruments=(mandates.ROBOT_CD_GOLD,),
         max_loss_per_trade=per_trade,
-        max_trades_per_day=mandates.MONEY_TRADES_PER_DAY,  # kept as granted, never read
+        # without its own, kept as granted and never read
+        max_trades_per_day=p.a_day or mandates.MONEY_TRADES_PER_DAY,
         max_open_positions=1,
         daily_loss_limit=daily,
         days=mandates.UNTIL_STOPPED_DAYS,
@@ -233,8 +265,8 @@ async def own_limits(
         principal=principal,
         new_params=params,
         reason=(
-            f"{p.label} on its own demo ({p.alias}, {p.terminal}), the owner's answers of "
-            f"2026-12-22: for that demo account alone, new trades stop {p.stop_pct} % below its "
+            f"{p.label} on its own demo ({p.alias}, {p.terminal}), {p.decided}: "
+            f"for that demo account alone, new trades stop {p.stop_pct} % below its "
             f"best since this START and after losing {p.day_pct} % of its balance at 00:00 UTC in "
             f"a day; an order, a position and all its gold of up to {p.notional:,} USD, on margin "
             f"at up to {p.leverage} x its equity, {p.open_risk_pct} % of its equity at risk at "
@@ -358,7 +390,8 @@ def day_room(
 
 def breaker(p: RobotProfile, b: BelowBest) -> str | None:
     """Why it stops for good now: its demo's equity its stop-for-good % or more below its best
-    since START (C 50 %, D 80 %; the only stops that end it for good), or None."""
+    since START (C 50 %, D 80 %, Gold's Clock 15 %; the only stops that end it for good), or
+    None."""
     if b.pct < p.stop_pct:
         return None
     return (
