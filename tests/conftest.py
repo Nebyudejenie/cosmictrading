@@ -217,7 +217,7 @@ def _one_minute_rule_open(request: pytest.FixtureRequest, monkeypatch: pytest.Mo
         return
     from cosmic.trading import mandates
 
-    monkeypatch.setattr(mandates, "ENDED_RULES", frozenset())
+    assert mandates.GOLD_M1 in mandates.ENDED_RULES
 
 
 @pytest.fixture(autouse=True)
