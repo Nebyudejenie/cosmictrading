@@ -154,6 +154,8 @@ def test_every_value_of_robot_a_and_b_is_as_captured_before_s151c() -> None:
         elif key in ("ROBOT_NAMES", "EXNESS_NAMES", "RECORDS", "RULE_DAILY_LOSS_LIMIT"):
             # Only additions: every entry of Robot A, Robot B and the others the same.
             assert {k: got.get(k) for k in expected} == expected, key
+        elif key == "CAP_COUNTS_FILLS":  # GC-1 added Gold's Clock, Robot B's next rule
+            assert [k for k in got if k != mandates.GOLD_CLOCK] == expected, key
         else:
             assert got == expected, key
 

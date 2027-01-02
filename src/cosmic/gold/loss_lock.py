@@ -25,6 +25,7 @@ from cosmic.db.schema_execution import post_trade_reviews, trade_intents
 from cosmic.db.schema_trading import positions, risk_policies
 from cosmic.notify.outbox import notify_owners
 from cosmic.trading import context_builder
+from cosmic.trading.accounts import get_account
 from cosmic.trading.policy import active_policy
 
 
@@ -83,11 +84,16 @@ async def of(conn: AsyncConnection, account_id: uuid.UUID) -> Locked | None:
         return None
     limit = policy.max_loss_streak
     _, losses = await context_builder.loss_history(conn, account_id)
-    if losses < limit:
+    if losses < limit:  # nor by a count that began later (``fresh_count``)
         return None
+    fresh = context_builder.fresh_count(await get_account(conn, account_id=account_id))
+    if fresh:
+        _, losses = await context_builder.loss_history(conn, account_id, fresh=True)
+        if losses < limit:
+            return None
     r, p = post_trade_reviews.c, risk_policies.c
     reviews = post_trade_reviews.join(trade_intents, trade_intents.c.id == r.intent_id)
-    own = trade_intents.c.account_id == account_id
+    own = context_builder.counted(account_id, fresh=fresh)  # the trades R08 counts
     not_lost = (
         select(func.max(r.created_at))
         .select_from(reviews)

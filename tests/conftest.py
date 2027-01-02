@@ -199,6 +199,15 @@ def _hfm_code_on(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(exness_only, "HFM", True)
 
 
+@pytest.fixture
+def golds_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Robot B's rule is Gold's Clock, and its 1-minute rule is closed (``mandates.ENDED_RULES``):
+    asked for by the tests of that state (GC-1, ADR-065)."""
+    from cosmic.trading import mandates
+
+    monkeypatch.setattr(mandates, "ENDED_RULES", frozenset({mandates.GOLD_M1}))
+
+
 @pytest.fixture(autouse=True)
 def _robot_edges_measured_afresh() -> None:
     """Robot B's measured edge is kept for 10 minutes in the process (S137): each test measures

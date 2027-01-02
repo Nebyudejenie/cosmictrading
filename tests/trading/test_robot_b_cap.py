@@ -146,8 +146,9 @@ async def test_unfilled_expired_and_requoted_entries_never_count_toward_robot_b_
 
 
 def test_only_robot_b_s_rule_counts_fills() -> None:
-    """Every other rule's cap still counts its approved entries (the owner chose for Robot B)."""
-    assert frozenset({mandates.GOLD_M1}) == mandates.CAP_COUNTS_FILLS
+    """Every other rule's cap still counts its approved entries (the owner chose for Robot B).
+    GC-1: Robot B's rules are two now, and its Gold's Clock may take a few tries for its one."""
+    assert frozenset({mandates.GOLD_M1, mandates.GOLD_CLOCK}) == mandates.CAP_COUNTS_FILLS
 
 
 async def _entry_orders(db: Database, m: mandates.Mandate) -> int:

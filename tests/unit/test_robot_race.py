@@ -101,7 +101,7 @@ def test_the_four_side_by_side_the_furthest_ahead_first() -> None:
 
 def test_what_each_risks_is_said_from_their_own_profiles() -> None:
     risks = {p.robot[-1]: p.risk_pct for p in trend_cd.PROFILES.values()}
-    assert risks == {"C": D(2), "D": D(10)}
+    assert risks == {"B": D("0.5"), "C": D(2), "D": D(10)}
     assert "C 2 % and D 10 % of the balance" in race.message(FOUR, NOW)["text"]
 
 

@@ -448,8 +448,7 @@ def message(
     tail.append(f"Trades closed: {' · '.join(map(_trades, rows))}.")
     tail += [f"Robot {r.robot}: {r.note}." for r in rows if r.note]
     risks = " and ".join(
-        f"{p.robot[-1]} {p.risk_pct.normalize():f} %"
-        for p in sorted(trend_cd.PROFILES.values(), key=lambda p: p.robot)
+        f"{p.robot[-1]} {p.risk_pct.normalize():f} %" for p in (trend_cd.ROBOT_C, trend_cd.ROBOT_D)
     )
     tail += [
         "Change: what the closed trades made of the money it started with. Fall: the deepest fall "

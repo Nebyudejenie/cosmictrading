@@ -58,11 +58,12 @@ CTL = controls.Controls(uuid.uuid4(), pause_after_losses=3)
 def test_the_settings_are_the_owners() -> None:
     # S151c: Robots C and D have the same own day, their daily stop a share of their balance at
     # 00:00 UTC (6 % and 30 %), never a fixed amount; Robot A 100 and Robot B 30 unchanged.
-    c, d = mandates.GOLD_TREND_C, mandates.GOLD_TREND_D
-    assert {A, B, c, d} == mandates.ROBOT_RULES
-    assert {A, B, c, d} == mandates.NO_DAILY_TRADE_CAP == mandates.NO_LOSS_STREAK_STOP
+    # GC-1: Robot B's Gold's Clock too (1 %), but its rule is one trade a day.
+    c, d, clock = mandates.GOLD_TREND_C, mandates.GOLD_TREND_D, mandates.GOLD_CLOCK
+    assert {A, B, c, d, clock} == mandates.ROBOT_RULES == mandates.NO_LOSS_STREAK_STOP
+    assert {A, B, c, d} == mandates.NO_DAILY_TRADE_CAP
     assert {A: D(100), B: D(30)} == mandates.RULE_DAILY_LOSS_LIMIT
-    assert {c: D(6), d: D(30)} == mandates.RULE_DAILY_LOSS_PCT
+    assert {c: D(6), d: D(30), clock: D(1)} == mandates.RULE_DAILY_LOSS_PCT
 
 
 @pytest.mark.parametrize("rule", [A, B])

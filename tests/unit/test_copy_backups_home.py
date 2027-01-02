@@ -95,7 +95,8 @@ def test_a_copy_that_does_not_match_its_checksums_is_never_kept(
     remote, home, env = places
     write_set(remote, "cosmic-20261223T023000Z")
     dump = remote / "cosmic-20261223T023000Z.dump.age"
-    dump.write_bytes(dump.read_bytes()[:-1] + b"!")
+    whole = dump.read_bytes()
+    dump.write_bytes(whole[:-1] + bytes([whole[-1] ^ 1]))  # never the byte it was: one is random
     failed = _run(env)
     assert failed.returncode == 1 and "does not match its checksums" in failed.stderr
     assert not list(home.glob("cosmic-*")) and not list(home.glob(".partial-*"))
