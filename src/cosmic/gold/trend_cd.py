@@ -495,7 +495,10 @@ async def standing(
         with contextlib.suppress(ConflictError):
             _, policy = await active_policy(conn)
     state = await context_builder.account_state(conn, account, now, policy=policy)
-    hwm, streak = await context_builder.loss_history(conn, account.id, since=m.granted_at)
+    fresh = context_builder.fresh_count(account)
+    hwm, streak = await context_builder.loss_history(
+        conn, account.id, since=m.granted_at, fresh=fresh
+    )
     balance = below = None
     if state.equity is not None:
         # as ``trend_test.below_best``: never below the money it started with

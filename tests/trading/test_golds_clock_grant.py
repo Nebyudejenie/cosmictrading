@@ -27,6 +27,7 @@ from cosmic.db.schema_trading import accounts
 from cosmic.gold import loss_lock, robot_setup, trend_cd
 from cosmic.gold.trend_cd import ROBOT_B_CLOCK, ROBOT_C
 from cosmic.trading import context_builder, mandates
+from cosmic.trading.accounts import get_account
 from cosmic.trading.mandates import MandateTerms
 from tests.helpers import principal_for
 from tests.trading.test_robots_c_d_grant import OTHER_ADAPTERS, _account, _grant, _world
@@ -111,7 +112,8 @@ async def _streak(
 ) -> tuple[int, int | None]:
     """R08's count, and the one in the words of the account's lock (None: not locked)."""
     async with db.connect() as conn:
-        _, streak = await context_builder.loss_history(conn, account_id, before=before)
+        fresh = context_builder.fresh_count(await get_account(conn, account_id=account_id))
+        _, streak = await context_builder.loss_history(conn, account_id, before, fresh=fresh)
         locked = await loss_lock.of(conn, account_id)
     return streak, None if locked is None else locked.losses
 

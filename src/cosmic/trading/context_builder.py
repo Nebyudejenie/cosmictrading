@@ -24,13 +24,7 @@ from cosmic.db.schema_execution import (
 )
 from cosmic.db.schema_execution import orders as orders_t
 from cosmic.db.schema_market import instruments
-from cosmic.db.schema_trading import (
-    accounts,
-    equity_snapshots,
-    ledger_entries,
-    ledger_txns,
-    positions,
-)
+from cosmic.db.schema_trading import equity_snapshots, ledger_entries, ledger_txns, positions
 from cosmic.market import data as md
 from cosmic.trading import ledger, live
 from cosmic.trading.accounts import Account
@@ -132,31 +126,38 @@ async def money_restarted_at(
     return restarted
 
 
-def counted(account_id: uuid.UUID, before: datetime | None = None) -> ColumnElement[bool]:
-    """Which of an account's trades count in its losing trades in a row (R08, and the words of its
-    lock, ``gold.loss_lock``): all of them, of any rule; and on the demo where Gold's Clock has
-    started, only the trades entered from its FIRST start on (GC-1; the owner, 2027-01-01: "lock
-    count starts fresh with the new run").
+def fresh_count(account: Account) -> bool:
+    """Whether this account's losing trades in a row count from Gold's Clock's first START on it
+    (``counted``): Robot B's own demo, once its 1-minute rule is closed. Never a real account, and
+    no other robot's: what Robots A, C and D ask the database is word for word as it was."""
+    from cosmic.trading import mandates  # it builds on this module
 
-    Its first start, never a later one: OFF and a new START do not open a locked account. Never on
-    a real account: that rule is granted on Robot B's own demo only, and the kind is asked here
-    again. ``before``: as it stood then."""
-    start = (
-        select(func.min(trading_mandates.c.granted_at))
-        .join(accounts, accounts.c.id == trading_mandates.c.account_id)
-        .where(
-            trading_mandates.c.account_id == account_id,
-            trading_mandates.c.strategy_key == FRESH_COUNT_RULE,
-            accounts.c.kind == "SANDBOX",
-        )
+    return account.kind == "SANDBOX" and (
+        mandates.own_rule(account.broker_adapter) == FRESH_COUNT_RULE
+    )
+
+
+def counted(
+    account_id: uuid.UUID, before: datetime | None = None, *, fresh: bool = False
+) -> ColumnElement[bool]:
+    """Which of an account's trades count in its losing trades in a row (R08, and the words of its
+    lock, ``gold.loss_lock``): all of them, of any rule; and with ``fresh`` (``fresh_count``), once
+    Gold's Clock has started there, only the trades entered from its FIRST start on (GC-1; the
+    owner, 2027-01-01: "lock count starts fresh with the new run").
+
+    Its first start, never a later one: OFF and a new START do not open a locked account.
+    ``before``: as it stood then."""
+    its_own = trade_intents.c.account_id == account_id
+    if not fresh:
+        return its_own
+    start = select(func.min(trading_mandates.c.granted_at)).where(
+        trading_mandates.c.account_id == account_id,
+        trading_mandates.c.strategy_key == FRESH_COUNT_RULE,
     )
     if before is not None:
         start = start.where(trading_mandates.c.granted_at <= before)
     first = start.scalar_subquery()
-    return and_(
-        trade_intents.c.account_id == account_id,
-        or_(first.is_(None), trade_intents.c.created_at >= first),
-    )
+    return and_(its_own, or_(first.is_(None), trade_intents.c.created_at >= first))
 
 
 async def loss_history(
@@ -165,6 +166,7 @@ async def loss_history(
     before: datetime | None = None,
     *,
     since: datetime | None = None,
+    fresh: bool = False,
 ) -> tuple[Decimal | None, int]:
     """R08's history of an account: its equity's highest snapshot and its losing trades in a
     row, as they stood at ``before`` (now when None). The replay of a mandate's own days starts
@@ -174,7 +176,7 @@ async def loss_history(
     The highest snapshot counts from the money's latest restart (``money_restarted_at``, S100):
     the old money's best is no drawdown of the new money. Without it a demo set from 20,000 to
     100 read as 99.5 % below its best and refused every trade. The losing streak is the
-    trades' own and carries on (``counted``: which trades)."""
+    trades' own and carries on (``counted``: which trades; ``fresh``: ``fresh_count``)."""
     hwm_q = select(func.max(equity_snapshots.c.equity)).where(
         equity_snapshots.c.account_id == account_id
     )
@@ -186,7 +188,7 @@ async def loss_history(
     reviews_q = (
         select(post_trade_reviews.c.realized_pnl)
         .join(trade_intents, trade_intents.c.id == post_trade_reviews.c.intent_id)
-        .where(counted(account_id, before))
+        .where(counted(account_id, before, fresh=fresh))
         .order_by(desc(post_trade_reviews.c.created_at))
         .limit(50)
     )
@@ -367,7 +369,7 @@ async def account_state(
         if policy is not None
         else await drawdown_from(conn, account)
     )
-    hwm, streak = await loss_history(conn, account.id, since=since)
+    hwm, streak = await loss_history(conn, account.id, since=since, fresh=fresh_count(account))
     high_water = None if equity is None else max(hwm if hwm is not None else equity, equity)
     pending = 0
     if instrument_id is not None and side is not None:

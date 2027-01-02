@@ -19,6 +19,7 @@ from cosmic.gold.trend_test import BelowBest
 from cosmic.reporting import combined
 from cosmic.research.library import catalog
 from cosmic.trading import context_builder, flags, mandates
+from cosmic.trading.accounts import Account
 from cosmic.trading.brokers import mt5_bridge
 from cosmic.trading.mandates import Mandate, MandateTerms, Usage, entry_refusal
 from cosmic.trading.policy import DEFAULT_POLICY, policy_hash
@@ -67,7 +68,26 @@ def _size(balance: str, distance: str, bid: str = "3576.990") -> Size | str:
     )
 
 
+def _demo(adapter: str, kind: str = "SANDBOX") -> Account:
+    return Account(uuid.uuid4(), "a", kind, "EXNESS", adapter, "USD", "ACTIVE", "OK", None, NOW)
+
+
 # --- its key, its demo and its settings -----------------------------------------------------
+
+
+def test_the_count_starts_again_on_its_own_demo_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    own = _demo(mandates.ROBOT_B_ADAPTER)
+    assert not context_builder.fresh_count(own)  # its 1-minute rule is still that demo's
+    monkeypatch.setattr(mandates, "ENDED_RULES", frozenset({mandates.GOLD_M1}))
+    assert context_builder.fresh_count(own)
+    assert not context_builder.fresh_count(_demo(mandates.ROBOT_B_ADAPTER, "LIVE"))
+    others = {*mt5_bridge.BY_ADAPTER, "internal_paper", ""} - {mandates.ROBOT_B_ADAPTER}
+    assert {"exness_mt5_demo_2", "exness_mt5_demo_4", "exness_mt5_demo_5"} <= others
+    assert not any(context_builder.fresh_count(_demo(a)) for a in others)
+    # and what every other account is asked names no run at all: as before GC-1
+    asked = str(context_builder.counted(own.id))
+    assert asked == "trade_intents.account_id = :account_id_1"
+    assert "trading_mandates" in str(context_builder.counted(own.id, fresh=True))
 
 
 def test_it_is_robot_b_on_its_own_demo() -> None:
