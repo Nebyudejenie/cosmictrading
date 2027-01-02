@@ -71,6 +71,9 @@ STOP_ALARMS = (
     "trading.protection_blocked:",
     "trading.unprotected_remainder:",
 )
+# One that only ends with its trade: a robot's close that did not go through (GC-2; the name is
+# ``gold.golds_clock_step.LATE_ALARM``'s, pinned by a test).
+CLOSE_LATE = "gold.close_late:"
 GAP_CREATED_BY = f"{GAP_ACTOR.type.value}:{GAP_ACTOR.id}"
 REPROPOSE_AFTER = timedelta(hours=1)  # the guard's exit ended unsold: the next, at most hourly
 WAITING_EXIT = ("PROPOSED", "REQUIRES_REAPPROVAL", "APPROVED", "EXECUTING")
@@ -151,7 +154,7 @@ class ProtectionManager(ExecutionBase):
             async with self.db.connect() as conn:
                 stale = [
                     r.dedup_key
-                    for prefix in STOP_ALARMS
+                    for prefix in (*STOP_ALARMS, CLOSE_LATE)
                     for r in await conn.execute(
                         select(incidents.c.dedup_key).where(
                             incidents.c.dedup_key.like(f"{prefix}%"),

@@ -131,9 +131,24 @@ def buy_look(now: datetime) -> datetime | None:
     return look_of(now)
 
 
-def last_look(look: datetime) -> bool:
-    """Whether no other look follows it in its minute."""
-    return look.second == LOOKS[-1]
+def close_look(now: datetime) -> datetime | None:
+    """The look at which it may close a trade now: each of them in the minute of 02:00 New York,
+    its time out; then once a minute, until nothing is open. None between them."""
+    look = look_of(now)
+    if look is None:
+        return None
+    there = now.astimezone(NEW_YORK).time()
+    if (there.hour, there.minute) == (CLOSE_AT.hour, CLOSE_AT.minute):
+        return look
+    once = now.replace(second=LOOKS[1], microsecond=0)
+    return once if now >= once else None
+
+
+def day_to_settle(now: datetime) -> date | None:
+    """The day whose one BUY can no longer be made now, until that day ends: from a minute after
+    11:00 New York. What became of it is written down then. None otherwise, and on a weekend."""
+    day = trading_date(now)
+    return day if day.weekday() <= 4 and now >= buy_time(day) + TRY_FOR else None
 
 
 @dataclass(frozen=True)

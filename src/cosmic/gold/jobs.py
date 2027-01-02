@@ -13,6 +13,7 @@ from cosmic.core.logs import get_logger
 from cosmic.gold import (
     daily,
     edge,
+    golds_clock_step,
     hfm_demo,
     hfm_selftest,
     learning,
@@ -59,6 +60,10 @@ NEWEST_RUN = "gold_tick_started"  # in the worker's services: when the newest ru
 ROBOT_STEPS = "gold_robot_steps"
 CD_SEEN = "gold_cd_seen"
 A_FIRST = 3.0
+# Gold's Clock (GC-2). In the worker's services: the last moment it is done with, and what it notes
+# between its seconds.
+CLOCK_DONE = "gold_clock_done"
+CLOCK_NOTES = "gold_clock_notes"
 # HFM's own candles asked of MT5 each hour: (timeframe, how many)
 HISTORY = (("1d", 1000), ("1h", 2000), ("15m", 1000), ("5m", 1000), ("1m", 1500))
 # The test lab's history (S73): HFM's older candles, read from MT5 a page at a time (bridge
@@ -232,6 +237,59 @@ async def _cd_step(ctx: WorkerContext, d: trend_cd_step.Due) -> None:
         decide_ms=round((done - started) * 1000),
         order_ms=round((time.monotonic() - done) * 1000) if sent else None,
     )
+
+
+async def clock_now(ctx: WorkerContext, run: float) -> None:
+    """Gold's Clock (GC-2) after Robots A, C and D, apart from them, on the robots' own
+    connections: only at its looks (``golds_clock_step.moment``, asked without the database), each
+    moment until its step is over. Never raises."""
+    at = golds_clock_step.moment(ctx.clock.now())
+    if at is None or ctx.services.get(CLOCK_DONE) == at:
+        return
+    steps = ctx.services.setdefault(ROBOT_STEPS, {})
+    if any(k != run and time.monotonic() - t < A_FIRST for k, t in steps.items()):
+        return  # another run's step is under way: the next second
+    steps[run] = time.monotonic()
+    try:
+        with ctx.db.own_lane():
+            if await _clock_step(ctx, at):
+                ctx.services[CLOCK_DONE] = at
+    finally:
+        steps.pop(run, None)
+
+
+async def _clock_step(ctx: WorkerContext, at: golds_clock_step.Moment) -> bool:
+    """Its step, and its own order alone, within its second. Whether this moment is over."""
+    started = time.monotonic()
+    notes = ctx.services.setdefault(CLOCK_NOTES, {})
+    try:
+        s = await golds_clock_step.step(ctx.db, ctx.clock, at, notes)
+    except Exception as exc:  # the next second tries again
+        log.error("gold_clock_failed", error=type(exc).__name__, detail=str(exc)[:200])
+        return False
+    done = time.monotonic()
+    trading = ctx.services.get("trading")
+    sent = False
+    if trading is not None and s.sends:
+        try:
+            await trading.execution.execute_intent(s.intent_id)
+            sent = True
+        except Exception as exc:  # the trading cycle takes it, or its second has passed
+            log.error("gold_clock_send_failed", error=type(exc).__name__, detail=str(exc)[:200])
+    if s.action is not None:
+        log.info(
+            "gold_clock_step",
+            action=s.action,
+            decide_ms=round((done - started) * 1000),
+            order_ms=round((time.monotonic() - done) * 1000) if sent else None,
+        )
+    if s.closing:
+        try:
+            async with ctx.db.transaction() as conn:
+                await golds_clock_step.alarm_if_late(conn, ctx.clock.now())
+        except Exception as exc:  # the next minute's look tries again
+            log.error("gold_clock_alarm_failed", error=type(exc).__name__, detail=str(exc)[:200])
+    return s.over
 
 
 async def setup_now(ctx: WorkerContext) -> list[str | None]:
@@ -459,6 +517,7 @@ def register(registry: Registry, ctx: WorkerContext) -> None:
             # began: the steps above (Robot B's decision among them) ran before it.
             await _a_first(ctx, started, ctx.clock.now())
             seen = await cd_now(ctx, started, seen)  # Robots C and D, after it (S151e)
+            await clock_now(ctx, started)  # Robot B's Gold's Clock, after them (GC-2)
             try:  # Robot A, the TEST robot, in the simulation (S102), apart from the others
                 tested = await trend_sim.decide(ctx.db, now)
             except Exception as exc:

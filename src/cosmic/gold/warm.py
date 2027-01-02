@@ -37,8 +37,12 @@ from cosmic.db.engine import LANE_CONNECTIONS
 from cosmic.db.schema_execution import approvals, orders, trade_intents
 from cosmic.gold import (
     controls,
+    daily,
     edge,
+    golds_clock,
+    golds_clock_step,
     hfm_demo,
+    hfm_selftest,
     predictions,
     second_opinion,
     sim,
@@ -69,9 +73,11 @@ AT_MOST = timedelta(seconds=10)
 # read of theirs starts later than ``CD_LEFT`` before ``AT_MOST``; PostgreSQL ends any statement of
 # theirs after ``CD_READ_MS``, and ``AT_MOST`` does not cut them off, as a cut-off closes the
 # connection it falls on, one Robots A and B were just warmed on. Only a database that hangs is left
-# after ``CD_HANGS``, so the worker always starts.
+# after ``CD_HANGS``, so the worker always starts. Robot B's Gold's Clock comes last, by the same
+# rules (GC-2): it trades once a day, and its one slow read is done before its order's second.
 WARMED = frozenset({mandates.GOLD_TREND_BUY, mandates.GOLD_M1})
 WARMED_CD = (mandates.GOLD_TREND_C, mandates.GOLD_TREND_D)
+WARMED_CLOCK = (mandates.GOLD_CLOCK,)
 CD_LEFT = 2.0  # seconds
 CD_READ_MS = 400
 CD_HANGS = 10.0  # seconds after the last moment a read of theirs may start
@@ -90,7 +96,7 @@ class Warmed:
     absent: int = 0  # no row, asked about an id that is no row's: no order yet
     failed: dict[str, str] = field(default_factory=dict)  # a read that raised, and what it raised
     ended: str | None = None  # why it ended early, or None
-    until: float | None = None  # ``time.monotonic()``: no read starts after it (Robots C and D)
+    until: float | None = None  # ``time.monotonic()``: no read starts after it (C, D, the clock)
     skipped: int = 0  # reads not started for it: slower, never wrong
 
     def raised(
@@ -154,6 +160,7 @@ async def warm_up(ctx: WorkerContext) -> Warmed:
         async with asyncio.timeout(hangs):
             with ctx.db.own_lane(), ctx.db.read_only(at_most_ms=CD_READ_MS):
                 await _each_connection(ctx, w, LANE_CONNECTIONS, WARMED_CD)
+                await _each_connection(ctx, w, LANE_CONNECTIONS, WARMED_CLOCK)
     except Exception as exc:  # a database outage, a slow start: the robots start all the same
         w.ended = f"{type(exc).__name__}: {exc}"[:200]
     said: dict[str, Any] = {
@@ -213,7 +220,8 @@ async def _order_reads(
     now = ctx.clock.now()
     account = await get_account(conn, account_id=m.account_id)
     cd = trend_cd.PROFILES.get(m.strategy_key)
-    home = home_of(account) if cd is None else trend_cd_step.home_of(account)
+    # Robots C and D decide at Robot A's price; every other robot at its own terminal's
+    home = trend_cd_step.home_of(account) if cd is not None and not cd.clock else home_of(account)
     inst = await md.instrument_by_key(conn, home.gold)
     version, policy = await active_policy(conn)
     authority = await get_state(conn)
@@ -242,6 +250,20 @@ async def _order_reads(
         await ask("best", lambda: trend_test.below_best(conn, account, m, now))
         await ask("fast path", lambda: trend_test.lane_problem(conn, account, now))
         await ask("edge", lambda: edge.robot_a(conn, now))
+    elif cd is not None and cd.clock:  # Robot B's Gold's Clock (GC-2)
+        clock = cd
+        await ask("hours", lambda: hfm_candles.candles(conn, "1h", golds_clock.HOURS))
+        await ask("decisions", lambda: golds_clock_step.rows_since(conn, m, now))
+        await ask("on its way", lambda: golds_clock_step._on_its_way(conn, m))
+        await ask(
+            "standing", lambda: trend_cd.standing(conn, clock, account, m, now, policy=policy)
+        )
+        await ask("stored price", lambda: daily._checks_can_see(conn, inst.id, inst.venue_key, now))
+        await ask("report", lambda: hfm_selftest._report(conn, account.id))
+        await ask(
+            "fast path",
+            lambda: trend_test.lane_problem(conn, account, now, terminal=clock.terminal),
+        )
     elif cd is not None:  # Robot C or D (S151e)
         its = cd
         await ask("candle", lambda: hfm_candles.newest_complete(conn, "15m"))

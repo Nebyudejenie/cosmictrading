@@ -95,6 +95,7 @@ class RobotProfile:
     open_risk_pct: Decimal  # its demo's loss at once if every stop is hit, % of equity (R19)
     a_day: int | None = None  # its trades a day at most; None: as many as its rule gives
     amount: Decimal = AMOUNT  # what its demo should hold for its START
+    way_out: str = "24-hour exit"  # its rule's own close, for the owner's words
     decided: str = "the owner's answers of 2026-12-22"  # whose limits these are, for the records
 
     @property
@@ -153,6 +154,7 @@ ROBOT_B_CLOCK = _profile(
     leverage=Decimal(2),
     open_risk_pct=Decimal("0.75"),
     amount=CLOCK_AMOUNT,
+    way_out="close at 02:00 New York",
     decided='the owner\'s "yes to the plan" of 2027-01-02',
 )
 PROFILES = {p.key: p for p in (ROBOT_C, ROBOT_D, ROBOT_B_CLOCK)}

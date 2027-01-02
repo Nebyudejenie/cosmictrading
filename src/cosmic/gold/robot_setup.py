@@ -3,8 +3,10 @@ robots: the owner's directive of 2026-11-28, "permanently migrate both Robot A a
 Exness"). Robot B's own demo is an Exness demo on terminal 1 and Robot A's on terminal 2, each
 through that terminal's bridge, bound in its own config to that demo; Robot C's on terminal 4 and
 Robot D's on terminal 5 since S151d (ADR-061), which open but do not start here: their START is on
-their own cards (``trend_cd_start``, S151e). While the market data is
-HFM's (``hfm_candles.FEED``), Robot A's own demo is its HFM demo on terminal 2, as before S125.
+their own cards (``trend_cd_start``, S151e), and so is Robot B's once its 1-minute rule is closed
+(Gold's Clock, GC-2, ADR-065; ``end_closed_rules`` ends that rule's last run). While the market
+data is HFM's (``hfm_candles.FEED``), Robot A's own demo is its HFM demo on terminal 2, as before
+S125.
 
 Every minute (``gold.robot_setup``), for each robot whose own demo account is not open yet:
 
@@ -120,8 +122,8 @@ HOLDERS = {
     ADAPTER_EXNESS_5: "Robot D's",
     ADAPTER_EXNESS: "your own demo on terminal 3",
 }
-# Robots C and D: no START when ready, nor any START from here (``arm``, ``_start``,
-# ``Spec.start``): only their card's, with the owner's code (``trend_cd_start``, S151e).
+# Robots C and D, and Gold's Clock: no START when ready, nor any START from here (``arm``,
+# ``_start``, ``Spec.start``): only their card's, with the owner's code (``trend_cd_start``, S151e).
 NO_START = "{name}'s START comes with its own card: it starts only with START there, with your code"
 _running = asyncio.Lock()  # one setup step at a time in the worker (a check takes seconds)
 
@@ -129,7 +131,7 @@ Start = Callable[..., Awaitable[uuid.UUID]]
 
 
 async def _no_start(*_args: Any, **_kwargs: Any) -> uuid.UUID:
-    raise ConflictError(NO_START.format(name="Robot C or Robot D"))
+    raise ConflictError(NO_START.format(name="This robot"))
 
 
 @dataclass(frozen=True)
@@ -145,7 +147,7 @@ class Spec:
     broker: str  # "Exness" or "HFM"
     rule: str  # its mandate's rule
     other: str  # the other robot, for the owner's words
-    profile: trend_cd.RobotProfile | None = None  # Robots C and D only (S151d)
+    profile: trend_cd.RobotProfile | None = None  # Robots C and D (S151d), Gold's Clock (GC-2)
 
     @property
     def gold(self) -> str:
@@ -166,8 +168,9 @@ class Spec:
 
     def opening(self, free: Decimal) -> tuple[Decimal, str | None]:
         """The money its account opens with, of ``free`` US dollars, and why none. Robots A and B:
-        up to their terms' 100 USD. Robots C and D: their demo's whole balance (their grant takes
-        no other amount, S151c), and only what their START would accept."""
+        up to their terms' 100 USD. Those with a profile (Robots C and D): their demo's whole
+        balance (their grant takes no other amount, S151c), and only what their START would
+        accept."""
         if self.profile is None:
             return min(free, self.terms().capital or ZERO), None
         try:
@@ -239,7 +242,8 @@ ROBOT_B = Spec(
 
 
 def _own_demo(p: trend_cd.RobotProfile, bridge: str) -> Spec:
-    """Robot C's or Robot D's own demo, from its profile (written once, S151c)."""
+    """A robot's own demo from its profile (written once, S151c): Robot C's, Robot D's, and Robot
+    B's for Gold's Clock."""
     return Spec(
         p.robot,
         p.label,
@@ -256,14 +260,17 @@ def _own_demo(p: trend_cd.RobotProfile, bridge: str) -> Spec:
 
 ROBOT_C = _own_demo(trend_cd.ROBOT_C, BRIDGE_EXNESS_4)
 ROBOT_D = _own_demo(trend_cd.ROBOT_D, BRIDGE_EXNESS_5)
+ROBOT_B_CLOCK = _own_demo(trend_cd.ROBOT_B_CLOCK, BRIDGE_EXNESS_1)
 
 
 def robots() -> tuple[Spec, ...]:
     """The robots that set their own demo up, at the market data's broker (``FEED``); Robot A
-    first. Robots C and D only open their accounts here; their START is their card's."""
+    first. Robots C and D only open their accounts here; their START is their card's. Robot B is
+    Gold's Clock from the day its 1-minute rule is closed (``mandates.ENDED_RULES``)."""
     if hfm_candles.FEED.broker == "HFM":
         return (ROBOT_A_HFM,)
-    return (ROBOT_A, ROBOT_B, ROBOT_C, ROBOT_D)
+    b = ROBOT_B_CLOCK if mandates.GOLD_M1 in mandates.ENDED_RULES else ROBOT_B
+    return (ROBOT_A, b, ROBOT_C, ROBOT_D)
 
 
 def card_of(alias: str) -> str:
@@ -407,6 +414,45 @@ async def retire(conn: AsyncConnection, now: datetime, spec: Spec | None = None)
             now,
         )
         ended += 1
+    return ended
+
+
+async def end_closed_rules(conn: AsyncConnection, now: datetime) -> int:
+    """GC-2: a run of a rule the owner has closed (``mandates.ENDED_RULES``) ends by itself, once
+    nothing of it is open or on its way; until then it opens nothing more. Its trades, decisions and
+    results stay as they are. The owner is told once. How many ended."""
+    ended = 0
+    for m in await mandates.active_mandates(conn, now):
+        if m.strategy_key not in mandates.ENDED_RULES:
+            continue
+        rule = mandates.AUTO_RULES[m.strategy_key]
+        why = f"the owner closed this rule ({rule}): its record is kept"
+        account = await get_account(conn, account_id=m.account_id)
+        if not await _flat(conn, account, m):
+            ctl = await controls.get(conn, m.id)
+            if ctl is not None and ctl.status == controls.RUNNING:
+                await controls.set_status(
+                    conn,
+                    m.id,
+                    controls.PAUSED,
+                    f"{why}; its open trade keeps the stop-loss and take-profit the broker holds, "
+                    "and this run ends once it has closed",
+                    now=now,
+                    actor=ACTOR,
+                )
+            continue
+        if await mandates.end(
+            conn, mandate_id=m.id, status="REVOKED", by=ACTOR, reason=why, now=now, quiet=True
+        ):
+            name = controls.ROBOT_NAMES.get(m.strategy_key, "a robot").split(" (")[0]
+            await _tell(
+                conn,
+                f"robot-setup:rule-closed:{m.id}",
+                f"{name.upper()} — its old rule is closed, as you decided: {rule}. Nothing was "
+                "open. Its trades and results stay in the books, apart from the new rule's.",
+                now,
+            )
+            ended += 1
     return ended
 
 
@@ -682,6 +728,8 @@ async def _tick(
             )
             armed = None
         await retire(conn, now, spec)
+        if spec.profile is not None and spec.profile.clock:
+            await end_closed_rules(conn, now)
         if await running(conn, now, spec):
             if armed is not None:
                 await _end(conn, armed.id, CANCELLED, now, reason=f"{name} was running already")
@@ -770,7 +818,8 @@ async def _tick(
                 f"USD in {where}."
                 if refused is None
                 else f"{upper} SETUP — {name}'s own demo account does not open yet: {refused}. "
-                f"Set its balance to {trend_cd.AMOUNT:,.0f} USD in {where}.",
+                f"Set its balance to {(spec.profile or trend_cd.ROBOT_C).amount:,.0f} USD in "
+                f"{where}.",
                 now,
             )
             return "no money"
@@ -826,7 +875,7 @@ async def _start(
     """The robot starts from the owner's approval in advance, when there is one."""
     if armed is None:
         return None
-    if spec.profile is not None:  # S151d: nothing arms Robots C and D; if a row is there, it ends
+    if spec.profile is not None:  # S151d: nothing arms these robots; if a row is there, it ends
         await _end(conn, armed.id, REFUSED, now, reason=NO_START.format(name=spec.name))
         return None
     account = await get_account(conn, account_id=account_id)
