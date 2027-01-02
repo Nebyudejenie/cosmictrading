@@ -47,14 +47,15 @@ async def _standing(
     async def account_state(*_: Any, **__: Any) -> AccountState:
         return state
 
-    async def loss_history(*_: Any, since: datetime, **__: Any) -> tuple[D | None, int]:
+    async def loss_history(*_: Any, since: datetime, fresh: bool) -> tuple[D | None, int]:
         assert since == NOW  # its best counts from its START
+        assert fresh is False  # only Robot B's own demo begins its losses in a row again (GC-1)
         return num(best), streak
 
     monkeypatch.setattr(context_builder, "account_state", account_state)
     monkeypatch.setattr(context_builder, "loss_history", loss_history)
     m: Any = SimpleNamespace(granted_at=NOW, capital=D(capital))
-    account: Any = SimpleNamespace(id="x")
+    account: Any = SimpleNamespace(id="x", kind="SANDBOX", broker_adapter=p.adapter)
     policy: Any = SimpleNamespace(max_loss_streak=10)
     return await trend_cd.standing(None, p, account, m, NOW, policy=policy)  # type: ignore[arg-type]
 
