@@ -134,8 +134,8 @@ def setup_href(board: autotrader.Board) -> str:
     """The setup page for this board's account, prefilled with its mandate when it has one."""
     if board.account is not None and board.account.alias.startswith(mandates.REHEARSAL_PREFIX):
         return "/rehearsal"  # renewed only there, keeping its floor
-    if board.account is not None and board.account.broker_adapter in mandates.ROBOT_CD_BY_ADAPTER:
-        # Robots C and D (S151e): started only on their own card, never by this form
+    if board.share is not None and board.account is not None:
+        # a share robot (S151e; Robot B since GC-3): started only on its own card, never here
         return f"/gold/sim#{robot_setup.card_of(board.account.alias)}"
     m = board.mandate or board.ended
     query: dict[str, object] = {"account": board.account.alias} if board.account else {}

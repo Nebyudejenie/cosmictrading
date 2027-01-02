@@ -174,7 +174,9 @@ ROBOT_CD_GOLD = "CFD:XAU/USD@EXNESS"
 GOLD_CLOCK = "gold_clock"
 ROBOT_B_ADAPTER = "exness_mt5_demo_1"  # mt5_bridge.ADAPTER_EXNESS_1
 # Rules the owner has closed for good: their records are kept, no run of theirs starts again.
-ENDED_RULES: frozenset[str] = frozenset()
+# Robot B's 1-minute rule, since GC-3 (the owner's request of 2027-01-01: "old M1 record kept
+# apart"): its run ends by itself once it holds nothing (``robot_setup.end_closed_rules``).
+ENDED_RULES: frozenset[str] = frozenset({GOLD_M1})
 
 
 @dataclass(frozen=True)

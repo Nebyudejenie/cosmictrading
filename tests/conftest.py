@@ -202,10 +202,22 @@ def _hfm_code_on(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 @pytest.fixture
 def golds_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     """Robot B's rule is Gold's Clock, and its 1-minute rule is closed (``mandates.ENDED_RULES``):
-    asked for by the tests of that state (GC-1, ADR-065)."""
+    the product as it ships since GC-3, asked for by the tests of that state (ADR-065)."""
     from cosmic.trading import mandates
 
-    monkeypatch.setattr(mandates, "ENDED_RULES", frozenset({mandates.GOLD_M1}))
+    assert mandates.GOLD_M1 in mandates.ENDED_RULES
+
+
+@pytest.fixture(autouse=True)
+def _one_minute_rule_open(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """GC-3: the owner closed Robot B's 1-minute rule (2027-01-01). Its code stays with its tests,
+    which run it open, as it was; the tests that ask for ``golds_clock`` test the product as it
+    ships."""
+    if "golds_clock" in request.fixturenames:
+        return
+    from cosmic.trading import mandates
+
+    monkeypatch.setattr(mandates, "ENDED_RULES", frozenset())
 
 
 @pytest.fixture(autouse=True)

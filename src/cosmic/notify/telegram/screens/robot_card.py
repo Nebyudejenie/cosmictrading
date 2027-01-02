@@ -15,7 +15,15 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cosmic.core.errors import ConflictError
 from cosmic.core.money import ZERO
-from cosmic.gold import controls, edge, hfm_demo, probability, trend_buy, trend_test
+from cosmic.gold import (
+    controls,
+    edge,
+    golds_clock_view,
+    hfm_demo,
+    probability,
+    trend_buy,
+    trend_test,
+)
 from cosmic.market import data as md
 from cosmic.notify.telegram.robots import known, num, usd
 from cosmic.notify.telegram.screens import facts, results
@@ -63,8 +71,13 @@ def rule(n: facts.Now) -> str:
         f"{num(trend_buy.REWARD)} times as far; {held}. What is still open after {HOURS} hours, "
         "it closes."
     )
-    if n.spec.profile is not None:
+    if n.spec.follows_a:
         return f"Robot A's rule and signals, with its own share of its own money. {shape}"
+    if n.spec.profile is not None:
+        return (
+            f"{golds_clock_view.rule_words(n.at)}.\n{golds_clock_view.NO_EVIDENCE}. "
+            f"{golds_clock_view.IN_THE_LAB}."
+        )
     return (
         "it buys when the 4-hour trend is up and the 15-minute price turns up with it, and sells "
         f"when both are down. {shape}"
@@ -133,6 +146,8 @@ async def risk(conn: AsyncConnection, n: facts.Now) -> str:
     p = n.spec.profile
     if p is not None:
         share = f"{_pct(p.risk_pct)} of its balance, never more than {usd(p.loss_cap)} USD"
+        if p.clock:  # never more gold than its balance can pay, and never one ounce rounded up
+            share += ", in whole ounces rounded down"
         if n.standing is None:
             return share
         return f"{share}: now at most {known(n.standing.risk_now)} USD"
@@ -204,9 +219,10 @@ async def _streak(conn: AsyncConnection, n: facts.Now) -> tuple[int, int | None]
         limit = None
     else:
         limit = policy.max_loss_streak
-    if n.account is None:
+    if n.account is None or await context_builder.counts_afresh(conn, n.account.id, n.spec.rule):
         return 0, limit
-    _, streak = await context_builder.loss_history(conn, n.account.id)
+    fresh = context_builder.fresh_count(n.account)
+    _, streak = await context_builder.loss_history(conn, n.account.id, fresh=fresh)
     return streak, limit
 
 
@@ -228,7 +244,8 @@ async def limits(conn: AsyncConnection, n: facts.Now, streak: int, lock: int | N
 async def history(conn: AsyncConnection, n: facts.Now) -> list[str]:
     """Its closed trades today, this week and since its START, and its worst fall."""
     assert n.account is not None and n.started is not None
-    today, monday = race.today(n.at), race.monday(n.at)
+    first = n.first or n.started  # its rule's own trades alone
+    today, monday = max(race.today(n.at), first), max(race.monday(n.at), first)
     closed = await morning.closed_trades(conn, n.account.id, min(n.started, monday))
     parts = [("Today", today), ("This week", monday), ("Since START", n.started)]
     lines = [f"Its results, after costs (its START: {n.started.astimezone(OWNER_ZONE):%d %b %Y}):"]

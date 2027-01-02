@@ -24,7 +24,9 @@ from cosmic.trading import mandates
 from cosmic.trading.hand_close import closed_by_owner
 
 SIDES = ("BUY", "SELL")
-RECENT = timedelta(minutes=20)  # Robot A, C and D decide every 15 minutes, B every minute
+# Robots A, C and D decide every 15 minutes; Robot B's Gold's Clock once a day (``facts.coming``
+# says when next)
+RECENT = timedelta(minutes=20)
 WIDTH = 190
 
 
@@ -117,6 +119,8 @@ def came(s: Seen, held: Collection[uuid.UUID] = ()) -> str:
     if "closing the " in s.why:  # its rule's exit, not an entry
         if s.action == "EXIT":
             hours = " after 24 hours, as its rule says" if "24 hours" in s.why else ""
+            if "02:00 New York" in s.why:
+                hours = " at its time, 02:00 New York, as its rule says"
             return f"closed its trade{hours}"
         return f"its close was refused ({words.refused(s.why, s.at)}); it tries again"
     if s.action == "WAIT":

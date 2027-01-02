@@ -4,8 +4,8 @@ for. Facts only: never where the price will go, nor what to do.
 
 It took the place of the old research board (another market's daily candles), which the portal
 keeps. Each trend comes from the function the robot itself decides by: Robots A, C and D
-(``trend_test.reading_now``) and Robot B (its last prediction, read as stored: a new one is the
-robot's to make)."""
+(``trend_test.reading_now``), and Robot B's 1-minute rule while it was its own (its last
+prediction, read as stored). Gold's Clock (GC-3) reads no trend: it buys by the hour."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from cosmic.gold import predictions, sim, timing, trend_buy, trend_test
+from cosmic.gold import golds_clock_view, predictions, sim, timing, trend_buy, trend_test
 from cosmic.market import data as md
 from cosmic.market import hfm_candles
 from cosmic.notify.telegram.robots import num, usd
@@ -106,7 +106,11 @@ def followed(r: trend_buy.Reading, now: datetime) -> list[str]:
 
 
 async def of_robot_b(conn: AsyncConnection, now: datetime) -> str:
-    """Its own two trends, at the last minute it judged."""
+    """Its own two trends, at the last minute it judged; or the hour it buys at."""
+    b = facts.spec_of("B")
+    if b is not None and b.profile is not None:
+        buys, closes = golds_clock_view.times(now)
+        return f"• Robot B reads no trend: it buys at {buys} and closes at {closes}, by the clock"
     p = await predictions.latest(conn)
     seen = dict(p.features or {}) if p is not None and now - p.bar <= B_FRESH else {}
     fifteen, five = WAY.get(seen.get("m15", "")), WAY.get(seen.get("m5", ""))
@@ -126,6 +130,7 @@ async def waits(conn: AsyncConnection, now: datetime) -> list[str]:
         if n.run is not None and mark == facts.GREEN:
             seen = await decisions.last(conn, (n.run.id,))
             doing = decisions.decided(seen, now, {h.intent_id for h in n.held})
+            doing = facts.coming(n) or doing
         lines.append(f"{mark} {n.name}: {doing}")
     return lines
 

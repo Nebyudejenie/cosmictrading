@@ -1026,7 +1026,7 @@ async def gold_robot_b_arm(request: Request) -> Response:
     st = state(request)
     principal, _ = await _owner(request)
     now = st.clock.now()
-    spec = robot_setup.spec_of(robot_setup.ROBOT_B.key)
+    spec = _one_minute_rule()
     async with st.db.transaction() as conn:
         await hfm_demo.own_limits(
             conn, principal=principal, alias=spec.alias, now=now, settings=st.settings
@@ -1045,7 +1045,7 @@ async def gold_robot_b_start(request: Request) -> Response:
     st = state(request)
     principal, _ = await _owner(request)
     now = st.clock.now()
-    spec = robot_setup.spec_of(robot_setup.ROBOT_B.key)
+    spec = _one_minute_rule()
     async with st.db.transaction() as conn:
         found = await robot_setup.own_account(conn, spec)
         if found is None:
@@ -1096,14 +1096,23 @@ async def gold_test_off(request: Request) -> Response:
     return RedirectResponse("/gold/sim", status_code=303)
 
 
-CD = {"c": robot_setup.ROBOT_C, "d": robot_setup.ROBOT_D}
-
-
 def _cd(key: str) -> robot_setup.Spec:
-    spec = CD.get(key)
-    if spec is None:
-        raise NotFoundError("not found")
-    return spec
+    """The share robot of this letter: C, D, and since GC-3 B with Gold's Clock."""
+    for spec in robot_setup.robots():
+        if spec.profile is not None and spec.name[-1].lower() == key:
+            return spec
+    raise NotFoundError("not found")
+
+
+def _one_minute_rule() -> robot_setup.Spec:
+    """Robot B's 1-minute rule, while its START is offered. Since GC-3 the owner has closed it, so
+    a page opened before the release, or an old link, starts and prepares nothing."""
+    if mandates.GOLD_M1 in mandates.ENDED_RULES:
+        raise ConflictError(
+            "you closed Robot B's 1-minute rule: its record is kept, and it does not start again. "
+            "Its new rule starts with the button on Robot B's card"
+        )
+    return robot_setup.spec_of(robot_setup.ROBOT_B.key)
 
 
 def _cd_card(key: str) -> Response:
@@ -1111,7 +1120,7 @@ def _cd_card(key: str) -> Response:
 
 
 async def _typed_code(request: Request, principal: Principal, form: Any) -> Principal:
-    """The owner's 6-digit code, checked every time: START and RESUME of Robots C and D never go
+    """The owner's 6-digit code, checked every time: START and RESUME of the share robots never go
     by an earlier verification (``authorize_form`` asks for none within ten minutes of one, and
     then does not look at the one typed). One use, and limited, as every step-up."""
     st = state(request)
@@ -1149,9 +1158,9 @@ async def _cd_owner(request: Request) -> tuple[Principal, Any]:
 
 @router.post("/gold/robot/{key}/start", include_in_schema=False)
 async def gold_robot_cd_start(request: Request, key: str) -> Response:
-    """START Robot C or Robot D on its own Exness demo (S151e, ADR-061), with the owner's code
-    typed now: its demo's whole balance, its own limits, one transaction
-    (``trend_cd_start.start``). Robots A and B are never touched."""
+    """START Robot C or Robot D on its own Exness demo (S151e, ADR-061), or Robot B with Gold's
+    Clock (ADR-065), with the owner's code typed now: its demo's whole balance, its own limits,
+    one transaction (``trend_cd_start.start``). No other robot is touched."""
     st = state(request)
     principal, form = await _cd_owner(request)
     spec = _cd(key)
@@ -1172,7 +1181,7 @@ async def gold_robot_cd_start(request: Request, key: str) -> Response:
 
 @router.post("/gold/robot/{key}/off", include_in_schema=False)
 async def gold_robot_cd_off(request: Request, key: str) -> Response:
-    """Robot C or Robot D OFF: its run ends, an entry not sent yet is withdrawn. An open trade
+    """A share robot OFF: its run ends, an entry not sent yet is withdrawn. An open trade
     keeps the stop-loss and target Exness holds. No code: it only takes risk away."""
     st = state(request)
     principal, _ = await authorize_form(request, Capability.MANAGE_APPROVED_POSITION)
@@ -1184,8 +1193,8 @@ async def gold_robot_cd_off(request: Request, key: str) -> Response:
 
 @router.post("/gold/robot/{key}/pause", include_in_schema=False)
 async def gold_robot_cd_pause(request: Request, key: str) -> Response:
-    """PAUSE Robot C or Robot D: no new entry; an open trade is left as it is, its 24-hour exit
-    too. No code: it only takes risk away."""
+    """PAUSE a share robot: no new entry; an open trade is left as it is, its rule's own way out
+    (``way_out``) too. No code: it only takes risk away."""
     st = state(request)
     principal, _ = await authorize_form(request, Capability.MANAGE_APPROVED_POSITION)
     spec = _cd(key)
@@ -1196,8 +1205,8 @@ async def gold_robot_cd_pause(request: Request, key: str) -> Response:
 
 @router.post("/gold/robot/{key}/resume", include_in_schema=False)
 async def gold_robot_cd_resume(request: Request, key: str) -> Response:
-    """RESUME Robot C or Robot D after a PAUSE, with the owner's code typed now. After a stop for
-    good only a new START trades again."""
+    """RESUME a share robot after a PAUSE, with the owner's code typed now. After a stop for good
+    only a new START trades again."""
     st = state(request)
     principal, form = await _cd_owner(request)
     spec = _cd(key)

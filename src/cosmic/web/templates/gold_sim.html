@@ -381,13 +381,24 @@
 {% for x in b.share %}{% set p = x.profile %}{% set xst, xmeaning = x.status %}{% set xm = x.mandate %}{% set st = x.standing %}{% set nm = x.spec.name %}
 <section class="card{% if xst == 'NEEDS ATTENTION' %} card-attention{% endif %}" aria-labelledby="robot-{{ x.key }}-h">
   <div class="hero-head">
-    <h2 id="robot-{{ x.key }}-h">{{ nm }} on its own Exness demo <span class="tag tag-sim">EXNESS DEMO {{ x.spec.terminal[-1] }} · real orders · virtual money</span></h2>
+    <h2 id="robot-{{ x.key }}-h">{{ nm }} on its own Exness demo <span class="tag tag-sim">EXNESS DEMO {{ x.spec.terminal[-1] }} · real orders · virtual money</span>{% if x.experiment %} <span class="tag tag-sim">{{ x.experiment }}</span>{% endif %}</h2>
     <span class="pill {{ {'PAUSED': 'pill-ask', 'STOPPED': 'pill-off', 'NEEDS ATTENTION': 'pill-bad'}.get(xst, 'pill-on') }}"><span class="dot" aria-hidden="true"></span>{{ xst }}</span>
   </div>
   <p role="status"><strong>{{ xst }}</strong> — {{ xmeaning.rstrip(".") }}.</p>
+  {% if p.clock %}
+  {% if x.rule %}<p>{{ x.rule }}.</p>{% endif %}
+  <p>It risks at most <strong>{{ p.risk_pct|plain }} % of its balance a trade</strong>, in whole ounces rounded down: when 1 ounce is too much, it does not trade that day. It never holds more gold than its balance can pay. If the BUY does not work in the first minute, there is none that day.</p>
+  <p><strong>{{ x.experiment }}.</strong> {{ x.in_the_lab }}. So expect luck, not profit; this is virtual money.</p>
+  {% else %}
   <p>It trades Robot A's rule on the same signals, after Robot A: it buys when gold's 4-hour trend points up and the 15-minute momentum has just turned up, and sells in the mirror case. Only its size and its limits are its own: <strong>{{ p.risk_pct|plain }} % of its balance a trade</strong>, at most {{ p.loss_cap|dec(2) }} USD. The rule is <strong>not a proven edge</strong>; this is virtual money.</p>
+  {% endif %}
+  {% set ol = x.outlook %}
   {% if xm and st %}
   <div class="hero-grid">
+    {% if ol %}
+    <div><span class="k">Its next BUY</span><span class="v">{{ ol.at }}</span><span class="s">your time, on {{ ol.on }}{% if ol.size %}: about {{ ol.size }} at the last price, at most {{ ol.loses|dec(2) }} USD to lose at the stop{% elif ol.why %}; now it would not buy: {{ ol.why.rstrip(".") }}{% endif %}</span></div>
+    <div><span class="k">Its stop-loss now</span><span class="v">{{ ol.distance|dec(2) if ol.distance is not none else "UNKNOWN" }}</span><span class="s">USD of gold's price below the BUY: one average day, measured again each day; its target twice as far</span></div>
+    {% endif %}
     <div><span class="k">Risk a trade now</span><span class="v">{{ st.risk_now|dec(2) if st.risk_now is not none else "UNKNOWN" }}</span><span class="s">USD at the stop, costs included: {{ p.risk_pct|plain }} % of its balance, at most {{ p.loss_cap|dec(2) }}</span></div>
     <div><span class="k">A day may lose</span><span class="v">{{ st.day_limit|dec(2) if st.day_limit is not none else "UNKNOWN" }}</span><span class="s">USD: {{ p.day_pct|plain }} % of {{ st.day_start|dec(2) if st.day_start is not none else "UNKNOWN" }}, its balance at 00:00 UTC; {{ st.room_today|dec(2) if st.room_today is not none else "UNKNOWN" }} left today; then no new trade until 00:00 UTC</span></div>
     <div><span class="k">Stops for good</span><span class="v">{{ "at " ~ st.stop_line|dec(2) if st.stop_line is not none else "UNKNOWN" }}</span><span class="s">USD: {{ p.stop_pct|plain }} % below its best of {{ st.below.best|dec(2) if st.below is not none else "UNKNOWN" }} since START</span></div>
@@ -410,13 +421,13 @@
     <p>With your code, {{ nm }} starts{% if x.stopped_for_good %} a new run (the one that stopped for good ends){% endif %} on its demo's whole balance, {{ x.money|dec(2) if x.money is not none else "UNKNOWN" }} USD:</p>
     <ul>
       <li>each trade risks {{ p.risk_pct|plain }} % of its balance at that moment (now {{ x.first_risk|dec(2) if x.first_risk is not none else "UNKNOWN" }} USD), never more than {{ p.loss_cap|dec(2) }}; one trade at a time;</li>
-      <li>no new trade for the rest of the day once it has lost {{ p.day_pct|plain }} % of its balance at 00:00 UTC, or once another full loss would pass that: usually after three full losses in a day;</li>
+      <li>no new trade for the rest of the day once it has lost {{ p.day_pct|plain }} % of its balance at 00:00 UTC, or once another full loss would pass that{% if not p.clock %}: usually after three full losses in a day{% endif %};</li>
       <li>it stops for good {{ p.stop_pct|plain }} % below its best. Its best counts from this START, also after OFF;</li>
-      <li>after {{ b.loss_lock if b.loss_lock else "UNKNOWN" }} losing trades in a row the account is locked: that ends trading on this demo, and a new START does not open it again;</li>
+      <li>after {{ b.loss_lock if b.loss_lock else "UNKNOWN" }} losing trades in a row the account is locked: that ends trading on this demo, and a new START does not open it again{% if p.clock %}. The count starts at 0 with its first START: the old 1-minute rule's losses do not count{% endif %};</li>
       <li>your news guard holds back its new trades, as Robot A's;</li>
-      <li>for its demo alone, the risk policy then allows up to {{ "{:,}".format(p.notional) }} USD of gold, on margin at up to {{ p.leverage|plain }} × its money. A sudden jump past the stop can cost more than the risk above.</li>
+      <li>for its demo alone, the risk policy then allows up to {{ "{:,}".format(p.notional) }} USD of gold{% if p.clock %}, never more than its own balance can pay{% else %}, on margin at up to {{ p.leverage|plain }} × its money{% endif %}. A sudden jump past the stop can cost more than the risk above{% if p.clock %}, most of all over a weekend{% endif %}.</li>
     </ul>
-    <p class="muted">Virtual money. Robots A and B and their demos are not touched.</p>
+    <p class="muted">Virtual money{% if p.clock %}, an experiment: no evidence in the lab{% endif %}. {{ x.others }} and their demos are not touched.</p>
     <label for="code-start-{{ x.key }}">Authenticator code (asked every time)</label><input id="code-start-{{ x.key }}" name="code" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" required autocomplete="one-time-code">
     <button type="submit">START {{ nm }}</button>
   </form>
@@ -425,7 +436,7 @@
   {% if x.can_resume %}
   <form method="post" action="/gold/robot/{{ x.key }}/resume" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <p class="muted">It may trade again from the next signal. Today's loss, its best and its losing trades in a row still count.</p>
+    <p class="muted">It may {% if p.clock %}buy again from its next time{% if ol %}, {{ ol.at }} your time on {{ ol.on }}{% endif %}{% else %}trade again from the next signal{% endif %}. Today's loss, its best and its losing trades in a row still count.</p>
     <label for="code-resume-{{ x.key }}">Authenticator code (asked every time)</label><input id="code-resume-{{ x.key }}" name="code" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" required autocomplete="one-time-code">
     <button type="submit">RESUME {{ nm }}</button>
   </form>
@@ -434,21 +445,21 @@
   <form method="post" action="/gold/robot/{{ x.key }}/pause" class="hero-actions">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit" class="secondary">PAUSE {{ nm }}</button>
-    <span class="muted">It opens no new trade until you resume it. An open trade keeps the stop-loss and target Exness holds; its 24-hour exit still runs. No code needed.</span>
+    <span class="muted">It opens no new trade until you resume it. An open trade keeps the stop-loss and target Exness holds; its {{ p.way_out }} still runs. No code needed.</span>
   </form>
   {% endif %}
   {% if x.can_stop %}
   <form method="post" action="/gold/robot/{{ x.key }}/off" class="hero-actions">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit" class="secondary">{{ nm }} OFF</button>
-    <span class="muted">Its run ends. An open trade keeps the stop-loss and target Exness holds; its 24-hour exit no longer runs. No code needed.</span>
+    <span class="muted">Its run ends. An open trade keeps the stop-loss and target Exness holds; its {{ p.way_out }} no longer runs{% if p.clock %}: then close it yourself in MT5 on {{ x.spec.terminal }}, or leave it to its stop and target{% endif %}. No code needed.</span>
   </form>
   {% endif %}
   {% endif %}
   {% if x.decisions %}
-  <details><summary>Its last decisions (one every 15 minutes)</summary>
+  <details><summary>Its last decisions ({{ "its BUY of the day and its close" if p.clock else "one every 15 minutes" }})</summary>
   <div class="scroll"><table>
-    <thead><tr><th scope="col">Candle (UTC)</th><th scope="col">Decision</th><th scope="col">Why</th></tr></thead>
+    <thead><tr><th scope="col">{{ "Time" if p.clock else "Candle" }} (UTC)</th><th scope="col">Decision</th><th scope="col">Why</th></tr></thead>
     <tbody>{% for d in x.decisions %}<tr><td>{{ d.bar.strftime("%d %b %H:%M") }}</td><td>{{ d.action }}</td><td>{{ d.reasons[-1] if d.reasons else "—" }}</td></tr>{% endfor %}</tbody>
   </table></div>
   </details>
@@ -459,14 +470,14 @@
 {% if cent %}
 <section class="card" aria-labelledby="cent-h">
   <h2 id="cent-h">Your 100 USD real account, simulated {{ label("SIMULATED") }}</h2>
-  <p>Exness has no Cent demo. So Robots A's and B's trades, each on its own Exness demo, are replayed here on a 100 USD Exness Standard Cent book, the way a real account would have to take them: at most 1 % of its balance a trade for its first 100 trades (2 % after), in 0.01-ounce steps, never more than 3 % at risk at once, no new trade after a day's loss of 6 %, suspended 15 % below its best. A trade's result is the demo trade's own result an ounce. Not an account: nothing is sent or stored, and no limit, report or robot reads it. Assumed until a real Cent account is read: the 0.01-ounce smallest trade, and the demo's spread.</p>
+  <p>Exness has no Cent demo. So Robots A's and B's trades, each on its own Exness demo{% if cent|length > 2 %} (Robot B's two rules each apart){% endif %}, are replayed here on a 100 USD Exness Standard Cent book, the way a real account would have to take them: at most 1 % of its balance a trade for its first 100 trades (2 % after), in 0.01-ounce steps, never more than 3 % at risk at once, no new trade after a day's loss of 6 %, suspended 15 % below its best. A trade's result is the demo trade's own result an ounce. Not an account: nothing is sent or stored, and no limit, report or robot reads it. Assumed until a real Cent account is read: the 0.01-ounce smallest trade, and the demo's spread.</p>
   <div class="scroll"><table>
     <caption class="muted">Robots A and B: each robot's simulated 100 USD Cent book</caption>
     <thead><tr><th scope="col">Robot</th><th scope="col">Balance</th><th scope="col">Closed (won / lost)</th><th scope="col">Open</th><th scope="col">Refused</th><th scope="col">Worst fall</th><th scope="col">Typical smallest trade</th><th scope="col">A real account today</th></tr></thead>
     <tbody>
     {% for bk in cent %}
       <tr>
-        <th scope="row">{{ bk.robot.name }}</th>
+        <th scope="row">{{ bk.robot.title }}</th>
         <td>{{ bk.balance|dec(2) }} USD{% if bk.rows %} ({{ "+" if bk.change_pct >= 0 else "" }}{{ bk.change_pct|plain }} %){% endif %}</td>
         <td>{{ bk.closed|length }} ({{ bk.wins }} / {{ bk.losses }})</td>
         <td>{{ bk.open|length }}</td>
@@ -480,9 +491,9 @@
   </table></div>
   {% for bk in cent %}{% if bk.rows %}
   <details>
-    <summary>{{ bk.robot.name }}: each replayed trade ({{ bk.now }})</summary>
+    <summary>{{ bk.robot.title }}: each replayed trade{% if not bk.robot.ended %} ({{ bk.now }}){% endif %}</summary>
     <div class="scroll"><table>
-      <caption class="muted">{{ bk.robot.name }}'s replayed trades</caption>
+      <caption class="muted">{{ bk.robot.title }}: its replayed trades</caption>
       <thead><tr><th scope="col">Trade</th><th scope="col">Opened (UTC)</th><th scope="col">Side</th><th scope="col">Demo</th><th scope="col">Book</th><th scope="col">At the stop</th><th scope="col">Result</th><th scope="col">Balance after</th><th scope="col">Why</th></tr></thead>
       <tbody>
       {% for r in bk.rows %}

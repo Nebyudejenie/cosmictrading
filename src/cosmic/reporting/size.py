@@ -3,9 +3,9 @@
 edge, the probability, the volatility and the drawdown").
 
 From what the robot recorded with its decision (``trade_intents.details``), nothing worked out
-again: Robots A and B size a trade by their measured edge (``adaptive_risk``), Robots C and D take
-a fixed share of their balance (``share_size``). A trade from before that was recorded has no
-"why". Pure."""
+again: Robot A, and Robot B's old 1-minute rule, size a trade by their measured edge
+(``adaptive_risk``); Robots C and D, and Robot B's Gold's Clock, take a fixed share of their
+balance (``share_size``). A trade from before that was recorded has no "why". Pure."""
 
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ def _edge(reason: str) -> str:
 def why(details: Mapping[str, Any], quantity: Decimal) -> str | None:
     """Why this size; None when its robot recorded no reason."""
     share = details.get("share_size")
-    if isinstance(share, Mapping):  # Robots C and D
+    if isinstance(share, Mapping):  # Robots C and D, and Gold's Clock
         pct = number(share.get("risk_pct"))
         if pct is None:
             return None
@@ -104,16 +104,28 @@ def chance(details: Mapping[str, Any]) -> str | None:
             f"{_pct(record * 100, '0.1')} by its rule's record in {details.get('regime')} "
             f"markets like that one{made}"
         )
-    if model is not None:  # Robot B's
+    if model is not None:  # the one of Robot B's old 1-minute rule
         each = number(details.get("expected"))
         made = "" if each is None else f", {each:+,.2f} USD a trade on average"
         return f"{_pct(model * 100, '0.1')} by its model{made}"
     return None
 
 
-def volatility(by_moves: bool, away: Decimal | None) -> str | None:
+def volatility(by_moves: bool, away: Decimal | None, details: Mapping[str, Any]) -> str | None:
     """How lively the market was then, in its size. ``by_moves``: its rule sets the stop by it
-    (Robots A, C and D: twice the 15-minute ATR); ``away``: its stop's distance from its entry."""
+    (Robots A, C and D: twice the 15-minute ATR); ``away``: its stop's distance from its entry.
+    Gold's Clock recorded its own: one average day."""
+    day = details.get("average_day")
+    if isinstance(day, Mapping):
+        wide = number(day.get("usd"))
+        return (
+            None
+            if wide is None
+            else (
+                f"its stop stood one average day of gold away, {usd(wide)} of price then: the "
+                "wider the stop, the fewer the ounces"
+            )
+        )
     if not by_moves:
         return (
             "its stop always stands about as far away; how lively the market was is in its "
@@ -138,7 +150,7 @@ def line(
         f"{name}: {text}"
         for name, text in (
             ("Its chance of the target then", chance(details)),
-            ("Volatility", volatility(by_moves, away)),
+            ("Volatility", volatility(by_moves, away, details)),
         )
         if text is not None
     ]

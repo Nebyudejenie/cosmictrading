@@ -17,6 +17,9 @@ account would have to take them:
   account; the book shows the sizing and the limits a switch would run under, not a promise
   that it would trade.
 
+Robot B's two rules have a book each (GC-3, ADR-065), never one together: Gold's Clock's from its
+first trade, and its old 1-minute rule's, kept as it is on the page.
+
 Kept apart from every other account: computed from the demo's records each time it is shown,
 never stored, never an account, an order or a balance anywhere else; no limit, report or robot
 reads it. Assumed until a real Cent account is read (Option B): the smallest trade and the step
@@ -42,8 +45,8 @@ from cosmic.db.schema_execution import (
     trading_mandates,
 )
 from cosmic.db.schema_trading import accounts
-from cosmic.gold import edge
-from cosmic.trading import adaptive_risk, governor
+from cosmic.gold import edge, golds_clock
+from cosmic.trading import adaptive_risk, governor, mandates
 from cosmic.trading.adaptive_risk import EdgeStats, Kind, KindConstants
 from cosmic.trading.brokers.mt5_bridge import ADAPTER_EXNESS_1, ADAPTER_EXNESS_2
 
@@ -67,11 +70,31 @@ class Robot:
     adapter: str  # its own Exness demo
     min_trades: int = adaptive_risk.MIN_TRADES  # the measured trades its edge needs to count
 
+    @property
+    def ended(self) -> bool:
+        """The owner closed its rule: its book never changes again."""
+        return self.key in mandates.ENDED_RULES
+
+    @property
+    def title(self) -> str:
+        """Its name where its book is shown."""
+        if self.key == mandates.GOLD_CLOCK:
+            return f"{self.name} ({golds_clock.NAME}, {golds_clock.NO_EVIDENCE})"
+        return f"{self.name}'s old 1-minute rule (closed)" if self.ended else self.name
+
 
 ROBOTS = (
     Robot("gold_trend_buy", "Robot A", ADAPTER_EXNESS_2, edge.ROBOT_A_MIN_TRADES),
     Robot("gold_m1", "Robot B", ADAPTER_EXNESS_1),
+    Robot("gold_clock", "Robot B", ADAPTER_EXNESS_1),
 )
+
+
+def replayed() -> tuple[Robot, ...]:
+    """The robots with a book now: Gold's Clock's from the day Robot B's old rule is closed; that
+    one's last."""
+    a, old, clock = ROBOTS
+    return (a, clock, old) if old.ended else (a, old)
 
 
 @dataclass(frozen=True)
@@ -363,24 +386,26 @@ async def demo_trades(conn: AsyncConnection, robot: Robot) -> list[DemoTrade]:
 
 
 async def books(conn: AsyncConnection, now: datetime) -> list[Book]:
-    """Both robots' SIMULATED 100 USD Cent books, Robot A first."""
+    """The robots' SIMULATED 100 USD Cent books, Robot A's first."""
     b_edge = await edge.robot_b(conn, now)
     a_edge = (await edge.robot_a(conn, now)).stats
     edges: dict[str, EdgeOf] = {
         "gold_m1": lambda _t: b_edge,
         "gold_trend_buy": lambda _t: a_edge,
+        "gold_clock": lambda _t: None,  # an experiment: the lab found no evidence of an edge
     }
-    return [run(r, await demo_trades(conn, r), edges[r.key], now) for r in ROBOTS]
+    return [run(r, await demo_trades(conn, r), edges[r.key], now) for r in replayed()]
 
 
 def line(b: Book) -> str:
     """One line for Telegram and the page."""
     if not b.rows:
         return (
-            f"{b.robot.name}: 100.00 USD, no demo trade to replay yet (SIMULATED 100 USD Cent book)"
+            f"{b.robot.title}: 100.00 USD, no demo trade to replay yet (SIMULATED 100 USD Cent "
+            "book)"
         )
     parts = [
-        f"{b.robot.name}: {b.balance.quantize(Decimal('0.01'))} USD "
+        f"{b.robot.title}: {b.balance.quantize(Decimal('0.01'))} USD "
         f"({'+' if b.change_pct >= 0 else ''}{b.change_pct.normalize():f} %) after "
         f"{len(b.closed)} closed trade(s)"
     ]
@@ -392,5 +417,10 @@ def line(b: Book) -> str:
     return "; ".join(parts) + " (SIMULATED 100 USD Cent book)"
 
 
+def living(bs: Sequence[Book]) -> list[Book]:
+    """Those that can still change: what a message says each day."""
+    return [b for b in bs if not b.robot.ended]
+
+
 def summary(bs: Sequence[Book]) -> list[str]:
-    return [line(b) for b in bs]
+    return [line(b) for b in living(bs)]

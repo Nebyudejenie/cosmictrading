@@ -59,6 +59,8 @@ NOT_READY = "its terminal was not ready"
 NO_PRICE = "no fresh price"
 NO_MONEY = "its balance was not known"
 LAPSED = "its time ran out before it was sent"
+NO_DAYS = "its stop could not be measured: prices of gold's past days were not stored"
+NOT_THERE = "this system was not looking at its moment"
 RESTARTED = "this system restarted before it was sent"
 OTHER = "another reason"
 # Only counted
@@ -71,7 +73,9 @@ AFTER_STOP = "it had stopped for good"
 SILENT = "a candle without a decision"
 
 ENDS = frozenset({FOR_GOOD, GOAL})  # only the first signal that meets one has a card
-HOLD = timedelta(hours=24)  # the rule of Robots A, C and D closes a trade after it; B's far sooner
+# The rule of Robots A, C and D closes a trade after it, Robot B's old one far sooner; Gold's Clock
+# at 02:00 New York (``Signal.time_out``).
+HOLD = timedelta(hours=24)
 
 
 @dataclass(frozen=True)
@@ -101,7 +105,7 @@ _LINES: tuple[tuple[re.Pattern[str], str | None, str], ...] = tuple(
         (r"^WAIT — selling \(a short\) is off", REFUSED, SELLING),
         (r"^WAIT — (?:paused: |this candle closed before its START)", None, PAUSED),
         (
-            r"^WAIT — (?:.{1,20} holds one trade at a time, and one is open"
+            r"^WAIT — (?:.{1,20} holds one trade at a time, and one is (?:still )?open"
             r"|\d+ trade\(s\) open: |a \w+ is open: it holds one direction)",
             None,
             HELD,
@@ -115,7 +119,12 @@ _LINES: tuple[tuple[re.Pattern[str], str | None, str], ...] = tuple(
             FILTERED,
         ),
         (r"^(?:WAIT|NO TRADE) — an order could not leave ", MISSED, SLOW),
-        (r"^WAIT — (?:no current .{1,20} price|.{1,20} has no fresh gold price)", MISSED, NO_PRICE),
+        (
+            r"^WAIT — (?:no current .{1,20} price|.{1,20} (?:has|shows) no fresh gold price"
+            r"|the stored gold price the risk checks read is not fresh)",
+            MISSED,
+            NO_PRICE,
+        ),
         (
             r"^WAIT — (?:.{1,40} gold has no price step stored yet"
             r"|.{1,20} has not reported its gold's volume step yet)"
@@ -124,15 +133,25 @@ _LINES: tuple[tuple[re.Pattern[str], str | None, str], ...] = tuple(
             NOT_READY,
         ),
         (
-            r"^WAIT — (?:its demo's equity is unknown now|its balance is not known now"
+            r"^WAIT — (?:its demo's equity is unknown|its balance is not known now"
             r"|its balance at 00:00 UTC is not known now|a figure to size from is not a number"
             r"|nothing to size from )|^no stop distance or no money to risk",
             MISSED,
             NO_MONEY,
         ),
+        (  # Gold's Clock's stop, one average day
+            r"^WAIT — (?:only \d+ of gold's past days are stored"
+            r"|gold's prices of .{1,12} are missing|only \d+ hours of gold's prices of "
+            r"|gold's past days have no range )",
+            MISSED,
+            NO_DAYS,
+        ),
+        (r"^WAIT — the program did not look in the first minute ", MISSED, NOT_THERE),
         (
             r"^WAIT — (?:its controls are missing|its daily stop is a share of its balance"
-            r"|this is not .{1,20} own demo)|^(?:WAIT|NO TRADE) — no price or no volatility ",
+            r"|this is not .{1,20} own demo|a figure to set its stop by is not a number"
+            r"|no price or no range to set its stop by|one average day \()"
+            r"|^(?:WAIT|NO TRADE) — no price or no volatility ",
             MISSED,
             OTHER,
         ),
@@ -152,6 +171,9 @@ _ANSWERS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
     )
 )
 _TAG = re.compile(r"^(?:WAIT|NO TRADE|REJECTED|ASK) — ")
+# Gold's Clock's row of a day none of whose seconds could: the last of them's reason follows.
+_ALL_MINUTE = re.compile(r"(?<=^WAIT — )in the whole first minute after 11:00 New York ")
+_ANEW = re.compile(r"^not sent in its moment: ")  # its earlier order, withdrawn at its next look
 _CODE = re.compile(r"^(?:Blocked: )?(R\d\d)\b:? ?")
 _PREFIX = re.compile(r"^(?:venue rejected: |venue unavailable, not accepted: |not sent: )")
 _ENDED = re.compile(r"below its best since START|reached the daily loss limit of")
@@ -163,8 +185,9 @@ def line(text: str) -> Stop:
     """What a robot's own decision line says stopped it: it never proposed the trade."""
     said = " ".join(text.split())
     why = _TAG.sub("", said)
+    sorts = _ALL_MINUTE.sub("", said)
     for pattern, kind, what in _LINES:
-        if pattern.search(said) is not None:
+        if pattern.search(sorts) is not None:
             return Stop(kind, what, why)
     return Stop(MISSED, OTHER, why)
 
@@ -206,7 +229,7 @@ def proposal(
     by_check = _by_a_check(why) or (_by_a_check(at_send) if at_send else None)
     if by_check is not None:
         return by_check
-    if status == "EXPIRED":
+    if status == "EXPIRED" or _ANEW.match(why) is not None:
         return Stop(MISSED, LAPSED, why)
     if status == "EXECUTION_FAILED":
         said = " ".join((answer or why).split())
@@ -243,8 +266,8 @@ TARGET, STOPPED, TIME, OPEN, NO_DATA = "TARGET", "STOPPED", "TIME", "OPEN", "NO_
 @dataclass(frozen=True)
 class After:
     """What the price did after it, by its broker's stored candles (SIMULATED): its target or its
-    stop came first, or neither within ``HOLD``; ``OPEN``: not over yet; ``NO_DATA``: prices are
-    missing, so which came first is not known."""
+    stop came first, or neither until its rule closes a trade; ``OPEN``: not over yet; ``NO_DATA``:
+    prices are missing, so which came first is not known."""
 
     how: str
     at: datetime | None = None
@@ -271,6 +294,8 @@ class Signal:
     code: str | None = None  # its proposal's, with its full record
     intent_id: uuid.UUID | None = None
     after: After | None = None
+    rule: str = ""  # which of its robot's rules, for the robot that has had two (GC-3)
+    time_out: str = ""  # its rule's fixed hour to close, for a rule that has one
 
     @property
     def entry(self) -> Decimal | None:
@@ -325,6 +350,8 @@ def _after(s: Signal, clock: Callable[[datetime], str]) -> str:
     made = "" if r is None else f": {in_r(r)}"
     if s.ounces and s.plan is not None and r is not None:
         made += f", {signed(r * s.ounces * abs(s.plan.limit - s.plan.stop))} USD"
+    if a.how == TIME and s.time_out:
+        return f"neither its target nor its stop came before its time was out, {s.time_out}{made}"
     if a.how == TIME:
         return f"neither its target nor its stop came within {hours} hours{made} at their end"
     which = "its target" if a.how == TARGET else "its stop"
@@ -339,6 +366,7 @@ def told(s: Signal, clock: Callable[[datetime], str] = utc) -> list[tuple[str, s
     """The card's lines, in the owner's words."""
     why = f": {s.stop.why}" if s.stop.why else ""
     return [
+        *([("Its rule", s.rule)] if s.rule else []),
         ("Signal", _signal(s)),
         ("What stopped it", f"{s.stop.what}{why}"),
         ("Market then", market(s.bid, s.ask, s.session)),
