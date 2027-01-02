@@ -65,7 +65,7 @@ from cosmic.db.schema_trading import (
     risk_check_runs,
     risk_policies,
 )
-from cosmic.gold import odds, trend_cd
+from cosmic.gold import golds_clock, golds_clock_view, odds, trend_cd
 from cosmic.market import data as md
 from cosmic.market import gold_holidays
 from cosmic.ops.offsite import closed_until
@@ -107,11 +107,22 @@ class Robot:
     name: str
     rule: str
     adapters: frozenset[str]  # its own demos', the ones before the move to Exness included
+    before: frozenset[str] = frozenset()  # the rules it had before this one, on the same demos
+
+    @property
+    def rules(self) -> frozenset[str]:
+        return self.before | {self.rule}
 
 
 ROBOTS = (
     Robot("ROBOT_A", "Robot A", mandates.GOLD_TREND_BUY, mandates.ROBOT_A_ADAPTERS),
-    Robot("ROBOT_B", "Robot B", mandates.GOLD_M1, frozenset(mandates.ROBOT_B_GOLD)),
+    Robot(  # GC-3: Gold's Clock since January 2027; its card says which rule a trade is of
+        "ROBOT_B",
+        "Robot B",
+        mandates.GOLD_CLOCK,
+        frozenset(mandates.ROBOT_B_GOLD),
+        frozenset({mandates.GOLD_M1}),
+    ),
     *(
         Robot(f"ROBOT_{r.label[-1]}", r.label, rule, frozenset({r.adapter}))
         for rule, r in mandates.ROBOTS_CD.items()
@@ -120,7 +131,7 @@ ROBOTS = (
 
 
 def robot_of(rule: str | None, adapter: str | None) -> Robot | None:
-    return next((r for r in ROBOTS if r.rule == rule and adapter in r.adapters), None)
+    return next((r for r in ROBOTS if rule in r.rules and adapter in r.adapters), None)
 
 
 def _d(value: Any) -> Decimal | None:
@@ -159,7 +170,7 @@ def _closed_trades(robots: Collection[Robot]) -> Any:
             or_(
                 *(
                     and_(
-                        trading_mandates.c.strategy_key == r.rule,
+                        trading_mandates.c.strategy_key.in_(sorted(r.rules)),
                         accounts.c.broker_adapter.in_(sorted(r.adapters)),
                     )
                     for r in robots
@@ -321,9 +332,9 @@ async def _records(conn: AsyncConnection, trades: Sequence[Any]) -> _Records:
 
 
 def _own_words(summary: str) -> str:
-    """The robot's own reason from its exit's summary: "... of gold: <why>." or "... of gold after
-    24 hours."."""
-    said = re.split(r" of gold:? ", summary, maxsplit=1)[-1]
+    """The robot's own reason from its exit's summary: "... of gold: <why>.", "... of gold after
+    24 hours." or (Gold's Clock) "... of gold, <why>."."""
+    said = re.split(r" of gold[:,]? ", summary, maxsplit=1)[-1]
     return said.rstrip(". ")
 
 
@@ -666,10 +677,15 @@ async def _days(
     return out
 
 
-def why(decision: Any | None, t: Any) -> str:
-    """Why the rule said so, in its own words: Robot B's rule from what it wrote of the trade (its
-    decision's first line is its model's odds), the others' from the decision's first line,
-    without its label."""
+def why(rule: str, decision: Any | None, t: Any) -> str:
+    """Why this rule said so, in its own words: for Gold's Clock the hour alone; for Robot B's old
+    rule what it wrote of the trade (its decision's first line is its model's odds); for the others
+    the decision's first line, without its label."""
+    if rule == mandates.GOLD_CLOCK:
+        return (
+            f"{golds_clock.NAME} buys at 11:00 New York on every day gold trades, whatever the "
+            f"price did ({golds_clock.NO_EVIDENCE})"
+        )
     trends = TRENDS_B.search(t.thesis or "")
     if trends:
         return (
@@ -791,7 +807,7 @@ async def _read(conn: AsyncConnection, trades: Sequence[Any]) -> list[Facts]:
                 target=target,
                 risk=_d(risk.get("estimated_max_loss")),
                 risk_pct=_d(risk.get("estimated_max_loss_pct_of_equity")),
-                why=why(decision, t),
+                why=why(t.strategy_key, decision, t),
                 risk_limit=_risk_limit(t),
                 filled=size,
                 filled_side=entry.side,
@@ -820,6 +836,7 @@ async def _read(conn: AsyncConnection, trades: Sequence[Any]) -> list[Facts]:
                 holes=went.holes,
                 stalls=stalled,
                 day=days.get(t.id),
+                rule=golds_clock_view.which(t.strategy_key),
                 sized=size_line(
                     t.details or {},
                     t.quantity,

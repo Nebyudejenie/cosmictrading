@@ -292,7 +292,7 @@ async def test_a_gap_through_its_stop_ends_the_next_day_too(clock_world: Any) ->
     await f.look("2026-10-15 15:00:05")
     assert [a for *_, a in await f.acts()] == ["PROPOSED", "WAIT"]
     row = (await f.rows())[-1]
-    assert "daily limit" in row.reasons[0] or "loss limit" in row.reasons[0], row.reasons
+    assert row.reasons[0].startswith("WAIT — stopped for today: "), row.reasons
     await f.look("2026-10-16 15:00:05")
     assert f.emu.positions
 

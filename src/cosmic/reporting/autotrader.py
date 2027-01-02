@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from cosmic.core.errors import ConflictError, NotFoundError
 from cosmic.core.money import BPS, ZERO
 from cosmic.db.schema_execution import fills, orders, post_trade_reviews, trade_intents
+from cosmic.gold import golds_clock_view
 from cosmic.market import data as md
 from cosmic.research.library import auto, expect, ta
 from cosmic.research.library.catalog import BY_KEY, Spec
@@ -213,7 +214,7 @@ def _pct(value: Decimal) -> str:
 
 
 def share_words(r: mandates.ShareRobot) -> str:
-    """Robot C's or D's limits: shares of its balance, never its run's stored amounts (S151e)."""
+    """A share robot's limits: shares of its balance, never its run's stored amounts (S151e)."""
     return (
         f"{_pct(r.risk_pct)} of its balance a trade, at most {r.loss_cap:,.2f} · "
         f"{_pct(r.day_pct)} of its balance at 00:00 UTC a day · stops for good "
@@ -241,14 +242,37 @@ class Board:
     totals: Totals = field(default_factory=Totals)
     curve_times: list[datetime] = field(default_factory=list)
     curve_values: list[float] = field(default_factory=list)
+    rule_key: str = ""  # whose trades these are, on a robot's own demo
+    # GC-3: another rule's closed trades on the same demo, by that rule: counted here and nowhere
+    # else on the board (Robot B has had two rules, and each keeps its own record)
+    apart: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def own_rule(self) -> str | None:
+        """The only rule this demo takes (``mandates.own_rule``); None: any."""
+        return mandates.own_rule(self.account.broker_adapter if self.account is not None else None)
 
     @property
     def share(self) -> mandates.ShareRobot | None:
-        """Robot C's or D's settings when this is its own demo, running or not; else None."""
-        key = mandates.ROBOT_CD_BY_ADAPTER.get(
-            (self.account.broker_adapter if self.account is not None else None) or ""
+        """A share robot's settings when this is its own demo, running or not; else None."""
+        key = self.own_rule
+        return mandates.SHARE_ROBOTS[key] if key is not None else None
+
+    @property
+    def apart_words(self) -> str:
+        """ "112 closed trades of its old 1-minute rule"; "" when one rule made them all."""
+        return " and ".join(
+            f"{n} closed trade{'' if n == 1 else 's'} of {golds_clock_view.which(key) or key}"
+            for key, n in self.apart.items()
         )
-        return mandates.ROBOTS_CD[key] if key is not None else None
+
+    @property
+    def closed_rule(self) -> str:
+        """ "its old 1-minute rule": whose record an OFF board still shows when its demo no longer
+        takes that rule (Robot B's, from the release to its first START); "" otherwise."""
+        if self.mandate is not None or self.ended is None or self.own_rule in (None, self.rule_key):
+            return ""
+        return golds_clock_view.which(self.rule_key) or self.rule
 
     @property
     def lost_total(self) -> Decimal:
@@ -257,7 +281,7 @@ class Board:
 
     @property
     def rule_on(self) -> str:
-        """Its rule and the bars it runs on, in words; Robots C's and D's rule names its own."""
+        """Its rule and the bars it runs on, in words; a share robot's rule names its own."""
         return self.rule if self.share is not None else f"{self.rule} on {self.bars}"
 
     @property
@@ -352,13 +376,14 @@ async def build(conn: AsyncConnection, now: datetime, account: str | None = None
         rule=mandates.AUTO_RULES.get(rule_key, rule_key),
         care=care_of(m.risk_pct) if m is not None else None,
         timeframe=shown.timeframe if shown is not None else mandates.HOURLY,
+        rule_key=rule_key,
     )
     await _trades(conn, board, acct, now)
     if m is not None:
-        if board.share is None:  # Robots C and D never trade at half size, and have no care level
+        if board.share is None:  # a share robot never trades at half size, and has no care level
             board.sizing = await mandates.sizing_now(conn, m)
             board.watch = await watch_list(conn, m, acct, now, board.open)
-        else:  # nor is there a level to watch: they read their own candles
+        else:  # nor is there a level to watch: it reads its own candles, or the clock
             board.care = None
     else:
         board.ended = latest[0] if latest else None
@@ -376,7 +401,9 @@ async def running(conn: AsyncConnection, now: datetime) -> list[dict[str, str]]:
                 "alias": a.alias,
                 "account_ref": account_ref(a.alias, a.kind, a.broker_adapter),
                 # as ``Board.rule_on``
-                "rule_on": rule if m.strategy_key in mandates.ROBOTS_CD else f"{rule} on {m.bars}",
+                "rule_on": rule
+                if m.strategy_key in mandates.SHARE_ROBOTS
+                else f"{rule} on {m.bars}",
             }
         )
     return out
@@ -420,7 +447,9 @@ def _exit_prices() -> Any:
 
 async def _trades(conn: AsyncConnection, board: Board, account: Account, now: datetime) -> None:
     """Every trade the account opened, BUY and SELL (S141e: the page was written before shorts and
-    left out every SELL; an exit, the other side of an open trade, is no trade of its own)."""
+    left out every SELL; an exit, the other side of an open trade, is no trade of its own). On a
+    robot's own demo only the shown rule's closed trades are its record: another rule's are
+    counted apart (GC-3: the owner's "old M1 record kept apart"); an open one always shows."""
     closing = _exit_prices()
     rows = list(
         await conn.execute(
@@ -448,6 +477,10 @@ async def _trades(conn: AsyncConnection, board: Board, account: Account, now: da
         is_auto = "mandate_id" in (r.details or {})
         market = friendly(inst.canonical_key)
         if r.closed_at is not None:
+            by = (r.details or {}).get("rule")
+            if board.own_rule is not None and by not in (None, board.rule_key):
+                board.apart[by] = board.apart.get(by, 0) + 1
+                continue
             actual = r.actual or {}
             pnl = (_dec(r.realized_pnl) or ZERO).quantize(CENT)
             board.closed.append(
@@ -1269,6 +1302,7 @@ def telegram_lines(b: Board, now: datetime, e: Expectation | None = None) -> lis
         f"({t.wins} won, {t.losses} lost)"
         + (f" · win rate {t.win_rate} %" if t.win_rate is not None else "")
         + (f" · {t.by_owner} closed by you in MT5" if t.by_owner else "")
+        + (f" · kept apart: {b.apart_words}" if b.apart else "")
     )
     for o in b.open:
         res = f"{o.result_now:+,.2f}" if o.result_now is not None else "?"

@@ -2,10 +2,10 @@
 when it reaches +1R, when it comes near its stop, or when a news window starts while it is open").
 
 Each is told once. Robots A, C and D take the same signal, so their trades on it are told in one
-message, when the first of them gets there; a trade of Robot B is told by itself. A news window is
-told once, with every trade open at that moment. They only inform: nothing here changes a trade,
-and the owner's "trades" switch and quiet hours hold them back like any other message of a trade.
-Pure: ``monitor.read`` read the trades."""
+message, when the first of them gets there; a trade of Robot B is told by itself, with its rule's
+label. A news window is told once, with every trade open at that moment. They only inform: nothing
+here changes a trade, and the owner's "trades" switch and quiet hours hold them back like any other
+message of a trade. Pure: ``monitor.read`` read the trades."""
 
 from __future__ import annotations
 
@@ -44,6 +44,11 @@ def _guarded(found: Sequence[Watched]) -> list[str]:
     return [f"{found[0].broker} holds {whose}; nothing was changed."]
 
 
+def _labels(found: Sequence[Watched]) -> list[str]:
+    """ "Robot B: Gold's Clock, EXPERIMENT: no evidence in the lab", of each that has one."""
+    return [f"{w.robot}: {w.label}" for w in found if w.label]
+
+
 def _chance(found: Sequence[Watched]) -> list[str]:
     """The chance now, by the first of them that has one (they share the signal, so nearly the
     same one)."""
@@ -56,6 +61,7 @@ def _gained(found: Sequence[Watched]) -> str:
     return "\n".join(
         [
             f"📈 {names}: {found[0].trade.side} of gold, +1 R reached",
+            *_labels(found),
             *[
                 f"{w.robot}, {ounces(w.trade.ounces)}: best so far {monitor.of_r(w, w.best)}; now "
                 f"{monitor.of_r(w, w.made(w.out))}"
@@ -71,7 +77,7 @@ def _gained(found: Sequence[Watched]) -> str:
 
 def _near(found: Sequence[Watched]) -> str:
     names = _and([w.robot for w in found])
-    lines = [f"📉 {names}: {found[0].trade.side} of gold, near its stop"]
+    lines = [f"📉 {names}: {found[0].trade.side} of gold, near its stop", *_labels(found)]
     for w in found:
         away = "not known" if w.to_stop is None else f"{w.to_stop:,.2f} USD of price"
         now = monitor.of_r(w, w.made(w.out))
@@ -88,6 +94,7 @@ def _news(r: news.Release, found: Sequence[Watched], clock: Callable[[datetime],
             f"📰 A news window has started: {r.what}, {clock(r.start)} to {clock(r.end)} your time",
             "Open now:",
             *[f"{monitor.held_words(w)}: {monitor.of_r(w, w.made(w.out))}" for w in found],
+            *_labels(found),
             "No new trade opens in it. An open one stays: around news the price can jump past a "
             "stop, and then it closes at the next price.",
             *_guarded(found),

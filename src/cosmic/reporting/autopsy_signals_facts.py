@@ -2,17 +2,21 @@
 ADR-063). It only reads; never from ``cosmic.trading`` or a robot's step.
 
 - **A signal** is a decision of a robot (its rule on its own demo, as in ``autopsy_facts``) that
-  says BUY or SELL and led to no filled entry. Robot B writes some decisions before it has read its
-  rule (paused, stopped for today, no price): their side is its forecast's setup on that candle,
-  which is stored whether it runs or not.
+  says BUY or SELL and led to no filled entry. Robot B's old 1-minute rule wrote some decisions
+  before it had read its rule (paused, stopped for today, no price): their side is its forecast's
+  setup on that candle, which is stored whether it ran or not.
+- **Gold's Clock has one signal a day,** whatever its looks in that minute wrote: its last try, or
+  the one row that says why there was none.
 - **Not decided yet** (its order may still fill) is not a signal here until it is.
 - **Its stop and target** are its proposal's. Of one stopped before that they are worked out by the
-  rule's own arithmetic: from the stop distance its robot had set, else (Robots A, C and D) from
-  the 15-minute candles it had then, else (Robot B) from the price then.
+  rule's own arithmetic: from the stop distance its robot had set, else from the candles it had
+  then (Robots A, C and D: the 15-minute ones; Gold's Clock: its hours), else (Robot B's old rule)
+  from the price then.
 - **What the price did after** comes from its broker's stored 1-minute candles, from the minute it
   was decided in: the first that touched its stop or its target, both in one candle counted as the
-  stop, at most 24 hours. The candles are the bid's: a BUY closes at it, a SELL at the ask, so with
-  the spread of its decision. Where candles are missing before that, it is not known."""
+  stop, at most 24 hours (Gold's Clock: until its time out, 02:00 New York). The candles are the
+  bid's: a BUY closes at it, a SELL at the ask, so with the spread of its decision. Where candles
+  are missing before that, it is not known."""
 
 from __future__ import annotations
 
@@ -38,7 +42,7 @@ from cosmic.db.schema_execution import (
 from cosmic.db.schema_gold import gold_hfm_decisions, gold_predictions
 from cosmic.db.schema_market import bars, instruments, sources
 from cosmic.db.schema_trading import accounts, risk_check_runs
-from cosmic.gold import probability, trend_buy, trend_test
+from cosmic.gold import golds_clock, golds_clock_view, probability, trend_buy, trend_test
 from cosmic.gold.home import EXNESS_GOLD, HFM_GOLD
 from cosmic.market import hfm_candles
 from cosmic.reporting.autopsy_facts import (
@@ -76,9 +80,11 @@ from cosmic.trading import mandates
 from cosmic.trading.brokers.mt5_bridge import BY_ADAPTER
 
 SIDES = ("BUY", "SELL")
-B = mandates.GOLD_M1
+B, CLOCK = mandates.GOLD_M1, mandates.GOLD_CLOCK
+TIME_OUT = "02:00 New York"  # Gold's Clock's
 QUARTER = timedelta(minutes=15)
-CANDLE = {B: ("1m", MINUTE)}  # what a robot decides on; the others: every 15 minutes
+CANDLE = {B: ("1m", MINUTE)}  # what a rule decides on; the others: every 15 minutes
+NO_CANDLE = frozenset({CLOCK})  # by the hour: it writes down each day without a trade itself
 BATCH = 300  # decisions read at a time
 SOON = timedelta(seconds=20)  # a decision this early in its minute: that minute's candle counts
 LAG = timedelta(minutes=2)  # the newest candles may not be stored yet
@@ -94,6 +100,16 @@ def _signals(robots: Collection[Robot]) -> Any:
     """The robots' decisions with a side that no fill followed, and what became of each."""
     d, i, o, m = gold_hfm_decisions.c, trade_intents.c, orders.c, trading_mandates.c
     e = order_events.c
+    later = gold_hfm_decisions.alias("later")
+    of_the_day = or_(  # Gold's Clock: the last of its minute's rows speaks for the day
+        m.strategy_key != CLOCK,
+        ~exists().where(
+            later.c.mandate_id == d.mandate_id,
+            later.c.decision.in_(SIDES),
+            later.c.bar > d.bar,
+            later.c.bar < d.bar + MINUTE,
+        ),
+    )
     filled = exists().where(fills.c.order_id == o.id)
     answer = (  # its refusal, or its broker's words on an order it did not fill
         select(func.coalesce(e.detail["reason"].astext, e.detail["venue_comment"].astext))
@@ -160,13 +176,14 @@ def _signals(robots: Collection[Robot]) -> Any:
             or_(
                 *(
                     and_(
-                        m.strategy_key == r.rule,
+                        m.strategy_key.in_(sorted(r.rules)),
                         accounts.c.broker_adapter.in_(sorted(r.adapters)),
                     )
                     for r in robots
                 )
             ),
             _side.in_(SIDES),
+            of_the_day,
             or_(
                 d.intent_id.is_(None),
                 i.effect != "OPEN",  # on this candle it closed what it held
@@ -282,9 +299,10 @@ def _candles(gold: Any, timeframe: str) -> Any:
     )
 
 
-async def _atr(conn: AsyncConnection, gold: Any, bar: datetime) -> float | None:
-    """The 15-minute ATR as the rule of Robots A, C and D had it at that candle: from as many
-    candles as its step reads."""
+async def _last(
+    conn: AsyncConnection, gold: Any, timeframe: str, until: datetime, n: int
+) -> list[hfm_candles.Candle]:
+    """The last complete candles that had opened by then, oldest first."""
     rows = await conn.execute(
         select(
             bars.c.open_time,
@@ -295,15 +313,28 @@ async def _atr(conn: AsyncConnection, gold: Any, bar: datetime) -> float | None:
             bars.c.volume,
             bars.c.is_complete,
         )
-        .where(*_candles(gold, "15m"), bars.c.is_complete, bars.c.open_time <= bar)
+        .where(*_candles(gold, timeframe), bars.c.is_complete, bars.c.open_time <= until)
         .order_by(desc(bars.c.open_time))
-        .limit(trend_test.M15_CANDLES)
+        .limit(n)
     )
-    candles = [hfm_candles.Candle(*r) for r in reversed(list(rows))]
+    return [hfm_candles.Candle(*r) for r in reversed(list(rows))]
+
+
+async def _atr(conn: AsyncConnection, gold: Any, bar: datetime) -> float | None:
+    """The 15-minute ATR as the rule of Robots A, C and D had it at that candle: from as many
+    candles as its step reads."""
+    candles = await _last(conn, gold, "15m", bar, trend_test.M15_CANDLES)
     if not candles or candles[-1].open_time != bar:
         return None
     read = trend_buy._fifteen(candles)
     return None if read is None else read[0]
+
+
+async def _average_day(conn: AsyncConnection, gold: Any, at: datetime) -> Decimal | None:
+    """One average day as Gold's Clock had it then, from as many hours as its step reads."""
+    hours = await _last(conn, gold, "1h", at, golds_clock.HOURS)
+    found = golds_clock.average_day(hours, at)
+    return None if isinstance(found, str) else found.distance
 
 
 async def _plan(conn: AsyncConnection, gold: Any | None, r: Any) -> Plan | None:
@@ -319,6 +350,11 @@ async def _plan(conn: AsyncConnection, gold: Any | None, r: Any) -> Plan | None:
     found: Any
     if r.strategy_key == B:
         found = probability.levels(probability.MODEL, r.side, bid, ask, gold.tick_size)
+    elif r.strategy_key == CLOCK:
+        day = r.stop_distance or await _average_day(conn, gold, r.at)
+        if day is None:
+            return None
+        found = golds_clock.levels(day, bid, ask, gold.tick_size, trend_test.SLIPPAGE)
     else:
         atr = (
             float(r.stop_distance / trend_buy.STOP_ATR)
@@ -335,7 +371,7 @@ async def _plan(conn: AsyncConnection, gold: Any | None, r: Any) -> Plan | None:
 
 
 def _price(r: Any) -> tuple[Decimal | None, Decimal | None]:
-    """The price then: its decision's, else (Robot B) its forecast's on the same candle."""
+    """The price then: its decision's, else (Robot B's old rule) its forecast's on that candle."""
     if r.bid is not None and r.ask is not None:
         return r.bid, r.ask
     return r.then_bid, r.then_ask
@@ -350,12 +386,14 @@ async def after(
     spread: Decimal,
     at: datetime,
     now: datetime,
+    until: datetime | None = None,
 ) -> After:
-    """Which came first after ``at``: its target or its stop."""
+    """Which came first after ``at``: its target or its stop. ``until``: when its rule closes a
+    trade; None: after ``HOLD``."""
     start = at.replace(second=0, microsecond=0)
     if at - start > SOON:
         start += MINUTE
-    end = at + HOLD
+    end = at + HOLD if until is None else until
     if side == "BUY":
         hit_stop, hit_target = bars.c.low <= plan.stop, bars.c.high >= plan.target
     else:  # it closes at the ask
@@ -371,12 +409,12 @@ async def after(
         )
     ).one()
     came = min((t for t in (touched.stop, touched.target) if t is not None), default=None)
-    until = end if came is None else came
+    over = end if came is None else came
     due = max(start, min(end, now - LAG)) if came is None else came
     last = (
         await conn.execute(
             select(bars.c.close, func.count().over().label("minutes"))
-            .where(*of, bars.c.open_time < until)
+            .where(*of, bars.c.open_time < over)
             .order_by(desc(bars.c.open_time))
             .limit(1)
         )
@@ -396,8 +434,8 @@ async def after(
 
 def _why(r: Any) -> str:
     """Why its rule said trade, in its own words."""
-    if r.intent_id is not None:
-        return why(r, r)
+    if r.intent_id is not None or r.strategy_key == CLOCK:
+        return why(r.strategy_key, r, r)
     if r.strategy_key == B:
         f = r.features or {}
         return (
@@ -417,10 +455,11 @@ async def _read(
         gold = await brokers.of(conn, r.broker_adapter)
         bid, ask = _price(r)
         plan = await _plan(conn, gold, r)
+        out_at = golds_clock.close_time(r.at) if r.strategy_key == CLOCK else None
         then = None
         if plan is not None and gold is not None and bid is not None and ask is not None:
             then = await after(
-                conn, gold, side=r.side, plan=plan, spread=ask - bid, at=r.at, now=now
+                conn, gold, side=r.side, plan=plan, spread=ask - bid, at=r.at, now=now, until=out_at
             )
         out.append(
             Signal(
@@ -440,6 +479,8 @@ async def _read(
                 code=r.trade_code,
                 intent_id=r.intent_id,
                 after=then,
+                rule=golds_clock_view.which(r.strategy_key),
+                time_out=TIME_OUT if out_at is not None else "",
             )
         )
     return out
@@ -483,14 +524,14 @@ async def _silent(
 ) -> dict[str, int]:
     """For each robot, the candles of its rule that closed from ``since`` to ``until`` while it had
     a run, and that it wrote no decision on (its terminal, or this system, was not there)."""
-    out: dict[str, int] = {}
+    out: dict[str, int] = defaultdict(int)
     m, d = trading_mandates.c, gold_hfm_decisions.c
-    for robot in robots:
-        timeframe, long = CANDLE.get(robot.rule, ("15m", QUARTER))
+    for robot, rule in ((r, key) for r in robots for key in sorted(r.rules - NO_CANDLE)):
+        timeframe, long = CANDLE.get(rule, ("15m", QUARTER))
         source = hfm_candles.FEED
         inst = select(instruments.c.id).where(instruments.c.canonical_key == source.instrument)
         of = select(sources.c.id).where(sources.c.key == source.source)
-        out[robot.name] = int(
+        out[robot.name] += int(
             await conn.scalar(
                 select(func.count())
                 .select_from(trading_mandates)
@@ -509,7 +550,7 @@ async def _silent(
                     ),
                 )
                 .where(
-                    m.strategy_key == robot.rule,
+                    m.strategy_key == rule,
                     accounts.c.broker_adapter.in_(sorted(robot.adapters)),
                     ~exists().where(d.mandate_id == m.id, d.bar == bars.c.open_time),
                 )

@@ -59,6 +59,11 @@ class Record:
 M1 = Record("Robot B", Decimal("0.269"), Decimal("0.333"), "1-minute gold, 2022-11 to 2026-11")
 # Robot A: the trend rule, both sides (lab Run 8): BUY 36.6 % of 372, SELL 31.2 % of 224.
 TREND = Record("Robot A", Decimal("0.346"), Decimal("0.333"), "15-minute gold, 2022-11 to 2026-11")
+# GC-3: Robot B's Gold's Clock (lab Run 14, trial 40, its BUY side): 51.15 % of 5,767 trades won;
+# a win made 0.3025 R and a loss cost 0.2951 R on average, so 49.4 % breaks even. No evidence.
+CLOCK = Record(
+    "Robot B", Decimal("0.512"), Decimal("0.494"), "hourly gold, 2004-05 to 2026-08, no evidence"
+)
 # S151c: Robots C and D trade Robot A's rule, so they carry its record under their own names
 # (each closed-trade line names its robot).
 RECORDS = {
@@ -66,6 +71,7 @@ RECORDS = {
     mandates.GOLD_TREND_BUY: TREND,
     mandates.GOLD_TREND_C: replace(TREND, robot="Robot C"),
     mandates.GOLD_TREND_D: replace(TREND, robot="Robot D"),
+    mandates.GOLD_CLOCK: CLOCK,
 }
 
 

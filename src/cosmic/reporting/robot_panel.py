@@ -332,6 +332,9 @@ class Panel:
     speed: Speed | None = None  # S87: the order path's speed (the 1-minute rule's own rule)
     # S99: HFM demo accounts whose balance HFM changed outside the system, for the owner to accept
     gaps: list[venue_balance.Gap] = field(default_factory=list)
+    # GC-3: of those, by alias, the robot whose START takes the whole balance over (its name, its
+    # card's anchor): accepting it first would only cost the owner a second code
+    started_by: dict[str, tuple[str, str]] = field(default_factory=dict)
     margin: Decimal | None = None  # the leverage HFM's gold may be held at on a demo account
     limits: Limits | None = None  # S100: R08's limits that stop the 100 USD robot first
     loss_lock: int = 0  # R08: an account takes no new trade after this many losses in a row
@@ -342,8 +345,15 @@ class Panel:
     news_next: str | None = None
     news_rule: str = news.RULE
     # S151e: the robots with a run that this cockpit does not show (their name, their card's
-    # anchor): Robots A, C and D. Its tiles are Robot B's; it only points to their cards
+    # anchor): Robots A, C and D, and since GC-3 Robot B with Gold's Clock. Its tiles are the
+    # 1-minute rule's; it only points to their cards
     others: list[tuple[str, str]] = field(default_factory=list)
+
+    @property
+    def one_minute(self) -> bool:
+        """Whether Robot B's 1-minute rule can still trade (GC-3): closed, its model says nothing
+        of any robot, and only its record stays."""
+        return mandates.GOLD_M1 not in mandates.ENDED_RULES
 
 
 async def open_trades(
@@ -390,6 +400,21 @@ async def open_trades(
                 at_risk,
             )
         )
+    return out
+
+
+async def _started_by(
+    conn: AsyncConnection, now: datetime, gaps: list[venue_balance.Gap]
+) -> dict[str, tuple[str, str]]:
+    """The robots of the demos in ``gaps`` whose next step is their START, which manages all its
+    money: no run of theirs is going there, or it was stopped for good."""
+    changed, out = {g.alias for g in gaps}, {}
+    for spec in robot_setup.robots():
+        if spec.profile is None or spec.alias not in changed:
+            continue
+        rules = [await controls.get(conn, m.id) for m in await robot_setup.running(conn, now, spec)]
+        if all(r is not None and r.status == controls.LOSS_LIMIT for r in rules):
+            out[spec.alias] = (spec.name, robot_setup.card_of(spec.alias))
     return out
 
 
@@ -499,6 +524,7 @@ async def build(conn: AsyncConnection, now: datetime) -> Panel:
     _, policy = await active_policy(conn)
     in_window = news.window_at(now)
     upcoming = news.next_window(now)
+    gaps = await _gaps(conn)
     return Panel(
         robots,
         report.win_rate,
@@ -516,7 +542,8 @@ async def build(conn: AsyncConnection, now: datetime) -> Panel:
         sides=await _sides(conn, pred),
         accuracy=await predictions.accuracy(conn, since=now - ACCURACY_DAYS),
         speed=await _speed(conn, now, speed_bridge),
-        gaps=await _gaps(conn),
+        gaps=gaps,
+        started_by=await _started_by(conn, now, gaps),
         margin=policy.margin_for("EXNESS", "CFD", "SANDBOX"),  # S139: the robots' broker
         limits=await _limits(conn, robots, policy),
         loss_lock=policy.max_loss_streak,

@@ -22,6 +22,7 @@ from cosmic.gold import (
     analysis,
     controls,
     daily,
+    golds_clock_view,
     hfm_costs,
     hfm_demo,
     hfm_selftest,
@@ -604,8 +605,12 @@ async def _stopped_today(
 
 
 async def robot_b_setup(conn: AsyncConnection, now: datetime) -> RobotBSetup | None:
-    """None while the market data is HFM's (Robot B then runs on its HFM demo as before)."""
-    specs = [s for s in robot_setup.robots() if s.key == robot_setup.ROBOT_B.key]
+    """Its 1-minute rule's card. None while the market data is HFM's (Robot B then runs on its HFM
+    demo as before), and since GC-3, when that rule is closed: its card is Gold's Clock's
+    (``share_traders``)."""
+    specs = [
+        s for s in robot_setup.robots() if s.key == robot_setup.ROBOT_B.key and s.profile is None
+    ]
     if not specs:
         return None
     spec = specs[0]
@@ -650,8 +655,9 @@ async def _smallest(
 
 @dataclass
 class ShareTrader:
-    """Robot C or Robot D on its own Exness demo (S151e, ADR-061), sized and stopped by shares of
-    its balance (``trend_cd.standing``): never by Robot A's terms or its run's stored amounts."""
+    """Robot C or Robot D on its own Exness demo (S151e, ADR-061), and since GC-3 Robot B with
+    Gold's Clock (ADR-065), sized and stopped by shares of its balance (``trend_cd.standing``):
+    never by Robot A's terms or its run's stored amounts."""
 
     spec: robot_setup.Spec
     status: tuple[str, str]
@@ -667,6 +673,8 @@ class ShareTrader:
     apart: Decimal = ZERO  # put in since its START, which its run does not trade
     refused: str | None = None  # why START would be refused now (asked only when ``can_start``)
     readable: bool = True  # False: its figures failed to load; PAUSE and OFF still show
+    rule: str | None = None  # Gold's Clock in the owner's words, at today's hours
+    outlook: golds_clock_view.Outlook | None = None  # Gold's Clock: its next BUY
 
     @property
     def profile(self) -> trend_cd.RobotProfile:
@@ -676,6 +684,22 @@ class ShareTrader:
     def key(self) -> str:
         """Its letter in its routes and its card's anchor."""
         return self.spec.name[-1].lower()
+
+    @property
+    def others(self) -> str:
+        """The robots its START leaves alone: "Robots A, B and D"."""
+        rest = sorted(s.name[-1] for s in robot_setup.robots() if s.name != self.spec.name)
+        return f"Robots {', '.join(rest[:-1])} and {rest[-1]}"
+
+    @property
+    def experiment(self) -> str:
+        """Gold's Clock's label; "" for a robot without one."""
+        return golds_clock_view.tag_of(self.spec.rule)
+
+    @property
+    def in_the_lab(self) -> str:
+        """What the lab found of Gold's Clock."""
+        return golds_clock_view.IN_THE_LAB
 
     @property
     def stopped_for_good(self) -> bool:
@@ -720,8 +744,11 @@ def _share_status(
     held: int,
     silent: bool,
     refused: str | None,
+    now: datetime,
 ) -> tuple[str, str]:
-    """Robot C's or D's one status and what it means: what stops it for longest first."""
+    """A share robot's one status and what it means: what stops it for longest first."""
+    assert spec.profile is not None
+    p = spec.profile
     if account is None:
         return WAITING, f"{spec.name}'s own Exness demo sets itself up: {setup.text}"
     if m is None or st is None:
@@ -733,7 +760,7 @@ def _share_status(
         return ATTENTION, "its controls are missing: it opens nothing"
     holds = f"{held} trade open at Exness, its stop-loss and target held by Exness"
     no_exit = (
-        f"; {spec.terminal}'s bridge is not reporting: its 24-hour exit waits for it"
+        f"; {spec.terminal}'s bridge is not reporting: its {p.way_out} waits for it"
         if held and silent
         else ""
     )
@@ -754,7 +781,7 @@ def _share_status(
             ATTENTION if no_exit else PAUSED,
             f"paused{since}: {ctl.status_reason}; it opens no new trade until you resume it"
             + (f" ({holds})" if held else "")
-            + (no_exit or ("; its 24-hour exit still runs" if held else "")),
+            + (no_exit or (f"; its {p.way_out} still runs" if held else "")),
         )
     if silent:
         return ATTENTION, (
@@ -769,6 +796,8 @@ def _share_status(
         return ATTENTION, "its demo's equity is not known now: it opens nothing until it is"
     if st.day_full is not None:
         return WAITING, st.day_full
+    if p.clock:
+        return WAITING, golds_clock_view.waits_words(now)
     return WAITING, (
         "waiting for the 15-minute momentum to turn with the 4-hour trend, BUY or SELL (Robot A's "
         "rule); it decides once every 15 minutes, after Robot A"
@@ -776,7 +805,7 @@ def _share_status(
 
 
 async def share_trader(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -> ShareTrader:
-    """Robot C's or Robot D's card."""
+    """A share robot's card: Robot C's, Robot D's, or Robot B's with Gold's Clock."""
     p = trend_cd.profile_of(spec.rule)
     acct_id = await robot_setup.own_account(conn, spec)
     account = None if acct_id is None else await get_account(conn, account_id=acct_id)
@@ -808,13 +837,17 @@ async def share_trader(conn: AsyncConnection, now: datetime, spec: robot_setup.S
     )
     silent = seen is None or now - seen > BRIDGE_FRESH
     x.status = _share_status(
-        spec, x.setup, account, m, x.rules, x.standing, x.held, silent, x.refused
+        spec, x.setup, account, m, x.rules, x.standing, x.held, silent, x.refused, now
     )
+    if p.clock:
+        x.rule = golds_clock_view.rule_words(now)
+        if account is not None:
+            x.outlook = await golds_clock_view.outlook(conn, account, x.standing, now)
     return x
 
 
 async def share_traders(conn: AsyncConnection, now: datetime) -> list[ShareTrader]:
-    """Robots C and D, each read inside its own savepoint: a fault in one never takes down the
+    """The share robots, each read inside its own savepoint: a fault in one never takes down the
     page that holds the other robots' PAUSE and OFF."""
     out = []
     for spec in robot_setup.robots():
@@ -854,7 +887,7 @@ class Board:
     daily: DailyTrader | None = None  # the daily robot on the second HFM demo (S75)
     test: TestTrader | None = None  # the TEST robot on the second HFM demo (S98)
     robot_b: RobotBSetup | None = None  # S125: Robot B's own Exness demo, setting itself up
-    share: list[ShareTrader] = field(default_factory=list)  # Robots C and D (S151e)
+    share: list[ShareTrader] = field(default_factory=list)  # Gold's Clock, Robots C and D
     test_sim: trend_sim.Panel | None = None  # Robot A, the TEST robot, simulated (S102)
     # R08: an account takes no new trade after this many losses in a row; None when the risk
     # policy is unreadable (every risk check then fails closed, and the page still shows)

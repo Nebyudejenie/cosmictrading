@@ -4563,3 +4563,21 @@ Robot A's demo went from 100 to 10,000 USD on 2026-12-06, and its trades have ma
 - **An account without such a move** reads exactly as before. Words only: no trading, no page, no migration.
 - **Tests:** `tests/trading/test_period_reports.py`: December's own story and a month in which money is taken out, through the whole report (the first read "+9989.91 %" on the old code); ten series worked out by hand.
 - **Tried on production's own data**, read only, with the clock on 1 January 2027: December's line for Robot A's demo goes from "+9989.91 %" to "+0.90 %", with the 9,900 USD named under it. But for the definitions, every other line of the monthly and the weekly report is the same.
+
+## GC-1 to GC-3 — Robot B's new rule, Gold's Clock (2027-01-02)
+
+The owner's request of 2027-01-01 and "yes to the plan" of 2027-01-02 (ADR-065): Robot B's 1-minute rule lost and is closed; its demo gets the lab's trial 40, a BUY at 11:00 and out at 02:00 New York, as a labelled experiment. The lab found **no evidence** for it. Three slices, one release; no migration.
+
+- **GC-1, the rule and its limits** (dormant until GC-3):
+  - `gold/golds_clock`: the day, the average day, the prices and the hours, pure. **Against the lab's own list of 972 trades on Exness's prices (November 2022 to August 2026): the same 972, each with the same entry, stop, target and way out.**
+  - `mandates.SHARE_ROBOTS`: 0.5 % of its balance a trade (at most 500 USD), 1 % a day, for good 15 % below its best, one trade a day; only on Robot B's own demo, which takes no other rule once the old one is closed.
+  - `context_builder.counted`: the lock's count of losing trades starts with the new rule's first START on that demo, and only with that one. Only that demo is asked so (`fresh_count`): every other account's question to the database is word for word as it was, which the story of Robots A and B (S151e) proves; it had noticed a first version that asked every account.
+- **GC-2, the step, START and the old rule's end:**
+  - `gold/golds_clock_step`, in the robots' one-second loop: four looks in the minute after 11:00 New York for its BUY, four at 02:00 for its close and then one a minute; each order leaves within a second of its decision or never; each day gold trades has its row, a trade or the reason why there was none.
+  - Its close is tried until it works, whatever stops new trades; after ten minutes a critical alarm says what to do by hand.
+  - START, PAUSE, RESUME and OFF are Robot C's and D's; its START refuses a balance that is too small for one ounce at today's stop, and says which one to set.
+  - The old rule's run ends by itself once nothing of it is open.
+- **GC-3, the switch and everything the owner reads:** `mandates.ENDED_RULES` closes the 1-minute rule; Robot B's card, the bot's screens, the morning report, the race, the monitor, the autopsy, System health and the Cent books show Gold's Clock with its label, and the old rule's record apart. System health judges it by its days, not by candles.
+- **The rehearsal (2 January):** the release, the STARTs of Robots C, D and B, the first BUY and its close, on last night's backup restored on the workstation, with the bridge's own program and practice terminals that hold the real trades. Every step went as planned under the real risk policy. It showed four wrong texts, mended before the release: the auto-trader page and the daily report's lines added the old rule's 112 trades to the new rule's, that page said Gold's Clock follows Robot A's signals, its START message named 500 USD a trade without the 0.5 %, and between the demo's new balance and START the Home page offered a second button, "accept the balance", which keeps most of the new money apart from the robot; it now names that START.
+- **Tests:** the rule against the lab's figures; refused orders, holidays, a weekend with the change to winter time, a silent terminal, a restart, a requote, a gap through its stop; the day of the release with the old run still holding a trade; the whole life of a trade on every page and screen. Code broken on purpose was noticed by a test each time.
+- **Not done on purpose:** nothing of Robots A, C and D changes; the old rule's code stays with its tests.

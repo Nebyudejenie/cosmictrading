@@ -12,7 +12,7 @@
 
 {% for w, drawing, lines in cards %}{% set t = w.trade %}{% set chance = w.chance %}
 <section class="card" aria-labelledby="trade-{{ loop.index }}">
-  <h2 id="trade-{{ loop.index }}">{{ w.robot }}: {{ t.side }} {{ t.ounces|plain }} oz of gold</h2>
+  <h2 id="trade-{{ loop.index }}">{{ w.robot }}: {{ t.side }} {{ t.ounces|plain }} oz of gold{% if w.tag %} <span class="tag tag-sim">{{ w.tag }}</span>{% endif %}</h2>
   <div class="hero-grid">
     <div><span class="k">Result now</span><span class="v">{{ usd(t.floating if w.price is not none else none) }}</span><span class="s">{% if w.now_r is not none %}{{ w.now_r|signed }} R · {{ w.pips|signed(0) }} pips {{ label("DELAYED") }}{% else %}no fresh price{% endif %}</span></div>
     <div><span class="k">To its stop</span><span class="v">{{ away(w.to_stop) }}</span><span class="s">of gold's price{% if t.stop is not none %}, at {{ t.stop|dec(2) }}{% endif %}</span></div>

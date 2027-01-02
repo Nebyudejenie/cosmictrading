@@ -108,6 +108,7 @@ async def robot_lines(conn: AsyncConnection, n: facts.Now) -> list[str]:
         out += [
             "",
             f"{n.name} · {first}",
+            *([w.label] if w.label else []),
             *rest,
             _held(n, *guards[w.entry_id]),
             f"So far: {monitor.so_far(w)}",  # TM-1
@@ -115,6 +116,9 @@ async def robot_lines(conn: AsyncConnection, n: facts.Now) -> list[str]:
         ]
         if n.price is not None:
             out.append(f"Price gap now: {monitor.gap(w)}")
+        if w.label:  # Gold's Clock: its time out is a fixed hour
+            ends = monitor.ends(w, lambda at: clock(at, n.at)).removeprefix("; ")
+            out.append(f"{ends[:1].upper()}{ends[1:]}")
     if n.price is None:
         out.append(f"No price now: {words.no_price(n.at)}")
     else:

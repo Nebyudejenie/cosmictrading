@@ -19,7 +19,7 @@ from cosmic.db.schema import incidents, notifications, worker_heartbeats
 from cosmic.db.schema_execution import reconciliation_runs
 from cosmic.db.schema_gold import gold_hfm_decisions
 from cosmic.db.schema_trading import accounts, bridge_fast, bridge_state
-from cosmic.gold import controls, hfm_demo, loss_lock, robot_setup, sim
+from cosmic.gold import controls, golds_clock_view, hfm_demo, loss_lock, robot_setup, sim
 from cosmic.market import gold_holidays
 from cosmic.market.jobs import LANE_SILENT, LANE_VERSION
 from cosmic.notify.categories import MUTED, QUIET
@@ -237,10 +237,11 @@ def terminal_part(
 async def _share_robots(conn: AsyncConnection) -> list[robot_setup.Spec]:
     """Robots C and D whose own demo account is open: before that, their terminal and books are
     not set up yet, which is no fault."""
+    listed = {bridge for bridge, _ in TERMINALS}
     return [
         spec
         for spec in robot_setup.robots()
-        if spec.profile is not None and await robot_setup.own_account(conn, spec) is not None
+        if spec.bridge not in listed and await robot_setup.own_account(conn, spec) is not None
     ]
 
 
@@ -303,6 +304,18 @@ def books_part(label: str, newest: Any, good: Any, now: datetime) -> Part:
     )
 
 
+def once_a_day(name: str, since: datetime, last: datetime | None, now: datetime) -> Part:
+    """Gold's Clock writes one decision on each day gold trades, its BUY or why there was none
+    (GC-3): red while the newest of them is missing. ``since``: its START."""
+    coming = f"its next BUY is due {golds_clock_view.next_words(now)}"
+    day = golds_clock_view.missed(since, last, now)
+    if day is not None:
+        why = f"no decision on {day:%a %d %b}: it did not look at 11:00 New York"
+        return Part(name, False, last, f"{why}; {coming}")
+    said = f"started {_ago(now, since)}" if last is None else f"last decision {_ago(now, last)}"
+    return Part(name, True, last, f"{said}; {coming}")
+
+
 async def _market_and_robots(conn: AsyncConnection, now: datetime) -> list[Part]:
     price, why = await sim.feed(conn, now)
     prices, closed = prices_part(price, why, now)
@@ -331,6 +344,9 @@ async def _market_and_robots(conn: AsyncConnection, now: datetime) -> list[Part]
         )
         if still is not None:
             out.append(Part(spec.name, False, last, f"stands still: {still}"))
+            continue
+        if spec.profile is not None and spec.profile.clock:
+            out.append(once_a_day(spec.name, m.granted_at, last, now))
             continue
         due = DECIDES.get(spec.name, timedelta(minutes=17))
         if spec.profile is not None and last is None and now - m.granted_at <= due:

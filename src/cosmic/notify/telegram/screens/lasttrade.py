@@ -2,8 +2,8 @@
 entry, exit, why it ended"): the robots' newest closed trade, or one robot's.
 
 Why it ended is read from the orders that closed it, never guessed from its result: its stop, its
-target, its own rule (after 24 hours, or its stop for good), the guard of its stop, or the owner,
-by hand in MT5 or from the portal, in whole or in part.
+target, its own rule (after 24 hours, at 02:00 New York, or its stop for good), the guard of its
+stop, or the owner, by hand in MT5 or from the portal, in whole or in part.
 
 Under it stands the trade's whole card (TA-3, ADR-063), as the portal's Trade autopsy has it: its
 one main label, every broken test, what happened line by line, and each test with its limit; in the
@@ -114,6 +114,8 @@ def _why(
         return "the price had jumped past its stop, so it was closed at once", False
     if own is not None and "24 hours" in own:
         return "it was still open after 24 hours, so the robot closed it, as its rule says", False
+    if own is not None and "its time is out" in own:  # Gold's Clock
+        return "its time was out (02:00 New York), so the robot closed it, as its rule says", False
     if own is not None:
         said = own.split(" of gold: ", 1)[-1].rstrip(". ")
         return f"the robot closed it: {words.plain(said, at)}", False
@@ -232,6 +234,8 @@ def shown(t: Trade, now: datetime, card: autopsy.Card | None = None) -> list[str
     )
     price = None if t.entry is None else t.entry.quantize(Decimal("0.01"))
     lines = [f"{t.spec.name} · {t.side} {ounces(t.size)}"]
+    if card is not None and card.facts.rule:
+        lines.append(f"By {card.facts.rule}")
     into = "" if t.opened is None else f"{clock(t.opened, now)}, "
     lines.append(f"In: {into}at {num(price)}")
     if t.closed is not None:
@@ -263,6 +267,7 @@ def whole(card: autopsy.Card, now: datetime) -> list[str]:
         lines.append(mine(f"• {also}{c.name}: {c.found} (limit: {c.limit})"))
     lines.append("")
     said = {
+        "Its rule",
         *(() if len(t.exits) > 1 else ("How it ended",)),
         *(() if t.costs else ("Result",)),
     }

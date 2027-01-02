@@ -174,7 +174,9 @@ ROBOT_CD_GOLD = "CFD:XAU/USD@EXNESS"
 GOLD_CLOCK = "gold_clock"
 ROBOT_B_ADAPTER = "exness_mt5_demo_1"  # mt5_bridge.ADAPTER_EXNESS_1
 # Rules the owner has closed for good: their records are kept, no run of theirs starts again.
-ENDED_RULES: frozenset[str] = frozenset()
+# Robot B's 1-minute rule, since GC-3 (the owner's request of 2027-01-01: "old M1 record kept
+# apart"): its run ends by itself once it holds nothing (``robot_setup.end_closed_rules``).
+ENDED_RULES: frozenset[str] = frozenset({GOLD_M1})
 
 
 @dataclass(frozen=True)
@@ -1002,9 +1004,13 @@ async def _insert(
                     if terms.strategy_key == GOLD_M1 or terms.strategy_key in SHARE_ROBOTS
                     else f" on {TIMEFRAMES[terms.timeframe]}"
                 )
-                + ", "
-                f"{', '.join(friendly(k) for k in terms.instruments)}; at most "
-                f"{terms.max_loss_per_trade:,.2f} loss per trade, "
+                + f", {', '.join(friendly(k) for k in terms.instruments)}; at most "
+                + (  # Robots C's and D's share is in their rule's name
+                    f"{cd_words.risk_pct:f} % of its balance lost a trade and never above "
+                    f"{terms.max_loss_per_trade:,.2f}, "
+                    if cd_words is not None and terms.strategy_key not in ROBOTS_CD
+                    else f"{terms.max_loss_per_trade:,.2f} loss per trade, "
+                )
                 + (
                     "no daily trade cap"
                     if terms.strategy_key in NO_DAILY_TRADE_CAP
