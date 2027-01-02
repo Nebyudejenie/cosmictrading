@@ -119,7 +119,7 @@ async def test_its_card_says_first_what_stops_it_for_longest(
         return SimpleNamespace(status=status, status_reason="paused by the owner", status_at=None)
 
     def shown(st: trend_cd.Standing, status: str = "RUNNING", held: int = 0) -> board.ShareTrader:
-        said = board._share_status(spec, setup, run, run, ctl(status), st, held, False, None)
+        said = board._share_status(spec, setup, run, run, ctl(status), st, held, False, None, NOW)
         return board.ShareTrader(spec, said, run, run, standing=st, rules=ctl(status), held=held)
 
     full = await _standing(monkeypatch, ROBOT_D, equity="7290", today="-2710")

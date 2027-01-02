@@ -148,7 +148,8 @@ async def test_granted_on_robot_bs_own_demo_with_its_own_words(
     said = " ".join(t for t in told if t)
     assert (
         "Rule Robot B: Gold's Clock, BUY at 11:00 and out at 02:00 New York (EXPERIMENT: no "
-        "evidence in the lab), Gold (Exness demo); at most 500.00 loss per trade, one trade a day, "
+        "evidence in the lab), Gold (Exness demo); at most 0.5 % of its balance lost a trade and "
+        "never above 500.00, one trade a day, "
         "1 open positions; no new trades in a day after losing 1 % of its balance at 00:00 UTC; it "
         "stops for good 15 % below its best."
     ) in said

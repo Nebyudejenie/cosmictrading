@@ -14,6 +14,10 @@
   {% for gp in robots.gaps %}
   <div class="card-attention" role="alert">
     <p><strong>Your {{ gp.broker }} demo's balance changed outside the system</strong> ({{ gp.alias }}). {{ gp.broker }} holds <strong>{{ gp.hfm|dec(2) }} {{ gp.currency }}</strong>; the system's books still hold {{ gp.books|dec(2) }}. Until they match, the safety check blocks new trades on this account (nothing is open, nothing is lost).</p>
+    {% set starter = robots.started_by.get(gp.alias) %}
+    {% if starter %}
+    <p>If you set this balance yourself, there is nothing to accept here: <a href="/gold/sim#{{ starter[1] }}">{{ starter[0] }}'s START</a> on My Gold Auto-Trader takes all of it over, with your 6-digit code.</p>
+    {% else %}
     <p>If you changed the demo's balance in {{ "your Exness Personal Area" if gp.broker == "Exness" else "myHF" }}, accept {{ gp.broker }}'s balance: the robot then manages {{ gp.managed_after|dec(2) }}{% if gp.outside_after %} and {{ gp.outside_after|dec(2) }} is kept apart as yours, outside its money{% endif %}.{% if not robots.margin %} So that 1 ounce of gold (about 4,000 USD of gold) can still trade on so small an amount, HFM's gold is then held on margin on demo accounts, at most 50 × the account: a trade still risks only its stop (your 2 USD), but a sudden jump past the stop (a weekend, big news) can cost more than that. Real money stays fully paid.{% endif %}</p>
     {% if principal.has("APPROVE_TRADE") %}
     <form method="post" action="/gold/hfm/accept-balance" class="stack">
@@ -21,6 +25,7 @@
       {{ code_field(mfa_fresh, "code-accept-balance") }}
       <button type="submit">Accept {{ gp.broker }}'s balance ({{ gp.hfm|dec(2) }} {{ gp.currency }}, {{ gp.alias }})</button>
     </form>
+    {% endif %}
     {% endif %}
   </div>
   {% endfor %}

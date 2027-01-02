@@ -1004,9 +1004,13 @@ async def _insert(
                     if terms.strategy_key == GOLD_M1 or terms.strategy_key in SHARE_ROBOTS
                     else f" on {TIMEFRAMES[terms.timeframe]}"
                 )
-                + ", "
-                f"{', '.join(friendly(k) for k in terms.instruments)}; at most "
-                f"{terms.max_loss_per_trade:,.2f} loss per trade, "
+                + f", {', '.join(friendly(k) for k in terms.instruments)}; at most "
+                + (  # Robots C's and D's share is in their rule's name
+                    f"{cd_words.risk_pct:f} % of its balance lost a trade and never above "
+                    f"{terms.max_loss_per_trade:,.2f}, "
+                    if cd_words is not None and terms.strategy_key not in ROBOTS_CD
+                    else f"{terms.max_loss_per_trade:,.2f} loss per trade, "
+                )
                 + (
                     "no daily trade cap"
                     if terms.strategy_key in NO_DAILY_TRADE_CAP

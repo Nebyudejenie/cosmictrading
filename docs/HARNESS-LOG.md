@@ -35,13 +35,14 @@ This file is public: never a secret, an account number or a private detail in it
 | 2026-12-30 | SH-1, gold's holidays | 0.3 | 0 | 0 | none asked | |
 | 2026-12-30 | HN-1, this harness | 0.4 | 0 | 0 | none asked | |
 | 2026-12-31 | MR-1, added money in the reports | 0.5 | 0 | 0 | none asked | |
-| 2027-01-02 | GC-1, Gold's Clock: the rule | 1 | 1: the new count was asked of every account (same answer); the story of Robots A and B (S151e) noticed | running | none asked | |
-| 2027-01-02 | GC-2, Gold's Clock: its step | 1.8 | running | | none asked | |
-| 2027-01-02 | GC-3, Gold's Clock: the switch and the pages | 2 | running | | none asked | |
+| 2027-01-02 | GC-1, Gold's Clock: the rule | 1 | 2: the new count was asked of every account (same answer), which the story of Robots A and B (S151e) noticed; then the stand-in account of Robots C's and D's limits test had no kind | running | none asked | |
+| 2027-01-02 | GC-2, Gold's Clock: its step | 1.8 | 1: GC-1's second | running | none asked | |
+| 2027-01-02 | GC-3, Gold's Clock: the switch and the pages | 4 | 1: GC-1's second | running | none asked | |
 
 ## Each week: what to improve
 
 - **2026-12-30:** four of the six red checks came from tests that measure time while this computer was busy, not from a fault: the full run goes to GitHub's computer, and here those files run alone.
+- **2027-01-02:** every unit test runs here (three minutes) before a push, which would have saved an hour on GitHub three times; and a robot's first day is rehearsed on a copy of production's data before its release: it showed a page that added two rules' results together, which no test had.
 
 ## What the owner allowed
 

@@ -6,7 +6,7 @@
 {% block content %}
 {% set m = b.mandate %}
 {% set t = b.totals %}
-{%- set sr = b.share %}{# Robots C and D: shares of their balance, never their run's stored amounts #}
+{%- set sr = b.share %}{# the share robots: shares of their balance, never their run's stored amounts #}
 {% set close_word = "an hourly" if b.timeframe == "1h" else "a daily" %}
 {% if running|length > 1 or (running and not m) %}
 <nav class="card switcher" aria-label="Your auto-traders">
@@ -78,6 +78,12 @@
   <div class="stat" role="listitem"><span class="k">Best · worst</span><span class="v"><span class="{{ 'pos' if t.best and t.best > 0 else ('neg' if t.best and t.best < 0 else '') }}">{{ t.best|signed }}</span> · <span class="{{ 'pos' if t.worst and t.worst > 0 else ('neg' if t.worst and t.worst < 0 else '') }}">{{ t.worst|signed }}</span></span><span class="s">one trade</span></div>
   <div class="stat" role="listitem"><span class="k">Open now</span><span class="v {{ 'pos' if t.open_result > 0 else ('neg' if t.open_result < 0 else '') }}">{{ t.open_result|signed }}</span><span class="s">{{ b.open|length }} open trade(s), before fees</span></div>
 </div>
+
+{% if b.apart %}
+<p class="muted">Only this rule's trades are counted and listed on this page. Kept apart: {{ b.apart_words }} on this demo, with their own record in <a href="/gold/training">Demo training</a>.</p>
+{% elif b.closed_rule %}
+<p class="muted">These results are of {{ b.closed_rule }}, which is closed. Its new rule begins a record of its own with its START.</p>
+{% endif %}
 
 {% if b.waiting %}
 <section class="card card-attention">
@@ -176,12 +182,16 @@
   <h2>How it works</h2>
   {%- if sr %}
   <ol>
+    {%- if clock_rule %}
+    <li><strong>It buys once a day, by the clock</strong>, never on a signal. {{ clock_rule }}.</li>
+    {%- else %}
     <li><strong>It takes Robot A's signals</strong>, BUY and SELL: the 15-minute momentum turning with the 4-hour trend. It decides once every 15 minutes, one trade at a time.</li>
-    <li><strong>Each trade risks {{ sr.risk_pct|plain }} % of its balance</strong>, at most {{ sr.loss_cap|dec(2) }}, with its stop-loss and target held by Exness. Every trade still passes every risk check.</li>
+    {%- endif %}
+    <li><strong>Each trade risks {{ sr.risk_pct|plain }} % of its balance</strong>, at most {{ sr.loss_cap|dec(2) }}{% if clock_rule %}, in whole ounces rounded down{% endif %}, with its stop-loss and target held by Exness. Every trade still passes every risk check.</li>
     <li><strong>It stops for the day</strong> after losing {{ sr.day_pct|plain }} % of its balance at 00:00 UTC, or once another full loss would pass that. It starts again by itself the next day.</li>
     <li><strong>It stops for good</strong> {{ sr.stop_pct|plain }} % below its best since START.</li>
   </ol>
-  <p class="muted">Demo money ({{ label("SIMULATED") }}). A forward test, not a proven edge. Past results do not promise future results.</p>
+  <p class="muted">Demo money ({{ label("SIMULATED") }}). {% if clock_rule %}EXPERIMENT: no evidence in the lab. {% endif %}A forward test, not a proven edge. Past results do not promise future results.</p>
   {%- else %}
   <ol>
     <li><strong>It watches</strong> its markets on {{ b.bars }}{% if b.timeframe == "1d" %} (it decides once a day, usually within the hour after 00:00 UTC){% endif %}, with the {{ b.rule }} rule.</li>

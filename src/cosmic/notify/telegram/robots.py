@@ -481,7 +481,7 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
             left = f"{known(st.room_today)} left of its limit, too little for a full-size trade"
         else:
             left = f"may still lose {known(st.room_today)} today"
-        lines.append(f"Today: {int(trades_today or 0)} trade(s), net {net} USD · {left}")
+        lines.append(f"Today: {int(trades_today or 0)} trade(s) opened, net {net} USD · {left}")
         lines.append(
             f"Stops for good at {known(st.stop_line)} USD ({num(st.p.stop_pct)} % below its best)"
         )
@@ -489,8 +489,8 @@ async def _robot(conn: AsyncConnection, now: datetime, spec: robot_setup.Spec) -
         room = max(m.day_limit - max(-res.today, ZERO), ZERO)
         left = LOCKED if lock is not None else f"may still lose {usd(room)} today"
         lines.append(
-            f"Today: {int(trades_today or 0)} trade(s), net {usd(res.today, sign=True)} USD · "
-            f"{left}"
+            f"Today: {int(trades_today or 0)} trade(s) opened, net "
+            f"{usd(res.today, sign=True)} USD · {left}"
         )
     for intent_id, qty in held:
         side = await conn.scalar(

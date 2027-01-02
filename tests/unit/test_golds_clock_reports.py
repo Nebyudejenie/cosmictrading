@@ -37,6 +37,7 @@ from cosmic.reporting import (
     monitor,
     morning,
     race,
+    robot_panel,
     size,
     system_health,
     trade_watch,
@@ -603,3 +604,34 @@ def test_without_a_run_it_says_why_its_start_would_be_refused() -> None:
     # a trade still open after OFF is said once, in its own words
     still = facts.state(replace(ran, refused="a trade of Robot B is still open", held=(_held(),)))
     assert still[1].startswith("switched off: it waits for a new START; a trade is still open, ")
+
+
+@pytest.mark.parametrize(
+    ("statuses", "start_is_next"),
+    [
+        ([], True),  # no run of it goes on its demo
+        ([controls.LOSS_LIMIT], True),  # its last was stopped for good: only a START begins again
+        ([controls.RUNNING], False),
+        ([controls.PAUSED], False),
+        ([None], False),
+    ],
+)
+async def test_a_changed_balance_is_taken_over_by_start_when_start_is_its_next_step(
+    monkeypatch: pytest.MonkeyPatch, statuses: list[str | None], start_is_next: bool
+) -> None:
+    """The Home page then names that START instead of a second button with a second code; the
+    demos of the robots with other rules keep "accept" (Robot A's here)."""
+
+    async def running(*_: Any) -> list[Any]:
+        return [SimpleNamespace(id=s) for s in statuses]
+
+    async def own(_: Any, run: str | None) -> Any:
+        return None if run is None else SimpleNamespace(status=run)
+
+    monkeypatch.setattr(robot_setup, "running", running)
+    monkeypatch.setattr(controls, "get", own)
+    conn: Any = None
+    changed: Any = [SimpleNamespace(alias=a) for a in ("exness-demo-1", "exness-demo-2")]
+    found = await robot_panel._started_by(conn, RACE_NOW, changed)
+    assert found == ({"exness-demo-1": ("Robot B", "robot-b-h")} if start_is_next else {})
+    assert await robot_panel._started_by(conn, RACE_NOW, []) == {}

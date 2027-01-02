@@ -22,7 +22,7 @@ from fastapi.responses import RedirectResponse, Response
 from markupsafe import Markup
 
 from cosmic.core.errors import PermissionDeniedError, ValidationFailedError
-from cosmic.gold import robot_setup, trend_cd_start
+from cosmic.gold import golds_clock_view, robot_setup, trend_cd_start
 from cosmic.identity.capabilities import Capability
 from cosmic.reporting import autotrader
 from cosmic.research.library import auto, compete, compete_store
@@ -199,6 +199,9 @@ async def trader_page(request: Request) -> Response:
         modes=MODES,
         care_levels=mandates.CARE_LEVELS,
         is_breakout=auto.is_breakout(BY_KEY[rule_key]) if rule_key in BY_KEY else False,
+        clock_rule=golds_clock_view.rule_words(now)
+        if board.own_rule == mandates.GOLD_CLOCK
+        else None,
     )
 
 

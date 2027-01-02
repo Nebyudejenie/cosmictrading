@@ -444,10 +444,17 @@ async def test_its_old_rules_trades_and_its_new_ones_never_mix(
         assert "losing trades in a row: 0 now" in await p.screen("robot", "B")
         last = await p.screen("lasttrade", "B")
         assert "By its old 1-minute rule" in last and TAG not in last
+        trader = await p.words(f"/trader?account={SPEC.alias}")
+        assert "These results are of its old 1-minute rule, which is closed." in trader, trader
+        assert "Trades 11 " in trader and "Kept apart" not in trader
         home = await p.words("/")
         assert "Old 1-minute rule (closed) 1 demo " in home
         assert "the record of Robot B's old rule, kept as it is" in home
         assert "PAUSE Robot B" not in home and "RESUME Robot B" not in home
+        # its START takes the new balance over: no second button, no second code
+        assert "Your Exness demo's balance changed outside the system" in home
+        assert "nothing to accept here: Robot B's START on My Gold Auto-Trader takes all" in home
+        assert "Accept Exness's balance" not in home, home
 
         r = await p.press("robot/b/start", await p.code())
         assert r.status_code == 303, r.text
@@ -463,7 +470,19 @@ async def test_its_old_rules_trades_and_its_new_ones_never_mix(
             board = await autotrader.build(conn, f.now, SPEC.alias)
         assert (racer.won, racer.lost, racer.change) == (0, 0, D(0))
         assert len(book["gold_m1"].rows) == 1 and not book["gold_clock"].rows
+        assert "balance changed outside the system" not in await p.words("/")
+        f.emu.balance += 100  # while its run goes, a new balance is the owner's to accept
+        await f.go(f.now + timedelta(seconds=40))
+        await f.checked()
+        home = await p.words("/")
+        assert "Accept Exness's balance (50,100.00 USD, exness-demo-1)" in home, home
+        assert "nothing to accept here" not in home
+        f.emu.balance -= 100
+        await f.go(f.now + timedelta(seconds=40))
+        await f.checked()
         assert board.mandate is not None and board.mandate.id == f.run.id
+        assert (board.totals.closed, board.totals.total, board.closed) == (0, D(0), [])
+        assert board.apart == {mandates.GOLD_M1: 11}  # its stop above, and the ten
 
         # its first trade, closed: two cards, each of its own rule
         await f.look("2026-10-14 15:00:05")
@@ -476,10 +495,20 @@ async def test_its_old_rules_trades_and_its_new_ones_never_mix(
             trades, _ = await autopsy_facts.closed(conn, limit=5)
             (racer,) = [x for x in await race.side_by_side(conn, f.now) if x.robot == "B"]
             book = {b.robot.key: b for b in await cent_book.books(conn, f.now)}
+            board = await autotrader.build(conn, f.now, SPEC.alias)
         assert [t.rule for t in trades] == [LABEL, "its old 1-minute rule"]
+        result = board.totals.total
+        assert (board.totals.closed, len(board.closed), board.totals.today) == (1, 1, result)
+        apart = "11 closed trades of its old 1-minute rule"
+        lines = "\n".join(autotrader.telegram_lines(board, f.now))  # the daily report's too
+        assert f"Result: {result:+,.2f} total" in lines and "1 closed (" in lines, lines
+        assert f"kept apart: {apart}" in lines, lines
         assert racer.won + racer.lost + racer.even == 1
         assert [len(book[k].rows) for k in ("gold_clock", "gold_m1")] == [1, 1]
         await p.back()
+        trader = await p.words(f"/trader?account={SPEC.alias}")
+        assert "Trades 1 " in trader and f"Kept apart: {apart}" in trader, trader
+        assert "It buys once a day, by the clock" in trader and "Robot A's signals" not in trader
         written = unescape(await p.page("/gold/autopsy?robot=B"))
         one, two = written.split('<details class="card"')[1:]
         assert LABEL in one and "its old 1-minute rule" not in one
